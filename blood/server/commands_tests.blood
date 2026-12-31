@@ -111,7 +111,7 @@ test "nothing typed stops the server or does half a thing" {
         ]
         for line in lines { typed(mut clients, mut w, 100, line) }
         assert carried(clients, 3) == 0
-        assert w.herd.mobs.len() == 0 && w.day_offset == 0 && !w.stopping
+        assert w.herd.mobs.len() == 0 && w.pulse.day_offset == 0 && !w.stopping
         assert w.ops.list.len() == 1
     }
 }

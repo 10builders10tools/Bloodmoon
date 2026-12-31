@@ -917,3 +917,91 @@ test "a bow shoots one arrow that sticks, is saved, and is picked up once" {
         assert w.herd.arrows.len() == 1 && w.herd.arrows[0].pickup == PICKUP_CREATIVE && c.bag.menus[0].stacks[20].count == 2
     }
 }
+
+fn use_tool(mut w: World, mut c: Conn, name: str, at: (i32, i32, i32), next: (i32, i32, i32)) -> bool {
+    c.bag.menus[0].stacks[0] = item(w, name, 1)
+    use_on_block(mut c, mut w, 0, at, next)
+}
+
+test "tools change blocks as the data pack says, and keep what they hold" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let c = survivor()
+        let top: (i32, i32, i32) = (3, 1, 3)
+        stand(mut w, (3, 0, 3), "grass_block")
+        // not from below, and not with something on top
+        assert !use_tool(mut w, mut c, "iron_hoe", (3, 0, 3), (3, -1, 3))
+        stand(mut w, top, "stone")
+        assert !use_tool(mut w, mut c, "iron_hoe", (3, 0, 3), top)
+        put(mut w, top, 0)
+        assert use_tool(mut w, mut c, "iron_hoe", (3, 0, 3), top) && name_of(w, (3, 0, 3)) == "farmland"
+        assert damage_of(c.bag.menus[0].stacks[0]) == 1
+        // a solid block on farmland turns it back
+        let stone = state_of(w, "stone", [])
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        let _ = w.pulse.set(seen, placing.Pos { x: 3, y: 1, z: 3 }, stone, pulse.UPDATE_ALL)
+        w.settle()
+        pass_ticks(mut w, 3)
+        assert name_of(w, (3, 0, 3)) == "dirt"
+        put(mut w, top, 0)
+        // a hard fall tramples, a small body does not
+        put(mut w, (3, 0, 3), state_of(w, "farmland", []))
+        w.trample(3.5, 0.95, 3.5, 3.0, 0.4, 0.7)
+        assert name_of(w, (3, 0, 3)) == "farmland"
+        w.trample(3.5, 0.95, 3.5, 3.0, 0.6, 1.8)
+        assert name_of(w, (3, 0, 3)) == "dirt"
+        assert use_tool(mut w, mut c, "iron_shovel", (3, 0, 3), top) && name_of(w, (3, 0, 3)) == "dirt_path"
+        put(mut w, (3, 0, 3), state_of(w, "rooted_dirt", []))
+        assert use_tool(mut w, mut c, "iron_hoe", (3, 0, 3), top) && name_of(w, (3, 0, 3)) == "dirt"
+        assert w.ground.items.len() == 1
+        put(mut w, (3, 0, 3), state_of(w, "oak_log", [("axis", "x")]))
+        assert use_tool(mut w, mut c, "iron_axe", (3, 0, 3), top) && name_of(w, (3, 0, 3)) == "stripped_oak_log"
+        assert property(w.data, w.block(3, 0, 3) ?? 0, "axis") == "x"
+        // waxed, unwaxed and scraped, one honeycomb each time
+        put(mut w, (3, 0, 3), state_of(w, "exposed_copper", []))
+        c.bag.menus[0].stacks[0] = item(w, "honeycomb", 2)
+        assert use_on_block(mut c, mut w, 0, (3, 0, 3), top) && name_of(w, (3, 0, 3)) == "waxed_exposed_copper"
+        assert c.bag.menus[0].stacks[0].count == 1
+        assert use_tool(mut w, mut c, "iron_axe", (3, 0, 3), top) && name_of(w, (3, 0, 3)) == "exposed_copper"
+        assert use_tool(mut w, mut c, "iron_axe", (3, 0, 3), top) && name_of(w, (3, 0, 3)) == "copper_block"
+        // both halves of a door
+        put(mut w, (5, 0, 5), state_of(w, "exposed_copper_door", [("half", "lower")]))
+        put(mut w, (5, 1, 5), state_of(w, "exposed_copper_door", [("half", "upper")]))
+        assert use_tool(mut w, mut c, "iron_axe", (5, 0, 5), (5, 0, 4))
+        assert name_of(w, (5, 0, 5)) == "copper_door" && name_of(w, (5, 1, 5)) == "copper_door"
+        // a copper chest keeps what is in it
+        put(mut w, (3, 0, 3), state_of(w, "exposed_copper_chest", [("type", "single")]))
+        w.boxes.items.insert(box_key((3, 0, 3)), [item(w, "diamond", 5)])
+        assert use_tool(mut w, mut c, "iron_axe", (3, 0, 3), top) && name_of(w, (3, 0, 3)) == "copper_chest"
+        assert w.boxes.items.contains(box_key((3, 0, 3)))
+        w.ground.items.clear()
+        put(mut w, (3, 0, 3), state_of(w, "pumpkin", []))
+        // replacing the chest spilled its diamonds
+        w.ground.items.clear()
+        assert use_tool(mut w, mut c, "shears", (3, 0, 3), (3, 0, 2)) && name_of(w, (3, 0, 3)) == "carved_pumpkin"
+        assert property(w.data, w.block(3, 0, 3) ?? 0, "facing") == "north" && w.ground.items.len() == 1 && w.ground.items[0].stack.count == 4
+        put(mut w, (3, 0, 3), state_of(w, "campfire", [("lit", "true"), ("waterlogged", "false")]))
+        assert use_tool(mut w, mut c, "iron_shovel", (3, 0, 3), top) && property(w.data, w.block(3, 0, 3) ?? 0, "lit") == "false"
+    }
+}
+
+test "a flame and punch bow sets what it hits alight and pushes it along" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let .Some(id) = w.spawn_mob(.Pig, 0.5, 0.0, 4.5) else { assert false
+            return }
+        let c = survivor()
+        let bow = item(w, "bow", 1)
+        enchant(w, mut bow, "flame", 1)
+        c.bag.menus[0].stacks[0] = move bow
+        c.bag.menus[0].stacks[1] = item(w, "arrow", 1)
+        c.pose.pitch = 12.0
+        w.loose(mut c, 0, BOW_DRAW - 25)
+        assert w.herd.arrows[0].flame && w.herd.arrows[0].punch == 0
+        w.herd.arrows[0].punch = 2
+        for _ in 0..10 { w.tick_arrows([(0, 0)], []) }
+        let .Some(m) = w.herd.mobs.remove(id) else { assert false
+            return }
+        assert w.herd.arrows.is_empty() && m.fire == FLAME_TICKS && m.vz > 1.0 && m.health < 10.0
+    }
+}

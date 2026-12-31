@@ -83,8 +83,6 @@ pub struct World {
     spawns: Map<u64, BiomeSpawns>,
     seed: worldgen.Seed,
     spawn_point: (f64, f64, f64),
-    /// What `/time` added to the count of ticks to make the time of day.
-    day_offset: u64,
     ops: Ops,
     /// Whether accounts are checked.
     online: bool,
@@ -134,7 +132,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), day_offset: 0, ops: Ops.none(), online: false, commands: [], stopping: false, random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -158,7 +156,9 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         if w.pulse.grows(old) { column.growing[section] -= 1 }
         if w.pulse.grows(c.state) { column.growing[section] += 1 }
         w.columns.insert(key, move column)
-        if w.data.states[old.to_u64()].block != w.data.states[c.state.to_u64()].block {
+        // a copper chest that ages, is scraped or waxed is still the same chest
+        let same = copper_chest(w.data, old) && copper_chest(w.data, c.state)
+        if !same && w.data.states[old.to_u64()].block != w.data.states[c.state.to_u64()].block {
             let at = (c.x, c.y, c.z)
             let packed = w.filled_shulker(at, old)
             if w.boxes.items.remove(box_key(at)) is .Some(stacks) {

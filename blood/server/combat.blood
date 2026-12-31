@@ -313,8 +313,11 @@ pub fn maul(mut clients: Map<i32, Client>, mut w: World) {
         let fresh = victim.conn.fresh()
         let by = Killer { entity: bite.mob, name: bite.name.clone(), looting: 0, smelts: false }
         let cause: Cause = if bite.arrow { .Arrow } else { .Mob }
-        if hurt_by(mut victim.conn, mut w, cause, bite.damage, .Some(move by)) && fresh {
-            let power = DEFAULT_KNOCKBACK * victim.conn.resist(w)
+        let hurt = hurt_by(mut victim.conn, mut w, cause, bite.damage, .Some(move by))
+        if hurt && bite.flame { victim.conn.vitals.fire = std.num.max(victim.conn.vitals.fire, FLAME_TICKS) }
+        // shortcut: punch adds to the ordinary knockback, vanilla pushes a second time along the arrow.
+        if hurt && fresh {
+            let power = (DEFAULT_KNOCKBACK + bite.punch.to_u32().to_f64() * PUNCH_KNOCKBACK) * victim.conn.resist(w)
             victim.conn.shove(mut w, [(power, bite.x - victim.conn.pose.x, bite.z - victim.conn.pose.z)])
         }
         clients.insert(fd, move victim)

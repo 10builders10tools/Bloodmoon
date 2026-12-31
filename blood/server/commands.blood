@@ -4,11 +4,11 @@ namespace server
 
 /// The source of a command typed into the server's console.
 const CONSOLE: i64 = -1
-/// Vanilla's permission levels.
 /// The game event that tells a client its game mode.
 const GAME_MODE_EVENT: u8 = 3
 /// Entity status 24 is level 0, up to 28 for level 4.
 const PERMISSION_EVENT: u8 = 24
+/// Vanilla's permission levels.
 const GAMEMASTER: u8 = 2
 const ADMIN: u8 = 3
 const OWNER: u8 = 4
@@ -425,10 +425,10 @@ fn give(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>,
 }
 
 /// The time of day, apart from the count of ticks that scheduled work runs on.
-pub fn World.day_time(w: World) -> u64 { w.pulse.time.wrapping_add(w.day_offset) }
+pub fn World.day_time(w: World) -> u64 { w.pulse.day_time() }
 
 fn World.set_day(mut w: World, mut clients: Map<i32, Client>, to: u64) {
-    w.day_offset = to.wrapping_sub(w.pulse.time)
+    w.pulse.day_offset = to.wrapping_sub(w.pulse.time)
     for fd in fds(clients) {
         let .Some(client) = clients.remove(fd) else { continue }
         if client.conn.state == .Play && !client.conn.closing { send(mut client.conn, set_time(w.pulse.time, to)) }

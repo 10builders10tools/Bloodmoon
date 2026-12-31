@@ -1,6 +1,6 @@
 /// Arrows in the air and in blocks, shot by players, mobs and dispensers.
-// shortcut: punch, flame, piercing and the effects of tipped arrows do nothing, and the shooter's own
-// speed is not added. Add each with what it needs.
+// shortcut: piercing and the effects of tipped arrows do nothing, a flame arrow lights no blocks, and the
+// shooter's own speed is not added. Add each with what it needs.
 namespace server
 
 const ARROW_GRAVITY: f64 = 0.05
@@ -34,6 +34,9 @@ const PICKUP_YES: u8 = 1
 const PICKUP_CREATIVE: u8 = 2
 /// Entity data: the flags of an arrow, whose first bit is a critical hit.
 const DATA_ARROW_FLAGS: u8 = 8
+/// What a flame bow's arrow sets alight for, and the push of each level of punch.
+const FLAME_TICKS: i32 = 100
+const PUNCH_KNOCKBACK: f64 = 0.6
 /// Entity data: whether an arrow sticks in something.
 const DATA_IN_GROUND: u8 = 10
 const TYPE_BOOLEAN: u64 = 8
@@ -62,6 +65,9 @@ pub struct Arrow {
     item: inventory.Stack,
     pickup: u8,
     crit: bool,
+    punch: u8,
+    /// On fire.
+    flame: bool,
     /// Ticks it still shakes after hitting.
     shake: u8,
     /// On disk as it is now.
@@ -91,7 +97,7 @@ fn World.shoot(mut w: World, m: Mob, at: Prey) {
     let item = w.item_of("arrow") ?? inventory.Stack.empty()
     w.add_arrow(Arrow {
         entity: 0, type_id, owner: m.entity, shooter: "entity.minecraft.${m.kind.name()}", x: m.x, y: from, z: m.z, vx, vy, vz,
-        power, stuck: .None, time: 0, life: 0, done: false, item, pickup: PICKUP_NO, crit: false, shake: 0, kept: false, news: [],
+        power, stuck: .None, time: 0, life: 0, done: false, item, pickup: PICKUP_NO, crit: false, punch: 0, flame: false, shake: 0, kept: false, news: [],
     })
     w.sound("entity.skeleton.shoot", m.x, m.y, m.z)
 }
@@ -122,7 +128,7 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
     for p in players {
         let tall = if p.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
         if p.attackable && !(young && p.entity == one.owner) && within(at.0, at.1, at.2, (p.x, p.y, p.z), HALF_WIDTH, tall) {
-            w.bites.push(Bite { mob: one.owner, name: one.shooter.clone(), target: p.entity, damage, x: at.0 - one.vx, z: at.2 - one.vz, arrow: true })
+            w.bites.push(Bite { mob: one.owner, name: one.shooter.clone(), target: p.entity, damage, x: at.0 - one.vx, z: at.2 - one.vz, arrow: true, punch: one.punch, flame: one.flame })
             one.done = true
             return true
         }
@@ -140,7 +146,18 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
     } else {
         .Some(Killer { entity: one.owner, name: one.shooter.clone(), looting: 0, smelts: false })
     }
+    // on fire before the blow, so what dies of it burns, and back when it bounces
+    let burning = m.fire
+    if one.flame { m.fire = std.num.max(m.fire, FLAME_TICKS) }
     let hurt = m.hurt_by(mut w, .Arrow, damage, by)
+    if !hurt { m.fire = burning }
+    let flat = std.f64.sqrt(one.vx * one.vx + one.vz * one.vz)
+    if hurt && one.punch > 0 && flat > 0.0 {
+        let push = one.punch.to_u32().to_f64() * PUNCH_KNOCKBACK / flat
+        m.vx += one.vx * push
+        m.vy += 0.1
+        m.vz += one.vz * push
+    }
     w.herd.mobs.insert(found, move m)
     if hurt {
         one.done = true
@@ -179,6 +196,10 @@ fn World.tick_arrow(mut w: World, mut one: Arrow, players: Vec<Prey>) {
     one.kept = false
     let wet = w.fluid(one.x.floor().to_i32(), one.y.floor().to_i32(), one.z.floor().to_i32()) == WATER
     if wet {
+        if one.flame {
+            one.flame = false
+            one.news.push(one.grounded())
+        }
         one.vx = one.vx * ARROW_WATER_DRAG
         one.vy = one.vy * ARROW_WATER_DRAG
         one.vz = one.vz * ARROW_WATER_DRAG
@@ -253,7 +274,7 @@ fn World.shoot_arrow(mut w: World, at: (i32, i32, i32), d: (i32, i32, i32), item
     w.add_arrow(Arrow {
         entity: 0, type_id, owner: -1, shooter: "entity.minecraft.arrow", x: at.0.to_f64() + 0.5 + 0.7 * dx,
         y: at.1.to_f64() + 0.6 + 0.7 * dy, z: at.2.to_f64() + 0.5 + 0.7 * dz, vx, vy, vz, power: ARROW_DAMAGE,
-        stuck: .None, time: 0, life: 0, done: false, item: item.with_count(1), pickup: PICKUP_YES, crit: false, shake: 0,
+        stuck: .None, time: 0, life: 0, done: false, item: item.with_count(1), pickup: PICKUP_YES, crit: false, punch: 0, flame: false, shake: 0,
         kept: false, news: [],
     })
     true
@@ -299,6 +320,8 @@ fn World.loose(mut w: World, mut c: Conn, hand: i32, left: u64) {
     if item.is_empty() { return }
     let .Some(type_id) = w.entity_type(w.arrow_kind(item)) else { return }
     let bow = c.bag.held(hand)
+    let punch = std.num.min(w.survival.level(bow, "punch"), 255u64).to_u32().to_u8()
+    let flame = w.survival.level(bow, "flame") > 0
     let endless = w.survival.level(bow, "infinity") > 0 && w.items.menus.items.list[item.item].name == "arrow"
     let level = w.survival.level(bow, "power")
     let damage = ARROW_DAMAGE + if level > 0 { level.to_u32().to_f64() * 0.5 + 0.5 } else { 0.0 }
@@ -316,7 +339,7 @@ fn World.loose(mut w: World, mut c: Conn, hand: i32, left: u64) {
     w.add_arrow(Arrow {
         entity: 0, type_id, owner: c.entity, shooter: c.name.clone(), x: c.pose.x, y: c.pose.y + eyes - 0.1, z: c.pose.z,
         vx, vy, vz, power: damage, stuck: .None, time: 0, life: 0, done: false, item,
-        pickup: if creative || endless { PICKUP_CREATIVE } else { PICKUP_YES }, crit: power >= 1.0, shake: 0, kept: false, news: [],
+        pickup: if creative || endless { PICKUP_CREATIVE } else { PICKUP_YES }, crit: power >= 1.0, punch, flame, shake: 0, kept: false, news: [],
     })
     wear(mut c, mut w, c.bag.hand_slot(hand), 1)
     let pitch = (1.0 / (w.roll() * 0.4 + 1.2)) + power.to_f32() * 0.5
@@ -382,7 +405,8 @@ fn World.arrow_tag(w: World, one: Arrow) -> marrow.Tag {
         field("id", .Str("$NAMESPACE${w.arrow_kind(one.item)}")), field("Pos", .List(place)), field("Motion", .List(speed)),
         field("item", .Compound(w.items.item_fields(one.item))), field("pickup", .Byte(one.pickup.to_i8())),
         field("damage", .Double(one.power)), field("crit", .Byte(if one.crit { 1 } else { 0 })),
-        field("life", .Short(one.life.to_i16())), field("shake", .Byte(one.shake.to_i8())),
+        field("life", .Short(one.life.to_i16())), field("Fire", .Short(if one.flame { FLAME_TICKS.to_i16() } else { 0 })),
+        field("bloodmoon:punch", .Byte(one.punch.to_i8())), field("shake", .Byte(one.shake.to_i8())),
         field("inGround", .Byte(if one.stuck is .Some(_) { 1 } else { 0 })),
     ]
     .Compound(fields)
@@ -423,7 +447,8 @@ fn World.fill_arrow(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> 
         vx: std.num.clamp(speed.0, -10.0, 10.0), vy: std.num.clamp(speed.1, -10.0, 10.0), vz: std.num.clamp(speed.2, -10.0, 10.0),
         power, stuck, time: ARROW_LEAVES, life: std.num.clamp(small_field(fields, "life"), 0, ARROW_LIFE), done: false,
         item, pickup: std.num.clamp(small_field(fields, "pickup"), 0, 2).to_u64().to_u8(),
-        crit: byte_field(fields, "crit"), shake: std.num.clamp(small_field(fields, "shake"), 0, 7).to_u64().to_u8(),
+        crit: byte_field(fields, "crit"), punch: std.num.clamp(small_field(fields, "bloodmoon:punch"), 0, 127).to_u64().to_u8(),
+        flame: small_field(fields, "Fire") > 0, shake: std.num.clamp(small_field(fields, "shake"), 0, 7).to_u64().to_u8(),
         kept: true, news: [],
     })
     true
@@ -447,6 +472,9 @@ fn Arrow.grounded(one: Arrow) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
     vascular.put_var(mut body, one.entity.to_i32())
+    body.push_byte(DATA_FLAGS)
+    put_varint(mut body, TYPE_BYTE)
+    body.push_byte(if one.flame { FLAG_BURNING } else { 0 })
     body.push_byte(DATA_ARROW_FLAGS)
     put_varint(mut body, TYPE_BYTE)
     body.push_byte(if one.crit { 1 } else { 0 })

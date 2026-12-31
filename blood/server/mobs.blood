@@ -355,6 +355,7 @@ fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
         let distance = m.fall * (1.0 - w.data.blocks[block].fall_distance_reduction.to_f64())
         let share = if name == "hay_block" || name == "honey_block" { 0.2 } else if name == "slime_block" || name == "powder_snow" { 0.0 } else { 1.0 }
         let damage = ((distance + 0.000001 - SAFE_FALL) * share).floor()
+        w.trample(m.x, m.y, m.z, m.fall, m.width, m.height)
         m.fall = 0.0
         // A fall lights the fuse some way.
         if m.kind == .Creeper { m.swell = std.num.min(m.swell + (distance * 1.5).floor().to_i32(), FUSE - 5) }
