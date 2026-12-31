@@ -5,7 +5,7 @@ test "a chunk body has the right heights and palettes" {
     // Two layers of 1 with one liquid block, 2, on top at x 3, z 0.
     for i in 0..512 { blocks[i] = 1 }
     blocks[512 + 3] = 2
-    let kinds: Vec<u8> = [KIND_AIR, KIND_MOTION, KIND_LIQUID | KIND_MOTION]
+    let kinds: Vec<u8> = [KIND_AIR, KIND_MOTION | KIND_NOT_LEAVES, KIND_LIQUID | KIND_MOTION | KIND_NOT_LEAVES]
     // The upper half of each layer of the lowest section has another biome.
     let biomes = Vec.filled<u16>(COLUMN_CELLS, 40)
     for i in 0..4096u64 { if i % 256 >= 128 { biomes[i] = 41 } }
