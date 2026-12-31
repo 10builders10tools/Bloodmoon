@@ -20,7 +20,7 @@ fn survival_world() -> World needs { std.sys.Fs } fails { Bad, std.sys.IoError }
     for x in -1i64..2 {
         for z in -1i64..2 {
             let empty = Vec.filled(SECTIONS, std.bytes.Bytes.new())
-            w.insert(Made { at: (x, z), blocks: blocks.clone(), parts: empty.clone(), climate: empty.clone(), boxes: [], ticks: [], ground: [] })
+            w.insert(Made { at: (x, z), blocks: blocks.clone(), parts: empty.clone(), climate: empty.clone(), boxes: [], ticks: [], ground: [], fresh: false, biomes: [] })
         }
     }
     let _ = w.light.take_changed()

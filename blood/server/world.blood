@@ -20,6 +20,7 @@ struct Column {
     at: (i64, i64),
     parts: Vec<std.bytes.Bytes>,
     climate: Vec<std.bytes.Bytes>,
+    biomes: Vec<u16>,
     /// One bit for each section whose part is out of date.
     dirty: u64,
     /// Has changes that are not saved yet.
@@ -76,6 +77,10 @@ pub struct World {
     bites: Vec<Bite>,
     /// Explosions of this tick.
     blasts: Vec<Blast>,
+    /// What may appear in each biome, the world's seed and where players first appear.
+    spawns: Map<u64, BiomeSpawns>,
+    seed: u64,
+    spawn_point: (f64, f64, f64),
     /// The path type of every block state.
     path_types: Vec<u8>,
     /// Sound ids by name, so that making one does not search the list.
@@ -118,7 +123,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], blasts: [], random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], blasts: [], spawns: Map.new(), seed: 0, spawn_point: (0.5, 64.0, 0.5), random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -245,15 +250,17 @@ pub fn World.advance(mut w: World, players: Vec<Pose>) {
 
 /// Takes in a generated chunk.
 pub fn World.insert(mut w: World, move one: Made) {
-    let Made { at, blocks, parts, climate, boxes, ticks, ground } = move one
+    let Made { at, blocks, parts, climate, boxes, ticks, ground, fresh, biomes } = move one
     let key = chunk_key(at)
     let _ = w.asked.remove(key)
     if w.columns.contains(key) { return }
     if w.light.add_chunk(at.0.to_i32(), at.1.to_i32(), blocks.view_of()) {
-        w.columns.insert(key, Column { at, parts, climate, dirty: 0, edited: false })
+        w.columns.insert(key, Column { at, parts, climate, biomes, dirty: 0, edited: false })
         w.fill_boxes(at, boxes)
         w.fill_ground(at, ground)
         w.fill_ticks(at, ticks)
+        // Saved with the chunk as soon as there is one, so it is never settled twice.
+        if fresh { w.settle_animals(at) }
     }
 }
 
