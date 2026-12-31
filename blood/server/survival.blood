@@ -346,7 +346,7 @@ fn finish_using(mut c: Conn, mut w: World, using: Using) {
     }
     send(mut c, entity_event(c.entity, USED_EVENT))
     gulp(c, mut w, item)
-    if w.data.items[item].food { w.burp((c.pose.x, c.pose.y, c.pose.z)) }
+    if w.data.items[item].food { w.burp((c.pose.x, c.pose.y, c.pose.z), c.entity) }
     if c.vitals.mode != .Survival { return }
     let menu = c.bag.top()
     c.bag.menus[menu].stacks[using.slot].shrink(1)
