@@ -4,9 +4,13 @@ namespace server
 const PLAYER_KIND: i32 = 161
 /// Add, game mode, listed.
 const LIST_ACTIONS: u8 = 13
-const CREATIVE: i32 = 1
 /// Entity data: index and type of the shared flags, the pose and the skin's outer parts.
 const DATA_FLAGS: u8 = 0
+const DATA_AIR: u8 = 1
+/// Whether an item is in use, and in which hand.
+const DATA_USING: u8 = 8
+const TYPE_VARINT: u64 = 1
+const FLAG_BURNING: u8 = 1
 const DATA_POSE: u8 = 6
 const DATA_SKIN: u8 = 16
 const TYPE_BYTE: u64 = 0
@@ -30,6 +34,13 @@ pub struct Look {
     skin: Option<Skin>,
     pose: Pose,
     flying: bool,
+    mode: GameMode,
+    burning: bool,
+    /// The hand with the item being eaten.
+    using: Option<i32>,
+    dead: bool,
+    /// Dead and fallen over, so not shown.
+    gone: bool,
     gear: Vec<inventory.Stack>,
     /// What the players who already see them have to hear.
     news: Vec<std.bytes.Bytes>,
@@ -72,7 +83,10 @@ fn Look.state(l: Look) -> std.bytes.Bytes {
     vascular.put_var(mut body, l.entity.to_i32())
     body.push_byte(DATA_FLAGS)
     put_varint(mut body, TYPE_BYTE)
-    body.push_byte(if l.pose.sneaking { FLAG_SNEAKING } else { 0 })
+    body.push_byte((if l.pose.sneaking { FLAG_SNEAKING } else { 0 }) | (if l.burning { FLAG_BURNING } else { 0 }))
+    body.push_byte(DATA_USING)
+    put_varint(mut body, TYPE_BYTE)
+    body.push_byte(if l.using is .Some(hand) { if hand == 0 { 1 } else { 3 } } else { 0 })
     body.push_byte(DATA_POSE)
     put_varint(mut body, TYPE_POSE)
     put_varint(mut body, if l.pose.sneaking { POSE_SNEAKING } else { POSE_STANDING })
@@ -108,16 +122,26 @@ pub fn look_of(mut c: Conn, before: Option<view Look>, rules: ItemRules) -> Look
     let top = c.bag.top()
     let gear: Vec<inventory.Stack> = [c.bag.held(0), c.bag.held(1)]
     for i in 0..4u64 { gear.push(c.bag.menus[top].stacks[FIRST_ARMOR + i].dup()) }
-    let l = Look { entity: c.entity, uuid: uuid_of(c.uuid), name: c.name.clone(), skin: c.skin.clone(), pose: c.pose.clone(), flying: c.flying, gear, news: [] }
+    let using: Option<i32> = .None
+    if c.vitals.using is .Some(u) { using = .Some(u.hand) }
+    let l = Look { mode: c.vitals.mode, burning: c.vitals.fire > 0, using, dead: c.vitals.dead(), gone: c.vitals.dead() && c.vitals.dead_ticks >= DEATH_TICKS, entity: c.entity, uuid: uuid_of(c.uuid), name: c.name.clone(), skin: c.skin.clone(), pose: c.pose.clone(), flying: c.flying, gear, news: [] }
     let swung = std.mem.replace(mut c.swung, .None)
     let .Some(old) = before else { return l }
     let p = old.pose
     if p.x != l.pose.x || p.y != l.pose.y || p.z != l.pose.z || p.yaw != l.pose.yaw || p.pitch != l.pose.pitch { l.news.push(l.moved()) }
-    if p.sneaking != l.pose.sneaking { l.news.push(l.state()) }
+    if p.sneaking != l.pose.sneaking || old.burning != l.burning || (old.using ?? -1) != (l.using ?? -1) { l.news.push(l.state()) }
     let same = true
     for i in 0..GEAR { same = same && l.gear[i].count == old.gear[i].count && l.gear[i].same(old.gear[i]) }
     if !same { l.news.push(l.equipment(rules)) }
     if swung is .Some(hand) { l.news.push(swing(l.entity, hand)) }
+    // A respawn takes the body away and puts a living one there.
+    if old.dead && !l.dead && !old.gone {
+        let body = std.bytes.Bytes.new()
+        vascular.put_var(mut body, vascular.ID_OUT_PLAY_REMOVE_ENTITIES)
+        put_varint(mut body, 1)
+        vascular.put_var(mut body, l.entity.to_i32())
+        l.news = [move body, l.appear(), l.state(), l.equipment(rules)]
+    }
     l
 }
 
@@ -150,12 +174,12 @@ pub fn show_crowd(mut c: Conn, crowd: Vec<Look>, rules: ItemRules) {
             vascular.put_uuid(mut body, l.uuid)
             put_string(mut body, l.name)
             put_properties(mut body, l.skin)
-            vascular.put_var(mut body, CREATIVE)
+            vascular.put_var(mut body, l.mode.id())
             body.push_byte(1)
             send(mut c, body)
         }
         let at = (chunk_of(l.pose.x), chunk_of(l.pose.z))
-        if l.entity == c.entity || !near(at, c.center ?? (chunk_of(c.pose.x), chunk_of(c.pose.z))) { continue }
+        if l.entity == c.entity || l.gone || !near(at, c.center ?? (chunk_of(c.pose.x), chunk_of(c.pose.z))) { continue }
         let _ = near_by.insert(l.entity)
         if c.shown.insert(l.entity) {
             send(mut c, l.appear())

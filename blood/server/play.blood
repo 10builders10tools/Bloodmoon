@@ -38,6 +38,7 @@ pub enum Action {
     Close { window: i32 },
     Say { text: str },
     Command,
+    Survival { ask: Request },
 }
 
 /// Turns a play packet into an action. `false` when it is none.
@@ -46,14 +47,16 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
         if id == vascular.ID_IN_PLAY_PLAYER_ACTION {
             let p = vascular.PlayerAction.get(mut r)?
             acknowledge(mut c, p.sequence)?
+            c.vitals.digging.face = p.face.to_i32()
             Action.Dig { status: p.status, position: p.position }
         } else if id == vascular.ID_IN_PLAY_USE_ITEM_ON {
             let p = vascular.UseItemOn.get(mut r)?
             acknowledge(mut c, p.sequence)?
             Action.Place { hand: p.hand, position: p.position, face: p.face, cursor: [p.cursor_x, p.cursor_y, p.cursor_z], pose: c.pose.clone() }
         } else if id == vascular.ID_IN_PLAY_USE_ITEM {
-            acknowledge(mut c, vascular.UseItem.get(mut r)?.sequence)?
-            return true
+            let p = vascular.UseItem.get(mut r)?
+            acknowledge(mut c, p.sequence)?
+            Action.Survival { ask: .Use { hand: p.hand } }
         } else if id == vascular.ID_IN_PLAY_SET_CARRIED_ITEM {
             let slot = vascular.CarriedItem.get(mut r)?.slot
             if slot < 0 || slot > 8 { fail Bad { why: "bad hotbar slot" } }
@@ -80,6 +83,8 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
         } else if id == vascular.ID_IN_PLAY_PLAYER_INPUT {
             c.pose.sneaking = (vascular.PlayerInput.get(mut r)?.flags & SNEAK_FLAG) != 0
             return true
+        } else if read_request(id, mut r)? is .Some(ask) {
+            Action.Survival { ask }
         } else {
             return false
         }
@@ -144,6 +149,7 @@ fn correct(mut c: Conn, w: World, at: (i32, i32, i32)) {
 }
 
 fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
+    stop_using(mut c, status)
     if status == THROW_STACK || status == THROW_ONE {
         c.bag.throw_held(status == THROW_STACK, w.items)
         return
@@ -152,16 +158,10 @@ fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
         c.bag.swap_hands()
         return
     }
+    if c.vitals.mode == .Survival { return mine(mut c, mut w, status, at) }
     // Creative players break on the first hit.
     if status != 0 || !in_reach(c.pose, at) { return }
-    if w.block(at.0, at.1, at.2) is .Some(state) {
-        let sets = w.rules.break_block(w, at.0, at.1, at.2)
-        if !sets.is_empty() {
-            w.apply(sets)
-            w.show_break(at.0, at.1, at.2, state, c.entity)
-        }
-    }
-    correct(mut c, w, at)
+    destroy(mut c, mut w, at)
 }
 
 /// Doors, levers, buttons and the like. `false` when the block does nothing.
@@ -176,7 +176,7 @@ fn use_block(c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
 }
 
 fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i32, cursor: [f32; 3], players: Vec<Pose>) {
-    if face < 0 || face > 5 || !in_reach(c.pose, clicked) { return }
+    if face < 0 || face > 5 || !reaches(c.pose, clicked, c.vitals.mode) { return }
     let next = beside(clicked, face)
     let item = c.bag.held(hand).item
     // Sneaking with something in a hand places it instead of using the block.
@@ -186,7 +186,7 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
         return
     }
     let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
-    if block != bloodmoon_data.NONE && block != 0 {
+    if block != bloodmoon_data.NONE && block != 0 && !(c.vitals.mode == .Survival && holds_items(c.bag.held(hand))) {
         let sets = w.rules.place(w, placing.Context {
             block, x: clicked.0, y: clicked.1, z: clicked.2, face: face.to_u8(), cursor_x: cursor[0], cursor_y: cursor[1], cursor_z: cursor[2],
             yaw: c.pose.yaw, pitch: c.pose.pitch, sneaking: c.pose.sneaking,
@@ -196,6 +196,13 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
         if !blocked {
             w.apply(sets)
             c.swung = .Some(hand)
+            use_up(mut c, mut w, hand)
+        }
+        // The client guessed that the item was used up, right or not.
+        if c.vitals.mode == .Survival && c.bag.window == 0 {
+            // The hotbar and the offhand in the player's own window.
+            let slot = if hand == 0 { HOTBAR + c.bag.selected() } else { HOTBAR + HOTBAR_SIZE }
+            if slot < c.bag.seen.len() { c.bag.seen[slot] = .None }
         }
     }
     correct(mut c, w, clicked)
@@ -224,6 +231,8 @@ fn pick(mut c: Conn, w: World, at: (i32, i32, i32)) {
             if free is .None { free = .Some(i) }
         } else if found is .None && s.same(want) { found = .Some(i) }
     }
+    // Survival only moves what is there.
+    if found is .None && c.vitals.mode == .Survival { return }
     // The next sync tells the client.
     let old = c.bag.menus[0].stacks[target].dup()
     if found is .Some(i) {
@@ -251,6 +260,8 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
     c.throws = c.throws.saturating_sub(1)
     c.chatter = c.chatter.saturating_sub(1)
     for action in std.mem.take(mut c.actions) {
+        // The dead only get to talk and respawn.
+        if c.vitals.dead() && !(action is .Survival { .. } || action is .Say { .. } || action is .Command) { continue }
         match action {
             .Dig { status, position } => dig(mut c, mut w, status, unpack_position(position)),
             .Place { hand, position, face, cursor, pose } => {
@@ -262,6 +273,7 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
             },
             .Hold { slot } => c.bag.select(slot),
             .Creative { slot, item } => {
+                if c.vitals.mode != .Creative { continue }
                 let .Some(stack) = w.items.from_wire(item) else { continue }
                 if slot != THROW_SLOT {
                     c.bag.create(slot, stack.dup(), w.items)
@@ -277,11 +289,13 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 c.bag.click(mut w.boxes, click, w.items)
             },
             .Close { window } => if window == c.bag.window { close_window(mut c, mut w, false) },
+            .Survival { ask } => request(mut c, mut w, ask),
             .Say { text } => w.say(c.name, text),
             .Command => refuse_command(mut c),
         }
     }
     check_window(mut c, mut w)
+    survive(mut c, mut w)
     w.throw(mut c)
     w.collect(mut c)
 }

@@ -16,7 +16,7 @@ struct Gate {
     public: Option<[u8; 44]>,
 }
 
-const USAGE: str = "usage: [--online] [--assets DIR] [--data FILE] [--world DIR] [--seed N] [--bind IP] [--port N]"
+const USAGE: str = "usage: [--online] [--assets DIR] [--data FILE] [--world DIR] [--seed N] [--gamemode survival|creative] [--bind IP] [--port N]"
 
 /// Ticks between saves.
 const SAVE_EVERY: u64 = 600
@@ -38,10 +38,11 @@ struct Args {
     bind: str,
     port: u16,
     online: bool,
+    mode: GameMode,
 }
 
 fn parse_args(args: Vec<str>) -> Args fails { Bad } {
-    let out = Args { assets: "assets", data: "data.bin", seed: .None, world: "world", bind: "127.0.0.1", port: 25565, online: false }
+    let out = Args { assets: "assets", data: "data.bin", seed: .None, world: "world", bind: "127.0.0.1", port: 25565, online: false, mode: .Creative }
     loop (i: u64 = 0) {
         if i >= args.len() { break }
         if args[i] == "--online" {
@@ -57,6 +58,9 @@ fn parse_args(args: Vec<str>) -> Args fails { Bad } {
             out.data = move value
         } else if flag == "--seed" {
             out.seed = .Some(try { std.num.parse_u64(value)? } catch { _ => fail Bad { why: "the seed must be a positive number" } })
+        } else if flag == "--gamemode" {
+            if value != "survival" && value != "creative" { fail Bad { why: USAGE } }
+            out.mode = if value == "survival" { .Survival } else { .Creative }
         } else if flag == "--world" {
             out.world = move value
         } else if flag == "--bind" {
@@ -415,6 +419,7 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
     log("Preparing the world with seed ${seed.value}")
     let (generator, world) = load_terrain(args.assets, args.data, seed, assets.biomes, args.world)?
     let names = state_names(world.data)
+    world.survival.mode = args.mode
     assets.spawn = generator.spawn()
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
     let socket = std.sys.Net.listen(address, std.sys.ListenOptions { reuse_addr: true })?
