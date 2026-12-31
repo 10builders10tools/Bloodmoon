@@ -173,8 +173,8 @@ fn World.suck(mut w: World, at: (i32, i32, i32), lying: Map<u64, Vec<u64>>) -> b
             if !rest.is_empty() {
                 let body = w.ground.items[i].content(w.items)
                 w.ground.items[i].news.push(move body)
-                // vanilla counts only a whole stack as a success, so it goes on at once
-                return false
+                // Only a whole stack counts as a success, so the next one gets its try.
+                continue
             }
             w.touch(chunk_at(x.floor().to_i32(), z.floor().to_i32()))
             return true
