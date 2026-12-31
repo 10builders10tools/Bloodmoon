@@ -1,0 +1,142 @@
+namespace marrow
+
+priv fn field(name: str, move tag: Tag) -> Field {
+    Field { name: name.clone(), tag }
+}
+
+priv fn state(name: str) -> Tag {
+    .Compound([field("Name", .Str(name.clone()))])
+}
+
+/// A full chunk with one paletted section, one light-only section and fields marrow ignores.
+priv fn sample_chunk() -> Vec<u8> {
+    let blocks: Vec<Tag> = []
+    for i in 0..16u64 {
+        blocks.push(state("minecraft:b$i"))
+    }
+    // 4 bits each, 16 to a long: every long counts from 0 to 15.
+    let data: Vec<i64> = Vec.filled(256, -81_985_529_216_486_896)
+    let light: Vec<u8> = Vec.filled(LIGHT_BYTES, 0xFFu8)
+    let section: Vec<Field> = [
+        field("Y", .Byte(-4)),
+        field("block_states", .Compound([field("palette", .List(blocks)), field("data", .LongArray(data))])),
+        field("biomes", .Compound([field("palette", .List([.Str("minecraft:plains")]))])),
+        field("BlockLight", .ByteArray(light)),
+        field("mod:extra", .Int(5)),
+    ]
+    let above: Vec<Field> = [field("Y", .Int(-3)), field("SkyLight", .ByteArray([1u8, 2]))]
+    let tick = Tick { x: 17, y: -60, z: -1, delay: -2, priority: 9, id: "minecraft:water" }
+    let outside = Tick { x: 0, y: 0, z: 0, delay: 1, priority: 0, id: "minecraft:stone" }
+    let heights: Vec<i64> = Vec.filled(HEIGHTMAP_LONGS, 0i64)
+    heights[0] = 65 | (3 << 9)
+    let root: Vec<Field> = [
+        field("DataVersion", .Int(MAX_DATA_VERSION)),
+        field("xPos", .Int(1)),
+        field("yPos", .Int(-4)),
+        field("zPos", .Int(-1)),
+        field("Heightmaps", .Compound([field("WORLD_SURFACE", .LongArray(heights))])),
+        field("sections", .List([.Compound(section), .Compound(above)])),
+        field("block_ticks", .List([outside.to_tag()])),
+        field("fluid_ticks", .List([tick.to_tag()])),
+        field("block_entities", .List([.Compound([field("id", .Str("minecraft:chest"))])])),
+        field("structures", .Compound([field("starts", .Compound([]))])),
+    ]
+    encode("", root) ?? []
+}
+
+priv fn chunk_refused(src: [u8]) -> Option<Error> {
+    try {
+        let _ = decode_chunk(src)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+test "a chunk decodes to its sections, ticks and heightmap" {
+    let c = decode_chunk(sample_chunk().view_of())?
+    assert c.position() == (1, -1)
+    assert c.min_section() == .Some(-4)
+    assert c.sections.len() == 2 && c.sections[0].y() == -4 && c.sections[1].y() == -3
+    let .Some(blocks) = c.sections[0].blocks else { assert false; return }
+    assert blocks.cells.len() == 4096 && blocks.cells[0] == 0 && blocks.cells[15] == 15 && blocks.cells[17] == 1
+    let .Some(biomes) = c.sections[0].biomes else { assert false; return }
+    assert biomes.cells.len() == 64 && biomes.palette.len() == 1
+    assert c.sections[0].block_light.is_some() && c.sections[0].sky_light.is_none()
+    // A short light array is not light, but it is kept.
+    assert c.sections[1].sky_light.is_none() && find_field(c.sections[1].rest, "SkyLight").is_some()
+    let fluids = c.ticks("fluid_ticks")
+    assert fluids.len() == 1 && fluids[0].priority == 3 && fluids[0].delay == -2
+    assert c.ticks("block_ticks").is_empty() && c.list("block_ticks").len() == 1
+    assert c.list("block_entities").len() == 1
+    let .Some(heights) = c.heightmap("WORLD_SURFACE") else { assert false; return }
+    assert height_at(heights, 0, 0, -64) == 0 && height_at(heights, 1, 0, -64) == -62
+}
+
+test "saving a decoded chunk keeps every field and settles after one pass" {
+    let first = decode_chunk(sample_chunk().view_of())?
+    let once = encode_chunk(first)?
+    let again = decode_chunk(once.view_of())?
+    assert encode_chunk(again)? == once
+    assert find_field(again.root, "structures").is_some()
+    assert again.sections.len() == 2 && find_field(again.sections[0].rest, "mod:extra").is_some()
+    assert find_field(again.sections[1].rest, "SkyLight").is_some()
+    let .Some(a) = first.sections[0].blocks else { assert false; return }
+    let .Some(b) = again.sections[0].blocks else { assert false; return }
+    assert a.cells == b.cells && b.palette.len() == 16
+    // Same length as the input: nothing was added or dropped.
+    assert once.len() == sample_chunk().len()
+}
+
+test "a wider palette is packed without crossing longs" {
+    let c = decode_chunk(sample_chunk().view_of())?
+    let .Some(p) = c.sections[0].blocks else { assert false; return }
+    let palette = p.palette.clone()
+    palette.push(state("minecraft:b16"))
+    let cells = p.cells.clone()
+    cells[11] = 16
+    cells[4095] = 16
+    c.sections[0].blocks = .Some(Paletted { palette, cells: cells.clone(), rest: [] })
+    let back = decode_chunk(encode_chunk(c)?.view_of())?
+    let .Some(q) = back.sections[0].blocks else { assert false; return }
+    assert q.cells == cells
+}
+
+test "chunks that cannot be rewritten safely are refused" {
+    assert chunk_refused([9, 0, 0]) == .Some(.NotCompound)
+    assert chunk_refused([10, 0, 0, 0]) == .Some(.BadChunk)
+    let newer: Vec<Field> = [field("DataVersion", .Int(MAX_DATA_VERSION + 1))]
+    assert chunk_refused(encode("", newer)?.view_of()) == .Some(.UnsupportedVersion)
+    let bad: Vec<Field> = [
+        field("DataVersion", .Int(MAX_DATA_VERSION)),
+        field("xPos", .Int(0)),
+        field("zPos", .Int(0)),
+        field("sections", .List([.Compound([field("block_states", .Compound([
+            field("palette", .List([state("a"), state("b")])),
+            field("data", .LongArray([0i64])),
+        ]))])])),
+    ]
+    assert chunk_refused(encode("", bad)?.view_of()) == .Some(.BadChunk)
+}
+
+test "damaged chunks never trap" (seed: u64) {
+    let good = sample_chunk()
+    let state = seed + 1
+    let refusals: u64 = 0
+    for _ in 0..300 {
+        let bytes = good.clone()
+        for _ in 0..3 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            bytes[(state >> 33) % bytes.len()] = ((state >> 17) & 0xFF).to_u8()
+        }
+        if (try decode_chunk(bytes.view_of())).is_ok() {
+            let c = decode_chunk(bytes.view_of())?
+            let _ = c.ticks("fluid_ticks")
+            let _ = c.min_section()
+            let _: Option<Vec<u8>> = try encode_chunk(c)
+        } else {
+            refusals += 1
+        }
+    }
+    assert refusals > 0
+}

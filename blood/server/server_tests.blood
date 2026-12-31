@@ -171,8 +171,10 @@ test "login, configuration and join" {
     input.push_bytes(bytes([0x03, 0x00, 0x07, 0x00, 0x02, 0x00, 0x03]).view_of())
     c.inbox.push_bytes(input.view_of())
     receive(mut c, assets, 0, 0)?
-    assert c.state == .Play
+    assert c.state == .Entering
     assert c.name == "Bob"
+    join(mut c, assets, 0)
+    assert c.state == .Play
     c.outbox.clear()
     let v = View.new()
     tick(mut c, assets, mut v, 1)

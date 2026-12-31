@@ -1,0 +1,295 @@
+/// The world on disk: region files for the chunks that differ from what the generator makes,
+/// and one file per player. Everything here runs on the generator's thread, so a chunk is never
+/// read before its last save is done.
+namespace server
+
+const NAMESPACE: str = "minecraft:"
+const DIMENSION: str = "dimensions/minecraft/overworld/region"
+const PLAYERS: str = "players/data"
+const REGION_SHIFT: i64 = 5
+
+/// Work for the generator's thread, done in the order it was sent.
+pub enum Job {
+    Make { at: (i64, i64) },
+    Save { batch: Batch },
+}
+
+pub struct SavedChunk {
+    at: (i64, i64),
+    /// In y, z, x order.
+    blocks: Vec<u16>,
+    boxes: Vec<marrow.Tag>,
+}
+
+/// `data` is uncompressed NBT.
+pub struct SavedPlayer { id: str, data: Vec<u8> }
+
+/// Chunks and players that changed together are saved together, or a crash could double items.
+// shortcut: the files of one batch are written one after the other, so a power cut in between
+// can still do that; a journal closes the gap.
+pub struct Batch { chunks: Vec<SavedChunk>, players: Vec<SavedPlayer> }
+
+pub fn Batch.new() -> Batch { Batch { chunks: [], players: [] } }
+
+/// Block states by the name and properties they are saved under, such as `chest|facing=north,type=left`.
+pub struct StateNames { names: Vec<str>, ids: Map<str, u16> }
+
+pub fn state_names(data: bloodmoon_data.Data) -> StateNames {
+    let out = StateNames { names: Vec.with_capacity(data.states.len()), ids: Map.new() }
+    for i in 0..data.states.len() {
+        let block = data.blocks[data.states[i].block.to_u64()]
+        let parts: Vec<str> = []
+        for p in block.properties {
+            let name = data.properties[p.to_u64()].name.clone()
+            parts.push("$name=${property(data, i.to_u16(), name)}")
+        }
+        parts.sort()
+        let name = "${block.name}|${std.text.join(parts, ",")}"
+        out.ids.insert(name.clone(), i.to_u16())
+        out.names.push(name)
+    }
+    out
+}
+
+fn text_field(fields: Vec<marrow.Field>, name: str) -> str {
+    if marrow.find_field(fields, name) is .Some(i) {
+        if fields[i].tag is .Str(s) { return s.clone() }
+    }
+    ""
+}
+
+fn without_namespace(name: str) -> str { if name.starts_with(NAMESPACE) { name[NAMESPACE.len()..].clone() } else { name.clone() } }
+
+fn StateNames.to_tag(s: StateNames, state: u16) -> marrow.Tag {
+    let halves = s.names[state.to_u64()].split("|")
+    let out: Vec<marrow.Field> = [marrow.Field { name: "Name", tag: .Str("$NAMESPACE${halves[0]}") }]
+    if !halves[1].is_empty() {
+        let values: Vec<marrow.Field> = []
+        for one in halves[1].split(",") {
+            let pair = one.split("=")
+            values.push(marrow.Field { name: pair[0].clone(), tag: .Str(pair[1].clone()) })
+        }
+        out.push(marrow.Field { name: "Properties", tag: .Compound(values) })
+    }
+    .Compound(out)
+}
+
+fn StateNames.from_tag(s: StateNames, tag: marrow.Tag) -> u16 fails { Bad } {
+    let .Compound(fields) = tag else { fail Bad { why: "a block is not a compound" } }
+    let parts: Vec<str> = []
+    if marrow.find_field(fields, "Properties") is .Some(i) {
+        if fields[i].tag is .Compound(values) {
+            for f in values { parts.push("${f.name}=${text_field(values, f.name)}") }
+        }
+    }
+    parts.sort()
+    let name = "${without_namespace(text_field(fields, "Name"))}|${std.text.join(parts, ",")}"
+    let .Some(state) = s.ids.lookup(name) else { fail Bad { why: "unknown block $name" } }
+    state
+}
+
+// shortcut: biomes are not saved because the generator finds the same ones again; save them once
+// something can change them or another program has to read the world.
+fn StateNames.encode(s: StateNames, chunk: SavedChunk) -> Vec<u8> fails { marrow.Error } {
+    let sections: Vec<marrow.Section> = []
+    for section in 0..SECTIONS {
+        let palette: Vec<marrow.Tag> = []
+        let known: Map<u16, u16> = Map.new()
+        let cells: Vec<u16> = Vec.with_capacity(4096)
+        for i in section * 4096..(section + 1) * 4096 {
+            let state = chunk.blocks[i]
+            if known.lookup(state) is .Some(have) {
+                cells.push(have)
+            } else {
+                let at = palette.len().to_u16()
+                known.insert(state, at)
+                palette.push(s.to_tag(state))
+                cells.push(at)
+            }
+        }
+        let y = (MIN_Y >> 4) + section.to_i32()
+        sections.push(marrow.Section {
+            blocks: .Some(marrow.Paletted { palette, cells, rest: [] }), biomes: .None, block_light: .None, sky_light: .None,
+            biomes_name: "biomes", rest: [marrow.Field { name: "Y", tag: .Byte(y.to_i8()) }],
+        })
+    }
+    let root: Vec<marrow.Field> = [
+        marrow.Field { name: "DataVersion", tag: .Int(marrow.MAX_DATA_VERSION) },
+        marrow.Field { name: "xPos", tag: .Int(chunk.at.0.to_i32()) },
+        marrow.Field { name: "yPos", tag: .Int(MIN_Y >> 4) },
+        marrow.Field { name: "zPos", tag: .Int(chunk.at.1.to_i32()) },
+        marrow.Field { name: "Status", tag: .Str("minecraft:full") },
+        marrow.Field { name: "block_entities", tag: .List(chunk.boxes.clone()) },
+    ]
+    marrow.encode_chunk(marrow.Chunk { root, sections })?
+}
+
+fn StateNames.decode(s: StateNames, at: (i64, i64), data: Vec<u8>) -> SavedChunk fails { Bad, marrow.Error } {
+    let chunk = marrow.decode_chunk(data.view_of())?
+    let (x, z) = chunk.position()
+    if x.to_i64() != at.0 || z.to_i64() != at.1 { fail Bad { why: "it is saved under another position" } }
+    let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
+    let seen: u64 = 0
+    for section in chunk.sections {
+        let i = (section.y() - (MIN_Y >> 4)).to_i64()
+        if i < 0 || i >= SECTIONS.to_i64() { continue }
+        let .Some(part) = section.blocks else { fail Bad { why: "a section has no blocks" } }
+        let states: Vec<u16> = []
+        for tag in part.palette { states.push(s.from_tag(tag)?) }
+        let from = i.to_u64() * 4096
+        for k in 0..part.cells.len() { blocks[from + k] = states[part.cells[k].to_u64()] }
+        seen += 1
+    }
+    if seen != SECTIONS { fail Bad { why: "it is not complete" } }
+    SavedChunk { at, blocks, boxes: chunk.list("block_entities") }
+}
+
+pub struct Store {
+    dir: str,
+    regions: Map<u64, marrow.Region>,
+    /// What could not be written yet. It is tried again with every save.
+    chunks: Map<u64, SavedChunk>,
+    players: Map<str, SavedPlayer>,
+}
+
+pub fn Store.new(dir: str) -> Store {
+    Store { dir: dir.clone(), regions: Map.new(), chunks: Map.new(), players: Map.new() }
+}
+
+fn region_of(at: (i64, i64)) -> (i64, i64) { (at.0 >> REGION_SHIFT, at.1 >> REGION_SHIFT) }
+
+fn region_path(dir: str, r: (i64, i64)) -> str { "$dir/$DIMENSION/r.${r.0}.${r.1}.mca" }
+
+fn Store.region(mut s: Store, r: (i64, i64)) -> marrow.Region needs { std.sys.Fs } fails { std.sys.IoError } {
+    if s.regions.remove(chunk_key(r)) is .Some(open) { return open }
+    marrow.Region.open(region_path(s.dir, r), r.0.to_i32(), r.1.to_i32())?
+}
+
+fn Store.read(mut s: Store, at: (i64, i64), names: StateNames) -> Option<SavedChunk> needs { std.sys.Fs } fails { std.sys.IoError, marrow.Error, Bad } {
+    let r = region_of(at)
+    let file = s.region(r)?
+    let data = file.read(at.0.to_i32(), at.1.to_i32())?
+    s.regions.insert(chunk_key(r), move file)
+    let .Some(data) = data else { return .None }
+    .Some(names.decode(at, data)?)
+}
+
+/// The saved chunk, `.None` when it is as the generator makes it. A chunk that cannot be read is
+/// made anew, after its region file was copied aside.
+pub fn Store.load(mut s: Store, at: (i64, i64), names: StateNames) -> Option<SavedChunk> needs { std.sys.Fs, std.sys.Stdio } {
+    if s.chunks.get_view(chunk_key(at)) is .Some(c) { return .Some(SavedChunk { at, blocks: c.blocks.clone(), boxes: c.boxes.clone() }) }
+    let why = try { return s.read(at, names)? } catch {
+        std.sys.IoError { path, kind } => "$path: $kind",
+        Bad { why } => why,
+        _ => "damaged data",
+    }
+    let path = region_path(s.dir, region_of(at))
+    let copy = "$path.damaged"
+    try {
+        if !std.sys.Fs.exists(copy)? { let _ = std.sys.Fs.copy_file(path, copy)? }
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("could not copy $path aside"),
+    }
+    std.sys.Stdio.eprintln("chunk ${at.0} ${at.1} cannot be read and is generated again: $why. The old file is $copy")
+    .None
+}
+
+fn Store.write_region(mut s: Store, r: (i64, i64), chunks: Vec<(i64, i64)>, names: StateNames) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, marrow.Error } {
+    let writes: Vec<marrow.ChunkWrite> = []
+    for at in chunks {
+        if s.chunks.get_view(chunk_key(at)) is .Some(c) {
+            writes.push(marrow.ChunkWrite { x: at.0.to_i32(), z: at.1.to_i32(), nbt: names.encode(c)? })
+        }
+    }
+    // Not put back after a failure, so the next try opens the file anew.
+    let file = s.region(r)?
+    file.write(writes, .Zlib, true)?
+    s.regions.insert(chunk_key(r), move file)
+    for at in chunks { let _ = s.chunks.remove(chunk_key(at)) }
+}
+
+/// Writes a batch and whatever failed before.
+pub fn Store.save(mut s: Store, move batch: Batch, names: StateNames) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let Batch { chunks, players } = move batch
+    for c in move chunks { s.chunks.insert(chunk_key(c.at), move c) }
+    for p in move players { s.players.insert(p.id.clone(), move p) }
+    let regions: Map<u64, Vec<(i64, i64)>> = Map.new()
+    for key in s.chunks.keys_view() {
+        let .Some(c) = s.chunks.get_view(key) else { continue }
+        let r = chunk_key(region_of(c.at))
+        let list = regions.remove(r) ?? []
+        list.push(c.at)
+        regions.insert(r, move list)
+    }
+    let failed = ""
+    for key in regions.keys_view() {
+        let .Some(list) = regions.get_view(key) else { continue }
+        try { s.write_region(region_of(list[0]), list, names)? } catch {
+            std.sys.IoError { path, kind } => { failed = "$path: $kind" },
+            _ => { failed = "a chunk could not be encoded" },
+        }
+    }
+    let ids: Vec<str> = []
+    for id in s.players.keys_view() { ids.push(id.clone()) }
+    for id in ids {
+        let .Some(p) = s.players.remove(id) else { continue }
+        try { write_player(s.dir, p)? } catch {
+            std.sys.IoError { path, kind } => {
+                failed = "$path: $kind"
+                s.players.insert(id.clone(), move p)
+            },
+        }
+    }
+    if !failed.is_empty() {
+        std.sys.Stdio.eprintln("could not save ${s.chunks.len()} chunks and ${s.players.len()} players, trying again with the next save: $failed")
+    }
+}
+
+fn write_player(dir: str, p: SavedPlayer) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/$PLAYERS")?
+    std.sys.Fs.write_durable("$dir/$PLAYERS/${p.id}.dat", std.compress.gzip.compress_level(p.data.view_of(), 6), .Stable)?
+}
+
+/// A player's saved NBT, `.None` for someone new.
+fn read_player(dir: str, id: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError, marrow.Error } {
+    let path = "$dir/$PLAYERS/$id.dat"
+    if !std.sys.Fs.exists(path)? { return .None }
+    .Some(marrow.decompress(.Gzip, std.sys.Fs.read(path)?)?)
+}
+
+/// The seed the world in `dir` was made with. A new world takes `wanted` and remembers it.
+pub fn world_seed(dir: str, wanted: Option<u64>) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Bad } {
+    let path = "$dir/level.dat"
+    if std.sys.Fs.exists(path)? {
+        let saved: Option<i64> = try {
+            let doc = marrow.decode(marrow.decompress(.Gzip, std.sys.Fs.read(path)?)?)?
+            let seed: Option<i64> = .None
+            if marrow.find_field(doc.root, "Data") is .Some(i) {
+                if doc.root[i].tag is .Compound(fields) {
+                    if marrow.find_field(fields, "RandomSeed") is .Some(k) {
+                        if fields[k].tag is .Long(n) { seed = .Some(n) }
+                    }
+                }
+            }
+            seed
+        } catch {
+            std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+            _ => .None,
+        }
+        let .Some(seed) = saved else { fail Bad { why: "$path is damaged" } }
+        if wanted is .Some(w) && w != seed.to_u64() {
+            std.sys.Stdio.eprintln("the world in $dir has the seed ${seed.to_u64()}, so --seed $w is ignored")
+        }
+        return seed.to_u64()
+    }
+    let seed = wanted ?? 0
+    let data: Vec<marrow.Field> = [
+        marrow.Field { name: "DataVersion", tag: .Int(marrow.MAX_DATA_VERSION) },
+        marrow.Field { name: "RandomSeed", tag: .Long(seed.to_i64()) },
+    ]
+    let bytes = try { marrow.encode("", [marrow.Field { name: "Data", tag: .Compound(data) }])? } catch {
+        _ => fail Bad { why: "level.dat could not be encoded" },
+    }
+    std.sys.Fs.write_durable(path, std.compress.gzip.compress_level(bytes, 6), .Stable)?
+    seed
+}

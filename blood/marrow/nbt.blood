@@ -1,0 +1,403 @@
+// Java Edition NBT, by the rules of crates/pumpkin-nbt.
+namespace marrow
+
+pub const MAX_DEPTH: u64 = 512
+pub const MAX_ARRAY_LENGTH: u64 = 512_000
+/// Bounds the memory one document can take, which the Rust reader does not.
+pub const MAX_TAGS: u64 = 2_097_152
+
+pub enum Tag {
+    Byte(i8)
+    Short(i16)
+    Int(i32)
+    Long(i64)
+    Float(f32)
+    Double(f64)
+    ByteArray(Vec<u8>)
+    Str(str)
+    /// Mixed element types are wrapped as vanilla wraps them when written.
+    List(Vec<Tag>)
+    Compound(Vec<Field>)
+    IntArray(Vec<i32>)
+    LongArray(Vec<i64>)
+}
+
+/// One named entry of a compound. Compounds keep their order.
+pub struct Field {
+    pub name: str
+    pub tag: Tag
+}
+
+/// A named document.
+pub struct Nbt {
+    pub name: str
+    pub root: Vec<Field>
+}
+
+/// Reads a named document. Bytes after the root are ignored.
+pub fn decode(src: [u8]) -> Nbt fails { Error } {
+    let at: u64 = 0
+    if get_u8(src, mut at)? != 10 {
+        fail .NotCompound
+    }
+    let name = get_string(src, mut at)?
+    let budget: u64 = MAX_TAGS
+    let root = get_fields(src, mut at, 0, mut budget)?
+    Nbt { name, root }
+}
+
+/// Reads one tag without a name, the network form, and moves `at` past it.
+pub fn decode_tag(src: [u8], mut at: u64) -> Tag fails { Error } {
+    let id = get_u8(src, mut at)?
+    let budget: u64 = MAX_TAGS
+    get_tag(src, mut at, id, 0, mut budget)?
+}
+
+/// Writes a named document.
+pub fn encode(name: str, root: Vec<Field>) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    out.push(10)
+    push_string(mut out, name)?
+    put_fields(mut out, root, 0)?
+    out
+}
+
+/// Writes one tag without a name, the network form.
+pub fn encode_tag(tag: Tag) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    out.push(tag_id(tag))
+    put_tag(mut out, tag, 0)?
+    out
+}
+
+/// The position of `name` in a compound.
+pub fn find_field(fields: Vec<Field>, name: str) -> Option<u64> {
+    for i in 0..fields.len() {
+        if fields[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Replaces the field `name`, or adds it at the end.
+pub fn set_field(mut fields: Vec<Field>, name: str, move tag: Tag) {
+    if find_field(fields, name) is .Some(i) {
+        fields[i].tag = tag
+    } else {
+        fields.push(Field { name: name.clone(), tag })
+    }
+}
+
+/// The value of an int field, `.None` when it is missing or another type.
+pub fn int_field(fields: Vec<Field>, name: str) -> Option<i32> {
+    if find_field(fields, name) is .Some(i) {
+        match fields[i].tag {
+            .Int(v) => return .Some(v)
+            _ => return .None
+        }
+    }
+    .None
+}
+
+pub fn tag_id(tag: Tag) -> u8 {
+    match tag {
+        .Byte(_) => 1
+        .Short(_) => 2
+        .Int(_) => 3
+        .Long(_) => 4
+        .Float(_) => 5
+        .Double(_) => 6
+        .ByteArray(_) => 7
+        .Str(_) => 8
+        .List(_) => 9
+        .Compound(_) => 10
+        .IntArray(_) => 11
+        .LongArray(_) => 12
+    }
+}
+
+priv fn need(src: [u8], at: u64, n: u64) fails { Error } {
+    if n > src.len() - at {
+        fail .Truncated
+    }
+}
+
+priv fn get_u8(src: [u8], mut at: u64) -> u8 fails { Error } {
+    need(src, at, 1)?
+    at += 1
+    src[at - 1]
+}
+
+priv fn get_u16(src: [u8], mut at: u64) -> u16 fails { Error } {
+    need(src, at, 2)?
+    at += 2
+    std.bytes.load_u16_be(src, at - 2)
+}
+
+priv fn get_u32(src: [u8], mut at: u64) -> u32 fails { Error } {
+    need(src, at, 4)?
+    at += 4
+    std.bytes.load_u32_be(src, at - 4)
+}
+
+priv fn get_u64(src: [u8], mut at: u64) -> u64 fails { Error } {
+    need(src, at, 8)?
+    at += 8
+    std.bytes.load_u64_be(src, at - 8)
+}
+
+priv fn get_string(src: [u8], mut at: u64) -> str fails { Error } {
+    let n = get_u16(src, mut at)?.to_u64()
+    need(src, at, n)?
+    at += n
+    decode_mutf8(src[at - n..at])?
+}
+
+/// A list or array length whose elements of `width` bytes can still be in `src`.
+priv fn get_len(src: [u8], mut at: u64, width: u64) -> u64 fails { Error } {
+    let n = get_u32(src, mut at)?
+    if n > 0x7FFF_FFFF {
+        fail .NegativeLength
+    }
+    let n64 = n.to_u64()
+    if n64 > MAX_ARRAY_LENGTH {
+        fail .TooLarge
+    }
+    need(src, at, n64 * width)?
+    n64
+}
+
+priv fn get_tag(src: [u8], mut at: u64, id: u8, depth: u64, mut budget: u64) -> Tag fails { Error } {
+    if depth > MAX_DEPTH {
+        fail .TooDeep
+    }
+    if budget == 0 {
+        fail .TooLarge
+    }
+    budget -= 1
+    match id {
+        1 => .Byte(get_u8(src, mut at)?.to_i8())
+        2 => .Short(get_u16(src, mut at)?.to_i16())
+        3 => .Int(get_u32(src, mut at)?.to_i32())
+        4 => .Long(get_u64(src, mut at)?.to_i64())
+        5 => .Float(std.f32.from_bits(get_u32(src, mut at)?))
+        6 => .Double(std.f64.from_bits(get_u64(src, mut at)?))
+        7 => {
+            let n = get_len(src, mut at, 1)?
+            let v: Vec<u8> = Vec.with_capacity(n)
+            v.push_bytes(src[at..at + n])
+            at += n
+            .ByteArray(v)
+        }
+        8 => .Str(get_string(src, mut at)?)
+        9 => {
+            let kind = get_u8(src, mut at)?
+            let n = get_len(src, mut at, 1)?
+            if kind == 0 && n > 0 {
+                fail .BadList
+            }
+            let items: Vec<Tag> = Vec.with_capacity(std.num.min(n, 4096))
+            for _ in 0..n {
+                let item = get_tag(src, mut at, kind, depth + 1, mut budget)?
+                items.push(unwrap_item(item))
+            }
+            .List(items)
+        }
+        10 => .Compound(get_fields(src, mut at, depth + 1, mut budget)?)
+        11 => {
+            let n = get_len(src, mut at, 4)?
+            let v: Vec<i32> = Vec.with_capacity(n)
+            for i in 0..n {
+                v.push(std.bytes.load_i32_be(src, at + i * 4))
+            }
+            at += n * 4
+            .IntArray(v)
+        }
+        12 => {
+            let n = get_len(src, mut at, 8)?
+            let v: Vec<i64> = Vec.with_capacity(n)
+            for i in 0..n {
+                v.push(std.bytes.load_i64_be(src, at + i * 8))
+            }
+            at += n * 8
+            .LongArray(v)
+        }
+        _ => fail .UnknownTag(id)
+    }
+}
+
+// The Rust reader takes a missing End tag at the end of the data; this one fails.
+priv fn get_fields(src: [u8], mut at: u64, depth: u64, mut budget: u64) -> Vec<Field> fails { Error } {
+    if depth > MAX_DEPTH {
+        fail .TooDeep
+    }
+    let fields: Vec<Field> = []
+    loop {
+        let id = get_u8(src, mut at)?
+        if id == 0 {
+            break
+        }
+        let name = get_string(src, mut at)?
+        let tag = get_tag(src, mut at, id, depth + 1, mut budget)?
+        fields.push(Field { name, tag })
+    }
+    drop_repeated(mut fields)
+    fields
+}
+
+/// A repeated name keeps its last value. Large compounds are sorted so hostile ones stay cheap.
+priv fn drop_repeated(mut fields: Vec<Field>) {
+    let n = fields.len()
+    let dead: Vec<u64> = []
+    if n <= 32 {
+        for i in 0..n {
+            for j in i + 1..n {
+                if fields[i].name == fields[j].name {
+                    dead.push(i)
+                    break
+                }
+            }
+        }
+    } else {
+        let order: Vec<u64> = Vec.with_capacity(n)
+        for i in 0..n {
+            order.push(i)
+        }
+        order.sort_by { a, b =>
+            match fields[a].name.cmp(fields[b].name) {
+                .Equal => a.cmp(b)
+                other => other
+            }
+        }
+        for k in 1..n {
+            if fields[order[k - 1]].name == fields[order[k]].name {
+                dead.push(order[k - 1])
+            }
+        }
+        dead.sort()
+    }
+    if !dead.is_empty() {
+        let kept: Vec<Field> = []
+        let next: u64 = dead.len()
+        // Back to front so that `dead` is consumed in order.
+        while (try fields.pop()).ok() is .Some(f) {
+            if next > 0 && dead[next - 1] == fields.len() {
+                next -= 1
+            } else {
+                kept.push(f)
+            }
+        }
+        kept.reverse()
+        fields = kept
+    }
+}
+
+/// Undoes the `{"": value}` wrapper of a mixed list.
+priv fn unwrap_item(move tag: Tag) -> Tag {
+    match move tag {
+        .Compound(fields) => {
+            if is_wrapper(fields) {
+                let f = fields
+                if (try f.pop()).ok() is .Some(only) {
+                    let Field { name: _, tag: inner } = only
+                    inner
+                } else {
+                    .Compound(f)
+                }
+            } else {
+                .Compound(fields)
+            }
+        }
+        other => other
+    }
+}
+
+priv fn is_wrapper(fields: Vec<Field>) -> bool {
+    fields.len() == 1 && fields[0].name == ""
+}
+
+priv fn put_count(mut out: Vec<u8>, n: u64) fails { Error } {
+    if n > MAX_ARRAY_LENGTH {
+        fail .TooLarge
+    }
+    out.push_u32_be(n.to_u32())
+}
+
+// The depth and length limits of the reader apply here too.
+priv fn put_tag(mut out: Vec<u8>, tag: Tag, depth: u64) fails { Error } {
+    if depth > MAX_DEPTH {
+        fail .TooDeep
+    }
+    match tag {
+        .Byte(v) => out.push(v.to_u8())
+        .Short(v) => out.push_u16_be(v.to_u16())
+        .Int(v) => out.push_u32_be(v.to_u32())
+        .Long(v) => out.push_u64_be(v.to_u64())
+        .Float(v) => out.push_u32_be(v.to_bits())
+        .Double(v) => out.push_u64_be(v.to_bits())
+        .ByteArray(v) => {
+            put_count(mut out, v.len())?
+            out.push_bytes(v)
+        }
+        .Str(v) => push_string(mut out, v)?
+        .List(items) => put_list(mut out, items, depth)?
+        .Compound(fields) => put_fields(mut out, fields, depth + 1)?
+        .IntArray(v) => {
+            put_count(mut out, v.len())?
+            for x in v {
+                out.push_u32_be(x.to_u32())
+            }
+        }
+        .LongArray(v) => {
+            put_count(mut out, v.len())?
+            for x in v {
+                out.push_u64_be(x.to_u64())
+            }
+        }
+    }
+}
+
+priv fn put_list(mut out: Vec<u8>, items: Vec<Tag>, depth: u64) fails { Error } {
+    let kind: u8 = 0
+    for item in items {
+        let id = tag_id(item)
+        if kind == 0 {
+            kind = id
+        } else if kind != id {
+            kind = 10
+            break
+        }
+    }
+    out.push(kind)
+    put_count(mut out, items.len())?
+    for item in items {
+        let wrap = kind == 10 && match item {
+            .Compound(fields) => is_wrapper(fields)
+            _ => true
+        }
+        if wrap {
+            if depth + 2 > MAX_DEPTH {
+                fail .TooDeep
+            }
+            out.push(tag_id(item))
+            out.push_u16_be(0)
+            put_tag(mut out, item, depth + 3)?
+            out.push(0)
+        } else {
+            put_tag(mut out, item, depth + 1)?
+        }
+    }
+}
+
+priv fn put_fields(mut out: Vec<u8>, fields: Vec<Field>, depth: u64) fails { Error } {
+    if depth > MAX_DEPTH {
+        fail .TooDeep
+    }
+    for f in fields {
+        out.push(tag_id(f.tag))
+        push_string(mut out, f.name)?
+        put_tag(mut out, f.tag, depth + 1)?
+    }
+    out.push(0)
+}

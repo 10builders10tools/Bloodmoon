@@ -1,0 +1,142 @@
+namespace marrow
+
+priv fn temp() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.r#test.TempDir.with_prefix("marrow")?
+}
+
+/// A distinct, incompressible chunk body of `n` bytes.
+priv fn body(seed: u64, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let state = seed + 1
+    for _ in 0..n {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        out.push(((state >> 33) & 0xFF).to_u8())
+    }
+    out
+}
+
+priv fn one(x: i32, z: i32, move nbt: Vec<u8>) -> Vec<ChunkWrite> {
+    [ChunkWrite { x, z, nbt }]
+}
+
+test "a hand written region file is read" {
+    provide { std.sys.Host } {
+        let dir = temp()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("r.0.0.mca")?
+        let file: Vec<u8> = Vec.filled(3 * SECTOR_BYTES, 0u8)
+        // Location of chunk (1, 0): sector 2, one sector. Timestamp 9.
+        file.put_u32_be(4, 0x0000_0201)
+        file.put_u32_be(SECTOR_BYTES + 4, 9)
+        // Length 4, no compression, an empty compound.
+        file.put_u32_be(2 * SECTOR_BYTES, 4)
+        file[2 * SECTOR_BYTES + 4] = 3
+        file[2 * SECTOR_BYTES + 5] = 10
+        std.sys.Fs.write(path, file)?
+        let r = Region.open(path, 0, 0)?
+        assert r.has(1, 0)? && !r.has(0, 0)?
+        assert r.timestamp(1, 0)? == 9
+        assert r.read(1, 0)? == .Some([10, 0, 0])
+        assert r.read(0, 0)? == .None
+        assert (try r.has(32, 0)).is_err()
+    }
+}
+
+test "chunks survive reopening with every compression" {
+    provide { std.sys.Host } {
+        let dir = temp()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("region/r.-1.2.mca")?
+        let r = Region.open(path, -1, 2)?
+        let kinds = [Compression.Gzip, Compression.Zlib, Compression.Raw, Compression.Lz4]
+        for i in 0..4u64 {
+            r.write(one(-32 + i.to_i32(), 64, body(i, 5000)), kinds[i], true)?
+        }
+        let again = Region.open(path, -1, 2)?
+        for i in 0..4u64 {
+            assert again.read(-32 + i.to_i32(), 64)? == .Some(body(i, 5000))
+        }
+        assert std.sys.Fs.stat(path)?.len % SECTOR_BYTES == 0
+    }
+}
+
+test "space is reused and freed, and delete removes" {
+    provide { std.sys.Host } {
+        let dir = temp()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("r.0.0.mca")?
+        let r = Region.open(path, 0, 0)?
+        for i in 0..50u64 {
+            r.write(one(0, 0, body(i, 9000)), .Raw, true)?
+        }
+        // Header, the live record and at most one older copy's space.
+        assert std.sys.Fs.stat(path)?.len <= 8 * SECTOR_BYTES
+        assert r.delete(0, 0, true)?
+        assert !r.delete(0, 0, true)?
+        assert std.sys.Fs.stat(path)?.len == 2 * SECTOR_BYTES
+        assert Region.open(path, 0, 0)?.read(0, 0)? == .None
+    }
+}
+
+test "without sync the replaced sectors are kept until sync" {
+    provide { std.sys.Host } {
+        let dir = temp()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("r.0.0.mca")?
+        let r = Region.open(path, 0, 0)?
+        r.write(one(0, 0, body(1, 4000)), .Raw, false)?
+        r.write(one(0, 0, body(2, 4000)), .Raw, false)?
+        r.write(one(0, 0, body(3, 4000)), .Raw, false)?
+        assert std.sys.Fs.stat(path)?.len == 5 * SECTOR_BYTES
+        r.sync()?
+        r.write(one(0, 0, body(4, 4000)), .Raw, true)?
+        assert std.sys.Fs.stat(path)?.len == 3 * SECTOR_BYTES
+        assert r.read(0, 0)? == .Some(body(4, 4000))
+    }
+}
+
+test "large chunks go to an mcc file and come back" {
+    provide { std.sys.Host } {
+        let dir = temp()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("r.0.0.mca")?
+        let big = body(5, 256 * SECTOR_BYTES)
+        let r = Region.open(path, 0, 0)?
+        r.write(one(3, 1, big.clone()), .Raw, true)?
+        assert std.sys.Fs.stat(dir.join("c.3.1.mcc")?)?.len == big.len()
+        assert Region.open(path, 0, 0)?.read(3, 1)? == .Some(big)
+        r.write(one(3, 1, body(6, 100)), .Zlib, true)?
+        assert !std.sys.Fs.exists(dir.join("c.3.1.mcc")?)?
+        assert r.read(3, 1)? == .Some(body(6, 100))
+    }
+}
+
+test "damaged region files never trap" (seed: u64) {
+    provide { std.sys.Host } {
+        let dir = temp()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("r.0.0.mca")?
+        let r = Region.open(path, 0, 0)?
+        for i in 0..3u64 {
+            r.write(one(i.to_i32(), 0, body(i, 6000)), .Zlib, false)?
+        }
+        let good = std.sys.Fs.read(path)?
+        let state = seed + 1
+        for _ in 0..100 {
+            let bytes = good.clone()
+            for k in 0..8u64 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                // Half the damage goes into the header and record starts.
+                let at = if k < 4 { (state >> 33) % 12 } else { (state >> 33) % bytes.len() }
+                bytes[at] = ((state >> 17) & 0xFF).to_u8()
+            }
+            bytes.truncate(bytes.len() - (state >> 40) % 5000)
+            std.sys.Fs.write_atomic(path, bytes.view_of())?
+            let damaged = Region.open(path, 0, 0)?
+            for x in 0..3i32 {
+                let _: Option<Option<Vec<u8>>> = try damaged.read(x, 0)
+            }
+            let _: Option<()> = try damaged.write(one(1, 0, body(9, 100)), .Zlib, false)
+        }
+    }
+}

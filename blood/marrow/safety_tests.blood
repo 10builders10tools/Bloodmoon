@@ -1,0 +1,131 @@
+namespace marrow
+
+// Saves are cut short at every step, as a crash or a full disk would, then the region is
+// reopened from disk and every chunk has to read as its old or its new version.
+
+/// Allows `left` changing operations, does half of the next one, then fails everything.
+layer std.sys.Fs.Cut(budget: u64): std.sys.Fs needs { std.sys.Fs } {
+    let left: std.sync.Atomic<u64> = std.sync.Atomic.new(budget)
+
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        let n = left.load(.SeqCst)
+        if n == 0 {
+            fail std.sys.io_of(std.os.ENOSPC, "cut")
+        }
+        left.store(n - 1, .SeqCst)
+        if n == 1 {
+            let _ = std.sys.Fs.write_at(fd, at, bytes[0..bytes.len() / 2])?
+            left.store(0, .SeqCst)
+            fail std.sys.io_of(std.os.ENOSPC, "cut")
+        }
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        let n = left.load(.SeqCst)
+        if n == 0 {
+            fail std.sys.io_of(std.os.ENOSPC, "cut")
+        }
+        left.store(n - 1, .SeqCst)
+        if n == 1 {
+            std.sys.Fs.write_all(fd, bytes[0..bytes.len() / 2])?
+            fail std.sys.io_of(std.os.ENOSPC, "cut")
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        let n = left.load(.SeqCst)
+        if n <= 1 {
+            left.store(0, .SeqCst)
+            fail std.sys.io_of(std.os.EIO, "cut")
+        }
+        left.store(n - 1, .SeqCst)
+        std.sys.Fs.sync(fd, how)?
+    }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let n = left.load(.SeqCst)
+        if n <= 1 {
+            left.store(0, .SeqCst)
+            fail std.sys.io_of(std.os.EIO, "cut")
+        }
+        left.store(n - 1, .SeqCst)
+        std.sys.Fs.rename_os(from, to)?
+    }
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } {
+        let n = left.load(.SeqCst)
+        if n <= 1 {
+            left.store(0, .SeqCst)
+            fail std.sys.io_of(std.os.EIO, "cut")
+        }
+        left.store(n - 1, .SeqCst)
+        std.sys.Fs.truncate(fd, len)?
+    }
+    ..
+}
+
+priv fn save(path: str, first: u64, sizes: [u64; 3]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Error } {
+    let r = Region.open(path, 0, 0)?
+    let chunks: Vec<ChunkWrite> = []
+    for i in 0..3u64 {
+        chunks.push(ChunkWrite { x: i.to_i32(), z: 0, nbt: body(first + i, sizes[i]) })
+    }
+    r.write(chunks, .Raw, true)?
+}
+
+test "a save cut at any step leaves each chunk old or new" {
+    provide { std.sys.Host } {
+        let dir = temp()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // The third chunk starts in the .mca and moves to an .mcc.
+        let old: [u64; 3] = [5000, 256 * SECTOR_BYTES, 100]
+        let new: [u64; 3] = [9000, 257 * SECTOR_BYTES, 256 * SECTOR_BYTES]
+        let done = false
+        let cuts: u64 = 0
+        while !done {
+            cuts += 1
+            assert cuts < 40
+            let path = dir.join("$cuts/r.0.0.mca")?
+            save(path, 10, old)?
+            provide { std.sys.Fs.Cut(cuts) } {
+                let saved: Option<()> = try save(path, 20, new)
+                done = saved.is_some()
+            }
+            let r = Region.open(path, 0, 0)?
+            for i in 0..3u64 {
+                let got = r.read(i.to_i32(), 0)?
+                let is_old = got == .Some(body(10 + i, old[i]))
+                let is_new = got == .Some(body(20 + i, new[i]))
+                assert is_old || is_new
+                assert !done || is_new
+            }
+        }
+        // Three records, two .mcc files with write and rename, two syncs, a header and more.
+        assert cuts > 8
+    }
+}
+
+test "a failed save keeps serving the old chunk and can be retried" {
+    provide { std.sys.Host } {
+        let dir = temp()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("r.0.0.mca")?
+        let r = Region.open(path, 0, 0)?
+        r.write(one(0, 0, body(1, 5000)), .Raw, true)?
+        // The first operation is the record, the third is the header after one sync.
+        for cut in [1u64, 3] {
+            provide { std.sys.Fs.Cut(cut) } {
+                let failed: Option<()> = try r.write(one(0, 0, body(2, 9000)), .Raw, true)
+                assert failed.is_none()
+            }
+            assert r.read(0, 0)? == .Some(body(1, 5000))
+        }
+        r.write(one(0, 0, body(3, 9000)), .Raw, true)?
+        assert Region.open(path, 0, 0)?.read(0, 0)? == .Some(body(3, 9000))
+        // A failed sync poisons the region.
+        provide { std.sys.Fs.Cut(2) } {
+            let failed: Option<()> = try r.write(one(0, 0, body(4, 100)), .Raw, true)
+            assert failed.is_none()
+        }
+        let refused: Option<()> = try r.write(one(0, 0, body(5, 100)), .Raw, true)
+        assert refused.is_none()
+    }
+}

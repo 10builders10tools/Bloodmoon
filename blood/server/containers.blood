@@ -12,6 +12,18 @@ pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper }
 pub struct Boxes {
     items: Map<u64, Vec<inventory.Stack>>,
     viewers: Map<u64, u64>,
+    /// Whose items may have changed since the last save.
+    changed: Set<u64>,
+}
+
+/// Slots of one block, 0 when it keeps no items.
+pub fn Opens.size(o: Opens) -> u64 {
+    match o {
+        .Chest | .Barrel => 27,
+        .Hopper => 5,
+        .Dispenser | .Dropper => 9,
+        .Table | .Nothing => 0,
+    }
 }
 
 fn box_key(at: (i32, i32, i32)) -> u64 { pack_position(at.0, at.1, at.2).to_u64() }
@@ -95,13 +107,14 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
             if w.block(p.0, p.1 + 1, p.2) is .Some(above) && w.has_flag(above, bloodmoon_data.FLAG_SOLID_BLOCK) { return true }
         }
     }
-    let (size, screen, title) = match kind {
-        .Chest => if parts.len() == 2 { (27u64, "generic_9x6", "container.chestDouble") } else { (27u64, "generic_9x3", "container.chest") },
-        .Barrel => (27u64, "generic_9x3", "container.barrel"),
-        .Hopper => (5u64, "hopper", "container.hopper"),
-        .Dispenser => (9u64, "generic_3x3", "container.dispenser"),
-        .Dropper => (9u64, "generic_3x3", "container.dropper"),
-        .Table | .Nothing => (0u64, "crafting", "container.crafting"),
+    let size = kind.size()
+    let (screen, title) = match kind {
+        .Chest => if parts.len() == 2 { ("generic_9x6", "container.chestDouble") } else { ("generic_9x3", "container.chest") },
+        .Barrel => ("generic_9x3", "container.barrel"),
+        .Hopper => ("hopper", "container.hopper"),
+        .Dispenser => ("generic_3x3", "container.dispenser"),
+        .Dropper => ("generic_3x3", "container.dropper"),
+        .Table | .Nothing => ("crafting", "container.crafting"),
     }
     for p in parts {
         if !w.boxes.items.contains(box_key(p)) { w.boxes.items.insert(box_key(p), Vec.filled(size, inventory.Stack.empty())) }

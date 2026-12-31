@@ -34,13 +34,13 @@ fn small_world() -> World fails { Bad } {
     let table = inventory.Items.new()
     try { table.add(1, inventory.Item { name: "stone", max: 64 })? } catch { inventory.BadData { .. } => {} }
     let items = ItemRules { menus: inventory.Rules { items: table, recipes: inventory.Recipes.new() }, names: [], ids: Map.new(), screens: Map.new() }
-    let w = World.new(move light, [KIND_AIR, KIND_MOTION], move data, move items)
+    let w = World.new(move light, [KIND_AIR, KIND_MOTION], move data, move items, "")
     let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
     for i in 0..64 * 256u64 { blocks[i] = 1 }
     for x in -1i64..2 {
         for z in -1i64..2 {
             let empty = Vec.filled(SECTIONS, std.bytes.Bytes.new())
-            w.insert(Made { at: (x, z), blocks: blocks.clone(), parts: empty.clone(), climate: empty.clone() })
+            w.insert(Made { at: (x, z), blocks: blocks.clone(), parts: empty.clone(), climate: empty.clone(), boxes: [] })
         }
     }
     let _ = w.light.take_changed()

@@ -1,0 +1,127 @@
+namespace marrow
+
+// {"": {"b": -1b, "s": -2s, "i": -3, "l": -4L, "f": 1.5f, "d": -2.5, "B": [B;-1], "t": "a\0",
+//  "L": [1s], "c": {}, "I": [I;-1], "J": [J;-1L]}}, assembled by hand from the NBT format.
+priv fn known() -> Vec<u8> {
+    let v: Vec<u8> = [10, 0, 0]
+    v.push_bytes([1, 0, 1, 'b', 0xFF])
+    v.push_bytes([2, 0, 1, 's', 0xFF, 0xFE])
+    v.push_bytes([3, 0, 1, 'i', 0xFF, 0xFF, 0xFF, 0xFD])
+    v.push_bytes([4, 0, 1, 'l', 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFC])
+    v.push_bytes([5, 0, 1, 'f', 0x3F, 0xC0, 0, 0])
+    v.push_bytes([6, 0, 1, 'd', 0xC0, 0x04, 0, 0, 0, 0, 0, 0])
+    v.push_bytes([7, 0, 1, 'B', 0, 0, 0, 1, 0xFF])
+    v.push_bytes([8, 0, 1, 't', 0, 3, 'a', 0xC0, 0x80])
+    v.push_bytes([9, 0, 1, 'L', 2, 0, 0, 0, 1, 0, 1])
+    v.push_bytes([10, 0, 1, 'c', 0])
+    v.push_bytes([11, 0, 1, 'I', 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF])
+    v.push_bytes([12, 0, 1, 'J', 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+    v.push(0)
+    v
+}
+
+priv fn refused(src: [u8]) -> Option<Error> {
+    try {
+        let _ = decode(src)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+test "known bytes decode to known values and encode back unchanged" {
+    let bytes = known()
+    let doc = decode(bytes)?
+    assert doc.root.len() == 12
+    assert int_field(doc.root, "i") == .Some(-3)
+    match doc.root[0].tag {
+        .Byte(v) => assert v == -1
+        _ => assert false
+    }
+    match doc.root[5].tag {
+        .Double(v) => assert v == -2.5
+        _ => assert false
+    }
+    match doc.root[7].tag {
+        .Str(s) => assert s.len() == 2 && s.byte(1) == 0
+        _ => assert false
+    }
+    assert encode(doc.name, doc.root)? == bytes
+}
+
+test "modified UTF-8 stores zero and supplementary characters as Java does" {
+    let out: Vec<u8> = []
+    push_string(mut out, "\u{10401}")?
+    assert out == [0, 6, 0xED, 0xA0, 0x81, 0xED, 0xB0, 0x81]
+    assert decode_mutf8(out.view_of()[2..])? == "\u{10401}"
+    // pumpkin-nbt accepts plain UTF-8 when there is no zero byte.
+    assert decode_mutf8("\u{10401}")? == "\u{10401}"
+    for bad in [[0xC0u8, 0x81], [0xE0, 0x80], [0xED, 0xB0], [0x80, 0x80], [0, 0x41]] {
+        assert (try decode_mutf8(bad)).is_err()
+    }
+}
+
+test "mixed lists are wrapped on write and unwrapped on read" {
+    let items: Vec<Tag> = [.Int(1), .Str("x")]
+    let bytes = encode_tag(.List(items))?
+    assert bytes == [9, 10, 0, 0, 0, 2, 3, 0, 0, 0, 0, 0, 1, 0, 8, 0, 0, 0, 1, 'x', 0]
+    let at: u64 = 0
+    match decode_tag(bytes, mut at)? {
+        .List(v) => assert v.len() == 2 && tag_id(v[0]) == 3 && tag_id(v[1]) == 8
+        _ => assert false
+    }
+    assert at == bytes.len()
+}
+
+test "a repeated name keeps the last value, small and large" {
+    for extra in [0u64, 40] {
+        let fields: Vec<Field> = []
+        for i in 0..extra {
+            fields.push(Field { name: "k$i", tag: .Int(0) })
+        }
+        fields.push(Field { name: "a", tag: .Int(1) })
+        fields.push(Field { name: "a", tag: .Int(2) })
+        let doc = decode(encode("", fields)?)?
+        assert doc.root.len() == extra + 1
+        assert int_field(doc.root, "a") == .Some(2)
+    }
+}
+
+test "every truncation is refused" {
+    let bytes = known()
+    for n in 0..bytes.len() {
+        assert refused(bytes.view_of()[0..n]) == .Some(.Truncated)
+    }
+}
+
+test "hostile lengths, types and depth are refused" {
+    assert refused([9, 0, 0]) == .Some(.NotCompound)
+    assert refused([10, 0, 0, 13, 0, 0]) == .Some(.UnknownTag(13))
+    assert refused([10, 0, 0, 7, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]) == .Some(.NegativeLength)
+    assert refused([10, 0, 0, 12, 0, 0, 0x7F, 0, 0, 0]) == .Some(.TooLarge)
+    assert refused([10, 0, 0, 11, 0, 0, 0, 1, 0, 0]) == .Some(.Truncated)
+    assert refused([10, 0, 0, 9, 0, 0, 0, 0, 0, 0, 1, 0]) == .Some(.BadList)
+    // A field holding 600 lists inside one another.
+    let deep: Vec<u8> = [10, 0, 0, 9, 0, 0]
+    for _ in 0..600 {
+        deep.push_bytes([9, 0, 0, 0, 1])
+    }
+    assert refused(deep) == .Some(.TooDeep)
+}
+
+test "random damage never traps" (seed: u64) {
+    let state = seed + 1
+    let refusals: u64 = 0
+    for _ in 0..2000 {
+        let bytes = known()
+        for _ in 0..3 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let at = (state >> 33) % bytes.len()
+            bytes[at] = ((state >> 17) & 0xFF).to_u8()
+        }
+        if (try decode(bytes)).is_err() {
+            refusals += 1
+        }
+    }
+    assert refusals > 0
+}

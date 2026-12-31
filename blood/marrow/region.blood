@@ -1,0 +1,370 @@
+// Anvil region files, by the rules of pumpkin-world's anvil.rs.
+//
+// A write never touches sectors that the header on disk may still point to: the new records go
+// into free sectors, are synced, and only then is the header replaced and synced. Old sectors
+// and old .mcc files are given up after that last sync.
+namespace marrow
+
+pub const SECTOR_BYTES: u64 = 4096
+priv const CHUNK_COUNT: u64 = 1024
+priv const HEADER_BYTES: u64 = 8192
+/// Chunks taking this many sectors or more go to a separate .mcc file, as in vanilla.
+priv const EXTERNAL_SECTORS: u64 = 256
+/// Set on the compression byte of a record whose data lives in a .mcc file.
+priv const EXTERNAL_FLAG: u8 = 128
+
+/// One open region file of 32 by 32 chunks. Only the header is kept in memory.
+pub struct Region {
+    priv path: str
+    priv x: i32
+    priv z: i32
+    priv locations: Vec<u32>
+    priv timestamps: Vec<u32>
+    /// Extents, in the form of locations, that a header on disk may still point to.
+    priv held: Vec<u32>
+    /// Chunks whose .mcc file goes once the header is synced.
+    priv stale: Vec<u64>
+    /// Set for a file this region created whose directory entry is not synced yet.
+    priv new_file: bool
+    priv poisoned: bool
+}
+
+/// One chunk to save: its position and uncompressed NBT.
+pub struct ChunkWrite {
+    pub x: i32
+    pub z: i32
+    pub nbt: Vec<u8>
+}
+
+/// Opens the region `r.x.z.mca` at `path`. A missing file is an empty region.
+pub fn Region.open(path: str, x: i32, z: i32) -> Region needs { std.sys.Fs } fails { std.sys.IoError } {
+    let r = Region {
+        path: path.clone(),
+        x,
+        z,
+        locations: Vec.filled(CHUNK_COUNT, 0u32),
+        timestamps: Vec.filled(CHUNK_COUNT, 0u32),
+        held: [],
+        stale: [],
+        new_file: false,
+        poisoned: false,
+    }
+    if !std.sys.Fs.exists(path)? {
+        return r
+    }
+    let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let header = std.bytes.Bytes.with_capacity(HEADER_BYTES)
+    let _ = std.sys.Fs.read_at(fd, 0, HEADER_BYTES, mut header)?
+    // A short header reads as zeros.
+    header.resize(HEADER_BYTES, 0)
+    for i in 0..CHUNK_COUNT {
+        let location = std.bytes.load_u32_be(header.view_of(), i * 4)
+        let offset = (location >> 8).to_u64()
+        // The same checks vanilla's RegionFile runs when it opens a file.
+        if location != 0 && offset >= 2 && location & 0xFF != 0 && offset * SECTOR_BYTES <= size {
+            r.locations[i] = location
+            r.timestamps[i] = std.bytes.load_u32_be(header.view_of(), SECTOR_BYTES + i * 4)
+        }
+    }
+    r
+}
+
+pub fn Region.has(r: Region, x: i32, z: i32) -> bool fails { Error } {
+    r.locations[slot(r, x, z)?] != 0
+}
+
+/// Seconds since the Unix epoch of the last save, 0 when the chunk is absent.
+pub fn Region.timestamp(r: Region, x: i32, z: i32) -> u32 fails { Error } {
+    r.timestamps[slot(r, x, z)?]
+}
+
+/// The uncompressed NBT of a chunk, `.None` when it was never saved.
+pub fn Region.read(r: Region, x: i32, z: i32) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let index = slot(r, x, z)?
+    let location = r.locations[index]
+    if location == 0 {
+        return .None
+    }
+    let fd: std.os.Fd = std.sys.Fs.open(r.path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let start = (location >> 8).to_u64() * SECTOR_BYTES
+    // The last record of a file may stop short of its sector count.
+    let len = std.num.min((location & 0xFF).to_u64() * SECTOR_BYTES, if size > start { size - start } else { 0 })
+    let record = std.bytes.Bytes.with_capacity(len)
+    let _ = std.sys.Fs.read_at(fd, start, len, mut record)?
+    let d = record.view_of()
+    if d.len() < 5 {
+        fail .BadRecord
+    }
+    if d[4] & EXTERNAL_FLAG != 0 {
+        let data = std.sys.Fs.read_regular_bounded(external_path(r, index), MAX_CHUNK_BYTES)?
+        // A save replaces the .mcc before the header, so a crash in between leaves a marker
+        // that names the earlier compression.
+        let kind = match sniff(data.view_of()) {
+            .Some(found) => found
+            .None => compression_of(d[4] & 0x7F)?
+        }
+        return .Some(decompress(kind, data.view_of())?)
+    }
+    let declared = std.bytes.load_u32_be(d, 0).to_u64()
+    if declared == 0 || declared - 1 > d.len() - 5 {
+        fail .BadRecord
+    }
+    .Some(decompress(compression_of(d[4])?, d[5..4 + declared])?)
+}
+
+/// Saves a batch of chunks. With `sync` the old or the new version of every chunk survives a
+/// power cut; without it only a crash of the process, as with the Rust flush. On failure the
+/// region keeps reading the old versions, except a chunk whose .mcc file was already replaced.
+pub fn Region.write(mut r: Region, chunks: Vec<ChunkWrite>, compression: Compression, sync: bool)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Error } {
+    if r.poisoned {
+        fail .Poisoned
+    }
+    if chunks.is_empty() {
+        return
+    }
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u32()
+    let dir = parent_dir(r.path)
+    std.sys.Fs.make_dir_all(dir)?
+    let fd: std.os.Fd = std.sys.Fs.open(r.path, .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.size(fd)? == 0 {
+        r.new_file = true
+    }
+    let used = used_sectors(r)
+    let locations = r.locations.clone()
+    let timestamps = r.timestamps.clone()
+    let added: Vec<u32> = []
+    let freed: Vec<u32> = []
+    let stale = r.stale.clone()
+    let external: Vec<(u64, Vec<u8>)> = []
+    for c in chunks {
+        let index = slot(r, c.x, c.z)?
+        let data = compress(compression, c.nbt.view_of())?
+        if data.len() > MAX_CHUNK_BYTES || c.nbt.len() > MAX_CHUNK_BYTES {
+            fail .TooLarge
+        }
+        let sectors = (data.len() + 5 + SECTOR_BYTES - 1) / SECTOR_BYTES
+        let record: Vec<u8> = []
+        if sectors >= EXTERNAL_SECTORS {
+            record.push_u32_be(1)
+            record.push(compression.id() | EXTERNAL_FLAG)
+            stale.retain { i => i != index }
+            external.push((index, data))
+        } else {
+            record.push_u32_be((data.len() + 1).to_u32())
+            record.push(compression.id())
+            record.push_bytes(data)
+            if is_external(r, fd, locations[index])? {
+                stale.push(index)
+            }
+        }
+        let count = std.num.min(sectors, EXTERNAL_SECTORS)
+        let count = if count == EXTERNAL_SECTORS { 1u64 } else { count }
+        record.resize_u8(count * SECTOR_BYTES, 0)
+        let offset = allocate(mut used, count)
+        if offset + count > 0xFF_FFFF {
+            fail .TooLarge
+        }
+        let _ = std.sys.Fs.write_at(fd, offset * SECTOR_BYTES, record.view_of())?
+        let location = ((offset << 8) | count).to_u32()
+        added.push(location)
+        if locations[index] != 0 {
+            freed.push(locations[index])
+        }
+        locations[index] = location
+        timestamps[index] = now
+    }
+    // After the records, so that a full disk stops the save before any .mcc is replaced.
+    for e in external {
+        std.sys.Fs.write_durable(external_path(r, e.0), e.1.view_of(), .Stable)?
+    }
+    if sync {
+        sync_region(mut r, fd, .Ordered)?
+    }
+    try {
+        let _ = std.sys.Fs.write_at(fd, 0, header(locations, timestamps).view_of())?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            // Part of the header may be on disk, pointing at the new records.
+            r.held.append_copy(added)
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    r.locations = locations
+    r.timestamps = timestamps
+    r.held.append_copy(freed)
+    r.stale = stale
+    if sync {
+        sync_region(mut r, fd, .Stable)?
+        if r.new_file {
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+            r.new_file = false
+        }
+        release(mut r, fd)?
+    }
+}
+
+/// Removes a chunk. Answers whether it was there.
+pub fn Region.delete(mut r: Region, x: i32, z: i32, sync: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    if r.poisoned {
+        fail .Poisoned
+    }
+    let index = slot(r, x, z)?
+    let location = r.locations[index]
+    if location == 0 {
+        return false
+    }
+    let fd: std.os.Fd = std.sys.Fs.open(r.path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let external = is_external(r, fd, location)?
+    let locations = r.locations.clone()
+    let timestamps = r.timestamps.clone()
+    locations[index] = 0
+    timestamps[index] = 0
+    let _ = std.sys.Fs.write_at(fd, 0, header(locations, timestamps).view_of())?
+    r.locations = locations
+    r.timestamps = timestamps
+    r.held.push(location)
+    if external {
+        r.stale.push(index)
+    }
+    if sync {
+        sync_region(mut r, fd, .Stable)?
+        release(mut r, fd)?
+    }
+    true
+}
+
+/// Syncs saves made without `sync` and gives up the space they replaced.
+pub fn Region.sync(mut r: Region) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    if r.poisoned {
+        fail .Poisoned
+    }
+    if !std.sys.Fs.exists(r.path)? {
+        return
+    }
+    let fd: std.os.Fd = std.sys.Fs.open(r.path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    sync_region(mut r, fd, .Stable)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(parent_dir(r.path)))?
+    release(mut r, fd)?
+}
+
+/// After a failed sync the kernel may have dropped pages, so the region refuses further writes.
+priv fn sync_region(mut r: Region, fd: std.os.Fd, mode: std.os.SyncMode) needs { std.sys.Fs } fails { std.sys.IoError } {
+    errdefer {
+        r.poisoned = true
+    }
+    std.sys.Fs.sync(fd, mode)?
+}
+
+/// Only called once the header on disk is synced.
+priv fn release(mut r: Region, fd: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    r.held.clear()
+    let kept: Vec<u64> = []
+    for index in r.stale {
+        // A leftover .mcc costs space only, so a failed removal is tried again later.
+        try {
+            std.sys.Fs.remove(external_path(r, index))?
+        } catch {
+            std.sys.IoError { kind, .. } => if !(kind is .NotFound) {
+                kept.push(index)
+            }
+        }
+    }
+    r.stale = kept
+    let end = used_sectors(r).len() * SECTOR_BYTES
+    if end < std.sys.Fs.size(fd)? {
+        std.sys.Fs.truncate(fd, end)?
+    }
+}
+
+priv fn slot(r: Region, x: i32, z: i32) -> u64 fails { Error } {
+    if x >> 5 != r.x || z >> 5 != r.z {
+        fail .OutsideRegion
+    }
+    ((z & 31) * 32 + (x & 31)).to_u64()
+}
+
+priv fn parent_dir(path: str) -> str {
+    std.path.parent(path) ?? "."
+}
+
+priv fn external_path(r: Region, index: u64) -> str {
+    let x = r.x.to_i64() * 32 + (index % 32).to_i64()
+    let z = r.z.to_i64() * 32 + (index / 32).to_i64()
+    std.path.join(parent_dir(r.path), "c.$x.$z.mcc")
+}
+
+/// Whether the record at `location` points to a .mcc file. Stubs take one sector.
+priv fn is_external(r: Region, fd: std.os.Fd, location: u32) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if location == 0 || location & 0xFF != 1 {
+        return false
+    }
+    let head = std.bytes.Bytes.with_capacity(5)
+    let n = std.sys.Fs.read_at(fd, (location >> 8).to_u64() * SECTOR_BYTES, 5, mut head)?
+    n == 5 && head.view_of()[4] & EXTERNAL_FLAG != 0
+}
+
+priv fn header(locations: Vec<u32>, timestamps: Vec<u32>) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(HEADER_BYTES)
+    for l in locations {
+        out.push_u32_be(l)
+    }
+    for t in timestamps {
+        out.push_u32_be(t)
+    }
+    out
+}
+
+/// One flag per sector up to the last used one. Built from the header each time, so records
+/// that overlap in a damaged file are never taken for free.
+priv fn used_sectors(r: Region) -> Vec<bool> {
+    let used: Vec<bool> = [true, true]
+    for l in r.locations {
+        if l != 0 {
+            mark(mut used, (l >> 8).to_u64(), (l & 0xFF).to_u64())
+        }
+    }
+    for l in r.held {
+        mark(mut used, (l >> 8).to_u64(), (l & 0xFF).to_u64())
+    }
+    used
+}
+
+priv fn mark(mut used: Vec<bool>, offset: u64, count: u64) {
+    let need = offset + count
+    if used.len() < need {
+        used.reserve(need - used.len())
+        while used.len() < need {
+            used.push(false)
+        }
+    }
+    for i in offset..offset + count {
+        used[i] = true
+    }
+}
+
+/// Takes the lowest of the smallest free runs that fit, or appends, as the Rust writer does.
+priv fn allocate(mut used: Vec<bool>, count: u64) -> u64 {
+    let best = used.len()
+    let best_len = std.u64.MAX
+    let start: u64 = 0
+    for i in 0..used.len() {
+        if used[i] {
+            let len = i - start
+            if len >= count && len < best_len {
+                best = start
+                best_len = len
+            }
+            start = i + 1
+        }
+    }
+    mark(mut used, best, count)
+    best
+}

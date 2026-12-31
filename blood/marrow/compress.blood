@@ -1,0 +1,172 @@
+// Chunk compression, by the ids and rules of pumpkin-world's anvil.rs.
+namespace marrow
+
+/// Bounds one chunk, compressed or not. The Rust reader has no such bound.
+pub const MAX_CHUNK_BYTES: u64 = 64 * 1024 * 1024
+
+priv const LEVEL: u8 = 6
+// The LZ4Block framing of lz4-java, as lz4-java-wrc writes it at its default block size.
+priv const LZ4_BLOCK: u64 = 65_536
+priv const LZ4_HEADER: u64 = 21
+priv const LZ4_SEED: u32 = 0x9747_b28c
+
+@derive(Copy, Eq, Show)
+pub enum Compression {
+    Gzip
+    Zlib
+    Raw
+    Lz4
+}
+
+/// The compression byte of a region record.
+pub fn Compression.id(c: Compression) -> u8 {
+    match c {
+        .Gzip => 1
+        .Zlib => 2
+        .Raw => 3
+        .Lz4 => 4
+    }
+}
+
+pub fn compression_of(id: u8) -> Compression fails { Error } {
+    match id {
+        1 => .Gzip
+        2 => .Zlib
+        3 => .Raw
+        4 => .Lz4
+        _ => fail .BadCompression
+    }
+}
+
+/// Recognises the compression of a payload by its leading bytes, as the Rust reader does.
+pub fn sniff(d: [u8]) -> Option<Compression> {
+    if d.len() >= 2 && d[0] == 0x1f && d[1] == 0x8b {
+        .Some(.Gzip)
+    } else if d.len() >= 2 && d[0] & 0x0f == 8 && (d[0].to_u32() * 256 + d[1].to_u32()) % 31 == 0 {
+        .Some(.Zlib)
+    } else if d.len() >= 8 && std.slice.eq(d[0..8], "LZ4Block") {
+        .Some(.Lz4)
+    } else if d.len() >= 1 && d[0] == 10 {
+        .Some(.Raw)
+    } else {
+        .None
+    }
+}
+
+pub fn compress(c: Compression, d: [u8]) -> Vec<u8> fails { Error } {
+    match c {
+        .Gzip => std.compress.gzip.compress_level(d, LEVEL)
+        .Zlib => std.compress.deflate.deflate_zlib_level(d, LEVEL)
+        .Raw => {
+            let out: Vec<u8> = Vec.with_capacity(d.len())
+            out.push_bytes(d)
+            out
+        }
+        .Lz4 => lz4_block_compress(d)?
+    }
+}
+
+pub fn decompress(c: Compression, d: [u8]) -> Vec<u8> fails { Error } {
+    if d.len() > MAX_CHUNK_BYTES {
+        fail .TooLarge
+    }
+    match c {
+        .Gzip => gunzip(d)?
+        .Zlib => try {
+            let options = std.compress.deflate.Options { max_out: MAX_CHUNK_BYTES, ..std.compress.deflate.Options.default() }
+            std.compress.deflate.inflate_zlib(d, options)?
+        } catch {
+            std.compress.deflate.Error.OutputTooLarge => fail .TooLarge
+            _ => fail .BadCompression
+        }
+        .Raw => compress(.Raw, d)?
+        .Lz4 => lz4_block_decompress(d)?
+    }
+}
+
+priv fn gunzip(d: [u8]) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    try {
+        let decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: MAX_CHUNK_BYTES })
+        let _ = decoder.push_bounded(d, MAX_CHUNK_BYTES, mut out)?
+        let _ = decoder.finish(mut out)?
+    } catch {
+        std.compress.gzip.Error.OutputTooLarge => fail .TooLarge
+        _ => fail .BadCompression
+    }
+    out
+}
+
+priv fn lz4_checksum(d: [u8]) -> u32 {
+    lz4.xxh32(d, LZ4_SEED) & 0x0fff_ffff
+}
+
+priv fn lz4_header(mut out: Vec<u8>, method: u8, compressed: u64, raw: u64, checksum: u32) {
+    out.push_bytes("LZ4Block")
+    // The low half is the block size: 1 << (10 + 6).
+    out.push((method << 4) | 6)
+    out.push_u32_le(compressed.to_u32())
+    out.push_u32_le(raw.to_u32())
+    out.push_u32_le(checksum)
+}
+
+priv fn lz4_block_compress(d: [u8]) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < d.len() {
+        let block = d[at..at + std.num.min(LZ4_BLOCK, d.len() - at)]
+        at += block.len()
+        let packed = try { lz4.compress_block(block)? } catch { _ => fail .BadCompression }
+        if packed.len() < block.len() {
+            lz4_header(mut out, 2, packed.len(), block.len(), lz4_checksum(block))
+            out.push_bytes(packed)
+        } else {
+            lz4_header(mut out, 1, block.len(), block.len(), lz4_checksum(block))
+            out.push_bytes(block)
+        }
+    }
+    // lz4-java wants this end mark; lz4-java-wrc leaves it out and accepts it.
+    lz4_header(mut out, 1, 0, 0, 0)
+    out
+}
+
+priv fn lz4_block_decompress(d: [u8]) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < d.len() {
+        if d.len() - at < LZ4_HEADER || !std.slice.eq(d[at..at + 8], "LZ4Block") {
+            fail .BadCompression
+        }
+        let method = d[at + 8] >> 4
+        let block_max: u64 = 1 << (10 + (d[at + 8] & 0x0f).to_u64())
+        let packed = std.bytes.load_u32_le(d, at + 9).to_u64()
+        let raw = std.bytes.load_u32_le(d, at + 13).to_u64()
+        let checksum = std.bytes.load_u32_le(d, at + 17)
+        at += LZ4_HEADER
+        if (method != 1 && method != 2) || raw > block_max || (packed == 0) != (raw == 0)
+            || (method == 1 && packed != raw) || packed > d.len() - at {
+            fail .BadCompression
+        }
+        if raw == 0 {
+            if checksum != 0 {
+                fail .BadCompression
+            }
+            break
+        }
+        if raw > MAX_CHUNK_BYTES - out.len() {
+            fail .TooLarge
+        }
+        let from = out.len()
+        if method == 1 {
+            out.push_bytes(d[at..at + packed])
+        } else {
+            let block = try { lz4.decompress_block(d[at..at + packed], raw)? } catch { _ => fail .BadCompression }
+            out.push_bytes(block)
+        }
+        if out.len() - from != raw || lz4_checksum(out.view_of()[from..]) != checksum {
+            fail .BadCompression
+        }
+        at += packed
+    }
+    out
+}

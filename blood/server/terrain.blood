@@ -31,6 +31,8 @@ pub struct Made {
     /// The packet's block part of each section, and its biome part.
     parts: Vec<std.bytes.Bytes>,
     climate: Vec<std.bytes.Bytes>,
+    /// The containers of a chunk that was saved.
+    boxes: Vec<marrow.Tag>,
 }
 
 pub fn chunk_key(at: (i64, i64)) -> u64 {
@@ -217,10 +219,17 @@ fn Generator.blocks(g: Generator, at: (i64, i64), move around: Vec<Vec<u8>>) -> 
     out
 }
 
-fn Generator.make(g: Generator, at: (i64, i64), move around: Vec<Vec<u8>>) -> Made {
+/// `saved` takes the place of the generated blocks.
+fn Generator.make(g: Generator, at: (i64, i64), move around: Vec<Vec<u8>>, saved: Option<view SavedChunk>) -> Made {
     let biomes: Vec<u16> = Vec.with_capacity(COLUMN_CELLS)
     for id in g.surface.block_biomes(around, at.0.to_i32(), at.1.to_i32()) { biomes.push(g.biome_ids[id.to_u64()]) }
-    let blocks = g.blocks(at, move around)
+    let boxes: Vec<marrow.Tag> = []
+    let blocks = if saved is .Some(s) {
+        boxes = s.boxes.clone()
+        s.blocks.clone()
+    } else {
+        g.blocks(at, move around)
+    }
     let parts: Vec<std.bytes.Bytes> = []
     let climate: Vec<std.bytes.Bytes> = []
     for section in 0..SECTIONS {
@@ -231,7 +240,7 @@ fn Generator.make(g: Generator, at: (i64, i64), move around: Vec<Vec<u8>>) -> Ma
         put_values(mut part, biomes.view_of()[from..from + 4096], 1, 8)
         climate.push(move part)
     }
-    Made { at, blocks, parts, climate }
+    Made { at, blocks, parts, climate, boxes }
 }
 
 /// Every chunk within `ring` of one in `around` that `have` lacks, each once.
@@ -257,7 +266,7 @@ fn keys<V>(m: Map<u64, V>) -> Set<u64> {
 }
 
 /// Generates `wanted`. `climates` keeps the biomes found so far.
-fn Generator.build(g: Generator, mut climates: Map<u64, Vec<u8>>, wanted: Vec<(i64, i64)>) -> Vec<Made> needs { std.tasks.Tasks } {
+fn Generator.build(g: Generator, mut climates: Map<u64, Vec<u8>>, wanted: Vec<(i64, i64)>, saved: Map<u64, SavedChunk>) -> Vec<Made> needs { std.tasks.Tasks } {
     if climates.len() > MAX_CLIMATES { climates.clear() }
     let lacking = missing_near(wanted, 1, keys(climates))
     let found = std.tasks.par_map(lacking, { at => g.router.fill_biomes(g.tree, at.0.to_i32(), at.1.to_i32()) })
@@ -268,26 +277,44 @@ fn Generator.build(g: Generator, mut climates: Map<u64, Vec<u8>>, wanted: Vec<(i
         for dx in -1i64..2 {
             for dz in -1i64..2 { around.push(biomes.get_cloned(chunk_key((at.0 + dx, at.1 + dz))) ?? []) }
         }
-        g.make(at, move around)
+        g.make(at, move around, saved.get_view(chunk_key(at)))
     })
 }
 
-/// Generates requested chunks until `requests` closes.
-pub fn generate(g: Generator, requests: std.sync.Channel<(i64, i64)>, made: std.sync.Channel<Made>) needs { std.tasks.Tasks } {
+/// Loads, generates and saves chunks until `jobs` closes and all of them are done.
+pub fn generate(g: Generator, dir: str, names: StateNames, jobs: std.sync.Channel<Job>, made: std.sync.Channel<Made>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let climates: Map<u64, Vec<u8>> = Map.new()
-    loop {
-        let first: Option<(i64, i64)> = try { .Some(requests.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
-        let .Some(at) = first else { return }
-        let batch: Vec<(i64, i64)> = [at]
-        while batch.len() < BATCH {
-            if requests.try_recv() is .Ok(next) { batch.push(next) } else { break }
+    let store = Store.new(dir)
+    let open = true
+    while open {
+        let first: Option<Job> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let next = move first
+        let wanted: Vec<(i64, i64)> = []
+        let batch: Option<Batch> = .None
+        open = next.is_some()
+        // Chunks are built together up to the next save.
+        while next is .Some(_) {
+            let .Some(job) = std.mem.replace(mut next, .None) else { break }
+            match move job {
+                .Make { at } => wanted.push(at),
+                .Save { batch: b } => { batch = .Some(b) },
+            }
+            if batch.is_none() && wanted.len() < BATCH {
+                if jobs.try_recv() is .Ok(more) { next = .Some(more) }
+            }
         }
-        let built = g.build(mut climates, batch)
-        while !built.is_empty() {
-            let one = try { built.pop()? } catch { NotFound { .. } => break }
-            let _ = made.try_send(move one)
+        if !wanted.is_empty() {
+            let saved: Map<u64, SavedChunk> = Map.new()
+            for at in wanted {
+                if store.load(at, names) is .Some(c) { saved.insert(chunk_key(at), move c) }
+            }
+            let built = g.build(mut climates, wanted, saved)
+            while !built.is_empty() {
+                let one = try { built.pop()? } catch { NotFound { .. } => break }
+                let _ = made.try_send(move one)
+            }
         }
-        continue
+        if move batch is .Some(b) { store.save(move b, names) }
     }
 }
 
@@ -312,7 +339,7 @@ pub fn Generator.spawn(g: Generator) -> (f64, f64, f64) {
 }
 
 /// `biomes` are the registry ids by name.
-pub fn load_terrain(assets: str, data_file: str, seed: u64, biomes: Map<str, u64>) -> (Generator, World) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+pub fn load_terrain(assets: str, data_file: str, seed: u64, biomes: Map<str, u64>, dir_world: str) -> (Generator, World) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
     let game = try {
         bloodmoon_data.load(data_file)?
     } catch {
@@ -344,7 +371,7 @@ pub fn load_terrain(assets: str, data_file: str, seed: u64, biomes: Map<str, u64
             ids.push(id.to_u16())
         }
         let g = Generator { router, surface, tree, biome_ids: ids, kinds: kinds.clone() }
-        (g, World.new(move light, move kinds, move game.data, load_items(assets)?))
+        (g, World.new(move light, move kinds, move game.data, load_items(assets)?, dir_world.clone()))
     } catch {
         worldgen.DataError { what } => fail Bad { why: "terrain data: $what" }
         std.json.Bad { .. } => fail Bad { why: "terrain data is not valid JSON" }

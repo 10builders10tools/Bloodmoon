@@ -20,7 +20,7 @@ struct Column {
     climate: Vec<std.bytes.Bytes>,
     /// One bit for each section whose part is out of date.
     dirty: u64,
-    /// Differs from what the generator makes.
+    /// Has changes that are not saved yet.
     edited: bool,
 }
 
@@ -50,12 +50,23 @@ pub struct World {
     opens: Vec<Opens>,
     changed: Vec<solar.Change>,
     news: Vec<News>,
+    /// Where the world is on disk.
+    dir: str,
+    /// Players' data as last saved, by uuid.
+    saved: Map<str, Vec<u8>>,
+    /// Players' data to go with the next save.
+    leaving: Batch,
+    /// Somebody left, so save with this tick.
+    save_soon: bool,
 }
 
-pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodmoon_data.Data, move items: ItemRules) -> World {
+pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodmoon_data.Data, move items: ItemRules, move dir: str) -> World {
     let opens = opening_blocks(data)
-    let boxes = Boxes { items: Map.new(), viewers: Map.new() }
-    World { light, kinds, data, items, boxes, opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [] }
+    let boxes = Boxes { items: Map.new(), viewers: Map.new(), changed: Set.new() }
+    World {
+        light, kinds, data, items, boxes, opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
+    }
 }
 
 fn chunk_at(x: i32, z: i32) -> (i64, i64) { ((x >> 4).to_i64(), (z >> 4).to_i64()) }
@@ -84,12 +95,13 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
 
 /// Takes in a generated chunk.
 pub fn World.insert(mut w: World, move one: Made) {
-    let Made { at, blocks, parts, climate } = move one
+    let Made { at, blocks, parts, climate, boxes } = move one
     let key = chunk_key(at)
     let _ = w.asked.remove(key)
     if w.columns.contains(key) { return }
     if w.light.add_chunk(at.0.to_i32(), at.1.to_i32(), blocks.view_of()) {
         w.columns.insert(key, Column { at, parts, climate, dirty: 0, edited: false })
+        w.fill_boxes(at, boxes)
     }
 }
 
@@ -150,7 +162,7 @@ fn World.frame(w: World, at: (i64, i64)) -> Ready {
 }
 
 /// Builds the packets players wait for, and asks the generator for the chunks they still lack.
-pub fn World.serve(mut w: World, mut v: View, requests: std.sync.Channel<(i64, i64)>) needs { std.tasks.Tasks } {
+pub fn World.serve(mut w: World, mut v: View, requests: std.sync.Channel<Job>) needs { std.tasks.Tasks } {
     for at in v.wanted { w.waiting.push(at) }
     v.wanted.clear()
     let ready: Vec<(i64, i64)> = []
@@ -159,7 +171,7 @@ pub fn World.serve(mut w: World, mut v: View, requests: std.sync.Channel<(i64, i
         if ready.len() < FRAMES_PER_TICK && w.ready(at) { ready.push(at) } else { later.push(at) }
     }
     for near in missing_near(later, RING, keys(w.columns)) {
-        if w.asked.insert(chunk_key(near)) { let _ = requests.try_send(near) }
+        if w.asked.insert(chunk_key(near)) { let _ = requests.try_send(Job.Make { at: near }) }
     }
     w.waiting = move later
     if ready.is_empty() { return }
@@ -180,9 +192,9 @@ fn far(at: (i64, i64), centers: Vec<(i64, i64)>) -> bool {
     true
 }
 
-/// Drops chunks no player is near. Edited ones stay.
-// shortcut: edited chunks stay in memory for good, unload them once they can be saved.
+/// Drops chunks no player is near. Those with unsaved changes stay until the next save.
 pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
+    w.mark_boxes()
     let drop: Vec<(i64, i64)> = []
     for key in w.columns.keys_view() {
         if w.columns.get_view(key) is .Some(column) {
@@ -193,6 +205,14 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
         let _ = w.light.remove_chunk(at.0.to_i32(), at.1.to_i32())
         let _ = w.columns.remove(chunk_key(at))
         v.forget(at)
+    }
+    if !drop.is_empty() {
+        let gone: Vec<u64> = []
+        for key in w.boxes.items.keys_view() {
+            let (x, _, z) = unpack_position(key.to_i64())
+            if !w.columns.contains(chunk_key(chunk_at(x, z))) { gone.push(key) }
+        }
+        for key in gone { let _ = w.boxes.items.remove(key) }
     }
     let kept: Vec<(i64, i64)> = []
     for at in w.waiting {

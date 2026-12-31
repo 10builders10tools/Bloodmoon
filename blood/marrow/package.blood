@@ -1,0 +1,4 @@
+Package {
+    name: "marrow"
+    deps: [Dep { name: "lz4", source: .Blood }]
+}

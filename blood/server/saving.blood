@@ -1,0 +1,264 @@
+/// What of the world and its players goes to disk, and how it comes back.
+namespace server
+
+/// Vanilla's armor slots, from slot 36 on.
+const EQUIPMENT: [str; 5] = ["feet", "legs", "chest", "head", "offhand"]
+const FIRST_ARMOR: u64 = 36
+// Component values are kept as the protocol writes them.
+// shortcut: those hold registry ids, convert them when the Minecraft version changes.
+const WIRE_COMPONENTS: str = "bloodmoon:components"
+
+fn field(name: str, move tag: marrow.Tag) -> marrow.Field { marrow.Field { name: name.clone(), tag } }
+
+fn ItemRules.item_fields(rules: ItemRules, s: inventory.Stack) -> Vec<marrow.Field> {
+    let out: Vec<marrow.Field> = [
+        field("id", .Str("$NAMESPACE${rules.menus.items.list[s.item].name}")),
+        field("count", .Int(s.count.to_i32())),
+    ]
+    let patch: Vec<marrow.Tag> = []
+    for c in s.patch {
+        let one: Vec<marrow.Field> = [
+            field("name", .Str(c.name.clone())), field("removed", .Byte(if c.removed { 1 } else { 0 })), field("data", .ByteArray(c.data.clone())),
+        ]
+        patch.push(.Compound(one))
+    }
+    if !patch.is_empty() { out.push(field(WIRE_COMPONENTS, .List(patch))) }
+    out
+}
+
+fn ItemRules.item_from(rules: ItemRules, fields: Vec<marrow.Field>) -> inventory.Stack fails { Bad } {
+    let name = text_field(fields, "id")
+    let .Some(item) = rules.menus.items.find(name) else { fail Bad { why: "unknown item $name" } }
+    let count = marrow.int_field(fields, "count") ?? 1
+    let out = inventory.Stack.of(item, std.num.max(count, 0).to_u64())
+    if marrow.find_field(fields, WIRE_COMPONENTS) is .Some(i) {
+        if fields[i].tag is .List(patch) {
+            for one in patch {
+                let .Compound(c) = one else { continue }
+                let removed = false
+                let data: Vec<u8> = []
+                for f in c {
+                    if f.name == "removed" && f.tag is .Byte(b) { removed = b != 0 }
+                    if f.name == "data" && f.tag is .ByteArray(d) { data = d.clone() }
+                }
+                out.patch.push(inventory.Component { name: text_field(c, "name"), removed, data })
+            }
+        }
+    }
+    if !out.valid(rules.menus.items) { fail Bad { why: "an impossible stack of $name" } }
+    out
+}
+
+/// The stacks that are not empty, each with its slot.
+fn ItemRules.item_list(rules: ItemRules, stacks: [inventory.Stack]) -> marrow.Tag {
+    let out: Vec<marrow.Tag> = []
+    for i in 0..stacks.len() {
+        if stacks[i].is_empty() { continue }
+        let one = rules.item_fields(stacks[i])
+        one.push(field("Slot", .Byte(i.to_i8())))
+        out.push(.Compound(one))
+    }
+    .List(out)
+}
+
+fn ItemRules.read_list(rules: ItemRules, tag: marrow.Tag, mut into: Vec<inventory.Stack>, size: u64) fails { Bad } {
+    let .List(items) = tag else { fail Bad { why: "items that are not a list" } }
+    for one in items {
+        let .Compound(fields) = one else { fail Bad { why: "an item that is not a compound" } }
+        if marrow.find_field(fields, "Slot") is .Some(i) {
+            if fields[i].tag is .Byte(slot) {
+                if slot >= 0 && slot.to_u64() < size { into[slot.to_u64()] = rules.item_from(fields)? }
+            }
+        }
+    }
+}
+
+/// The name a player's file has.
+pub fn uuid_text(id: [u8; 16]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..16u64 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
+        let high = (id[i] / 16).to_u64()
+        let low = (id[i] % 16).to_u64()
+        out.push(digits[high..high + 1])
+        out.push(digits[low..low + 1])
+    }
+    out
+}
+
+fn World.player_data(w: World, c: Conn) -> SavedPlayer {
+    let menu = c.bag.top()
+    let stacks = c.bag.menus[menu].stacks.view_of()
+    let worn: Vec<marrow.Field> = []
+    for i in 0..EQUIPMENT.len() {
+        if !stacks[FIRST_ARMOR + i].is_empty() { worn.push(field(EQUIPMENT[i], .Compound(w.items.item_fields(stacks[FIRST_ARMOR + i])))) }
+    }
+    let place: Vec<marrow.Tag> = [.Double(c.pose.x), .Double(c.pose.y), .Double(c.pose.z)]
+    let turned: Vec<marrow.Tag> = [.Float(c.pose.yaw), .Float(c.pose.pitch)]
+    let abilities: Vec<marrow.Field> = [field("flying", .Byte(if c.flying { 1 } else { 0 }))]
+    let root: Vec<marrow.Field> = [
+        field("DataVersion", .Int(marrow.MAX_DATA_VERSION)),
+        field("Pos", .List(place)),
+        field("Rotation", .List(turned)),
+        field("abilities", .Compound(abilities)),
+        field("SelectedItemSlot", .Int(c.bag.selected().to_i32())),
+        field("Inventory", w.items.item_list(stacks[0..FIRST_ARMOR])),
+        field("equipment", .Compound(worn)),
+    ]
+    // Nothing here is nested or long enough to be refused.
+    SavedPlayer { id: uuid_text(c.uuid), data: marrow.encode("", root) catch { _ => [] } }
+}
+
+fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error } {
+    let doc = marrow.decode(data)?
+    let placed = false
+    for f in doc.root {
+        if f.name == "Pos" && f.tag is .List(v) && v.len() == 3 {
+            if v[0] is .Double(x) && v[1] is .Double(y) && v[2] is .Double(z) && inside(x) && inside(y) && inside(z) {
+                c.pose.x = x
+                c.pose.y = y
+                c.pose.z = z
+                placed = true
+            }
+        } else if f.name == "Rotation" && f.tag is .List(v) && v.len() == 2 {
+            if v[0] is .Float(yaw) && v[1] is .Float(pitch) && yaw.is_finite() && pitch.is_finite() {
+                c.pose.yaw = yaw
+                c.pose.pitch = pitch
+            }
+        } else if f.name == "abilities" && f.tag is .Compound(fields) {
+            for one in fields {
+                if one.name == "flying" && one.tag is .Byte(b) { c.flying = b != 0 }
+            }
+        } else if f.name == "SelectedItemSlot" && f.tag is .Int(slot) {
+            if slot >= 0 && slot.to_u64() < HOTBAR_SIZE { c.bag.select(slot.to_u64()) }
+        } else if f.name == "Inventory" {
+            w.items.read_list(f.tag, mut c.bag.menus[0].stacks, FIRST_ARMOR)?
+        } else if f.name == "equipment" && f.tag is .Compound(worn) {
+            for i in 0..EQUIPMENT.len() {
+                if marrow.find_field(worn, EQUIPMENT[i]) is .Some(k) {
+                    if worn[k].tag is .Compound(item) { c.bag.menus[0].stacks[FIRST_ARMOR + i] = w.items.item_from(item)? }
+                }
+            }
+        }
+    }
+    if !placed { fail Bad { why: "it has no position" } }
+}
+
+/// Lets a player in where they left, or at the spawn when they are new.
+pub fn World.welcome(mut w: World, mut c: Conn, assets: Assets, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let id = uuid_text(c.uuid)
+    c.pose = Pose { x: assets.spawn.0, y: assets.spawn.1, z: assets.spawn.2, yaw: 0.0, pitch: 0.0, sneaking: false }
+    let why = try {
+        // shortcut: everyone who ever joined since the start stays in memory, a few KB each.
+        if !w.saved.contains(id) {
+            if read_player(w.dir, id)? is .Some(data) { w.saved.insert(id.clone(), move data) }
+        }
+        if w.saved.get_view(id) is .Some(data) { w.restore(mut c, data)? }
+        ""
+    } catch {
+        std.sys.IoError { path, kind } => "$path: $kind",
+        Bad { why } => why,
+        _ => "damaged data",
+    }
+    if !why.is_empty() {
+        std.sys.Stdio.eprintln("cannot read the saved data of ${c.name} ($id): $why")
+        kick(mut c, assets, "Your saved data could not be read, tell the server's owner")
+        return
+    }
+    join(mut c, assets, now)
+}
+
+/// Keeps what a player has, once, when they go.
+pub fn World.leave(mut w: World, mut c: Conn) {
+    if c.state != .Play || c.left { return }
+    c.left = true
+    close_window(mut c, mut w, false)
+    w.keep(c)
+    w.save_soon = true
+}
+
+fn World.keep(mut w: World, c: Conn) {
+    let p = w.player_data(c)
+    if w.saved.get_view(p.id) is .Some(old) {
+        if std.slice.eq(old.view_of(), p.data.view_of()) { return }
+    }
+    w.saved.insert(p.id.clone(), p.data.clone())
+    w.leaving.players.push(p)
+}
+
+fn World.box_tag(w: World, at: (i32, i32, i32), stacks: Vec<inventory.Stack>) -> Option<marrow.Tag> {
+    let any = false
+    for s in stacks { any = any || !s.is_empty() }
+    let .Some(state) = w.block(at.0, at.1, at.2) else { return .None }
+    if !any { return .None }
+    let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
+    let id = if name.ends_with("copper_chest") { "chest" } else { name }
+    let fields: Vec<marrow.Field> = [
+        field("id", .Str("$NAMESPACE$id")), field("x", .Int(at.0)), field("y", .Int(at.1)), field("z", .Int(at.2)),
+        field("Items", w.items.item_list(stacks)),
+    ]
+    .Some(.Compound(fields))
+}
+
+/// Puts the saved items of a chunk back into its containers.
+fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
+    for tag in tags {
+        let .Compound(fields) = tag else { continue }
+        let x = marrow.int_field(fields, "x") ?? 0
+        let y = marrow.int_field(fields, "y") ?? 0
+        let z = marrow.int_field(fields, "z") ?? 0
+        let size = w.opens((x, y, z)).size()
+        if chunk_at(x, z) != at || size == 0 { continue }
+        let stacks = Vec.filled(size, inventory.Stack.empty())
+        if marrow.find_field(fields, "Items") is .Some(i) { w.items.read_list(fields[i].tag, mut stacks, size) ?? () }
+        w.boxes.items.insert(box_key((x, y, z)), move stacks)
+    }
+}
+
+/// Containers whose items changed make their chunk one to save.
+fn World.mark_boxes(mut w: World) {
+    let changed = std.mem.replace(mut w.boxes.changed, Set.new())
+    for key in changed.items_view() {
+        let (x, _, z) = unpack_position(key.to_i64())
+        let at = chunk_key(chunk_at(x, z))
+        if w.columns.remove(at) is .Some(column) {
+            column.edited = true
+            w.columns.insert(at, move column)
+        }
+    }
+}
+
+/// Everything that changed since the last call.
+pub fn World.take_changes(mut w: World) -> Batch {
+    w.save_soon = false
+    w.mark_boxes()
+    let boxes: Map<u64, Vec<marrow.Tag>> = Map.new()
+    for key in w.boxes.items.keys_view() {
+        let at = unpack_position(key.to_i64())
+        let chunk = chunk_key(chunk_at(at.0, at.2))
+        let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
+        if !edited { continue }
+        if w.boxes.items.get_view(key) is .Some(stacks) {
+            if w.box_tag(at, stacks) is .Some(tag) {
+                let list = boxes.remove(chunk) ?? []
+                list.push(tag)
+                boxes.insert(chunk, move list)
+            }
+        }
+    }
+    let out = std.mem.replace(mut w.leaving, Batch.new())
+    let edited: Vec<u64> = []
+    for key in w.columns.keys_view() {
+        if w.columns.get_view(key) is .Some(column) && column.edited { edited.push(key) }
+    }
+    for key in edited {
+        let .Some(column) = w.columns.remove(key) else { continue }
+        if w.light.blocks(column.at.0.to_i32(), column.at.1.to_i32()) is .Some(blocks) {
+            out.chunks.push(SavedChunk { at: column.at, blocks: blocks.to_owned(), boxes: boxes.remove(key) ?? [] })
+            column.edited = false
+        }
+        w.columns.insert(key, move column)
+    }
+    out
+}

@@ -1,0 +1,62 @@
+namespace marrow
+
+// Made with Python's zlib and gzip, and an LZ4Block frame assembled by hand.
+priv const TEXT: str = "hello hello hello hello hello"
+
+test "payloads from other implementations decompress" {
+    let zlib: [u8; 17] = [120, 156, 203, 72, 205, 201, 201, 87, 200, 192, 78, 2, 0, 163, 16, 10, 229]
+    let gzip: [u8; 29] = [31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 203, 72, 205, 201, 201, 87, 200, 192, 78, 2, 0, 246, 210, 83, 56, 29, 0, 0, 0]
+    let lz4: [u8; 36] = [76, 90, 52, 66, 108, 111, 99, 107, 38, 15, 0, 0, 0, 29, 0, 0, 0, 188, 116, 236, 2, 110, 104, 101, 108, 108, 111, 32, 6, 0, 80, 104, 101, 108, 108, 111]
+    let text = std.bytes.of_str(TEXT)
+    assert decompress(.Zlib, zlib)? == text
+    assert decompress(.Gzip, gzip)? == text
+    assert decompress(.Lz4, lz4)? == text
+}
+
+priv fn sample(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let state: u64 = 1
+    for i in 0..n {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        // Half noise, half runs, so LZ4 writes both raw and compressed blocks.
+        out.push(if i < n / 2 { ((state >> 33) & 0xFF).to_u8() } else { 7 })
+    }
+    out
+}
+
+test "every compression round trips, is recognised and refuses truncation" {
+    let data = sample(200_000)
+    data[0] = 10
+    for kind in [Compression.Gzip, Compression.Zlib, Compression.Raw, Compression.Lz4] {
+        let packed = compress(kind, data.view_of())?
+        assert sniff(packed.view_of()) == .Some(kind)
+        assert decompress(kind, packed.view_of())? == data
+        if kind != .Raw {
+            let cut = try decompress(kind, packed.view_of()[0..packed.len() / 2])
+            // LZ4Block may end at a block boundary, as lz4-java-wrc leaves it.
+            assert cut.is_err() || kind == .Lz4
+        }
+    }
+}
+
+test "damaged payloads never trap" (seed: u64) {
+    let state = seed + 1
+    for kind in [Compression.Gzip, Compression.Zlib, Compression.Lz4] {
+        let good = compress(kind, sample(3000).view_of())?
+        for _ in 0..200 {
+            let bytes = good.clone()
+            for _ in 0..4 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                bytes[(state >> 33) % bytes.len()] = ((state >> 17) & 0xFF).to_u8()
+            }
+            let _ = try decompress(kind, bytes.view_of())
+        }
+    }
+}
+
+test "an lz4 header that claims too much is refused" {
+    let bomb: Vec<u8> = []
+    bomb.push_bytes("LZ4Block")
+    bomb.push_bytes([0x1F, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0])
+    assert (try decompress(.Lz4, bomb.view_of())).is_err()
+}

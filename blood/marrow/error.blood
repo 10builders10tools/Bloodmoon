@@ -1,0 +1,28 @@
+namespace marrow
+
+/// Why world data was refused.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The data ends early.
+    Truncated
+    UnknownTag(u8)
+    NegativeLength
+    /// A length, the number of tags or a decompressed size is over its limit.
+    TooLarge
+    TooDeep
+    BadString
+    NotCompound
+    BadList
+    /// Damaged or unknown compressed data.
+    BadCompression
+    /// A region record that does not describe a chunk.
+    BadRecord
+    /// NBT that is not a chunk this package can rewrite without losing data.
+    BadChunk
+    /// A data version outside the range the Rust server accepts.
+    UnsupportedVersion
+    /// A chunk position that this region file does not hold.
+    OutsideRegion
+    /// An earlier flush failed, so the file must be reopened before writing.
+    Poisoned
+}

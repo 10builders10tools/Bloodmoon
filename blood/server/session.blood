@@ -19,6 +19,7 @@ pub const CHUNKS_PER_TICK: u64 = 16
 pub const MAX_PENDING: u64 = 64
 /// Finished chunks kept for the next player, about 20 KB each.
 pub const MAX_FRAMES: u64 = 2048
+const FLYING: u8 = 2
 pub const WORLD_BORDER: f64 = 30000000.0
 
 @derive(Copy, Eq)
@@ -29,6 +30,8 @@ pub enum State {
     LoginSent,
     Config,
     ConfigSent,
+    /// Waits for the next tick to be let into the world.
+    Entering,
     Play,
 }
 
@@ -84,6 +87,9 @@ pub struct Conn {
     /// The player's entity id.
     entity: i64,
     pose: Pose,
+    flying: bool,
+    /// What the player has is with the world already.
+    left: bool,
     actions: Vec<Action>,
     /// The highest click the client wants an answer to, and the last one answered.
     acknowledged: i32,
@@ -111,6 +117,8 @@ pub fn Conn.new(now: u64) -> Conn {
         keep_alive_pending: false,
         entity: 1,
         pose: Pose { x: 0.5, y: 64.0, z: 0.5, yaw: 0.0, pitch: 0.0, sneaking: false },
+        flying: false,
+        left: false,
         actions: [],
         acknowledged: -1,
         answered: -1,
@@ -139,8 +147,8 @@ pub fn kick(mut c: Conn, assets: Assets, reason: str) {
         let body = packet(assets.ids.login_disconnect)
         put_string(mut body, "{\"text\":\"$reason\"}")
         send(mut c, body)
-    } else if c.state == .Config || c.state == .ConfigSent || c.state == .Play {
-        let id = if c.state == .Play { assets.ids.play_disconnect } else { assets.ids.config_disconnect }
+    } else if c.state == .Config || c.state == .ConfigSent || c.state == .Entering || c.state == .Play {
+        let id = if c.state == .Play || c.state == .Entering { assets.ids.play_disconnect } else { assets.ids.config_disconnect }
         let body = packet(id)
         // A text component that is a bare NBT string.
         body.push_byte(TAG_STRING)
@@ -155,7 +163,7 @@ pub fn kick(mut c: Conn, assets: Assets, reason: str) {
 // add one before this listens beyond loopback.
 pub fn receive(mut c: Conn, assets: Assets, players: u64, now: u64) fails { Bad } {
     c.heard = now
-    while !c.closing {
+    while !c.closing && c.state != .Entering {
         let max = if c.state == .Play { MAX_PLAY_FRAME } else { MAX_EARLY_FRAME }
         let .Some(body) = take_frame(mut c.inbox, c.compressed, max)? else { return }
         let r = std.bytes.Reader.new(body.view_of())
@@ -164,7 +172,8 @@ pub fn receive(mut c: Conn, assets: Assets, players: u64, now: u64) fails { Bad 
             .Handshake => handshake(mut c, assets, id, mut r)?,
             .Status => status(mut c, assets, id, mut r, players)?,
             .Login | .LoginSent => login(mut c, assets, id, mut r)?,
-            .Config | .ConfigSent => config(mut c, assets, id, players, now),
+            .Config | .ConfigSent => config(mut c, assets, id, players),
+            .Entering => {},
             .Play => play(mut c, assets, id, mut r)?,
         }
     }
@@ -267,7 +276,7 @@ fn login(mut c: Conn, assets: Assets, id: u64, mut r: std.bytes.Reader) fails { 
 }
 
 /// Client information, plugin messages and the like need no answer.
-fn config(mut c: Conn, assets: Assets, id: u64, players: u64, now: u64) {
+fn config(mut c: Conn, assets: Assets, id: u64, players: u64) {
     if id == assets.ids.in_select_known_packs && c.state == .Config {
         c.outbox.push_bytes(assets.config.view_of())
         c.state = .ConfigSent
@@ -276,10 +285,11 @@ fn config(mut c: Conn, assets: Assets, id: u64, players: u64, now: u64) {
             kick(mut c, assets, "Server is full")
             return
         }
-        join(mut c, assets, now)
+        c.state = .Entering
     }
 }
 
+/// Puts the player into the world where their pose says.
 fn join(mut c: Conn, assets: Assets, now: u64) {
     c.state = .Play
     c.keep_alive_sent = now
@@ -312,20 +322,26 @@ fn join(mut c: Conn, assets: Assets, now: u64) {
 
     // Invulnerable, may fly, breaks instantly, then vanilla's fly speed and field of view.
     let abilities = packet(assets.ids.player_abilities)
-    abilities.push_byte(13)
+    abilities.push_byte(if c.flying { 13 + FLYING } else { 13 })
     abilities.push_u32_be(0x3D4CCCCD)
     abilities.push_u32_be(0x3DCCCCCD)
     send(mut c, abilities)
 
-    c.pose = Pose { x: assets.spawn.0, y: assets.spawn.1, z: assets.spawn.2, yaw: 0.0, pitch: 0.0, sneaking: false }
+    let held = std.bytes.Bytes.new()
+    vascular.put_var(mut held, vascular.ID_OUT_PLAY_SET_HELD_SLOT)
+    put_varint(mut held, c.bag.selected())
+    send(mut c, held)
+
     let position = packet(assets.ids.player_position)
     put_varint(mut position, 1)
     put_f64(mut position, c.pose.x)
     put_f64(mut position, c.pose.y)
     put_f64(mut position, c.pose.z)
-    // No velocity, no rotation, nothing relative.
+    // No velocity, the rotation, nothing relative.
     for _ in 0..3 { put_f64(mut position, 0.0) }
-    for _ in 0..3 { position.push_u32_be(0) }
+    position.push_u32_be(c.pose.yaw.to_bits())
+    position.push_u32_be(c.pose.pitch.to_bits())
+    position.push_u32_be(0)
     send(mut c, position)
 
     // Event 13 with no value: wait for the level chunks.
@@ -352,6 +368,9 @@ fn play(mut c: Conn, assets: Assets, id: u64, mut r: std.bytes.Reader) fails { B
         if id == assets.ids.in_move_pos_rot { turn(mut c, mut r)? }
     } else if id == assets.ids.in_move_rot {
         turn(mut c, mut r)?
+    } else if id.to_i32() == vascular.ID_IN_PLAY_PLAYER_ABILITIES {
+        let .Some(flags) = r.u8() else { fail Bad { why: "packet too short" } }
+        c.flying = (flags & FLYING) != 0
     } else {
         let _ = queue_action(mut c, id.to_i32(), mut r)?
     }

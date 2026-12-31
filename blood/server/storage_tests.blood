@@ -1,0 +1,85 @@
+namespace server
+
+fn some_chunk(at: (i64, i64)) -> SavedChunk {
+    let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
+    for i in 0..5000u64 { blocks[i * 7] = 1 }
+    let chest: Vec<marrow.Field> = [field("id", .Str("minecraft:chest")), field("x", .Int(3))]
+    SavedChunk { at, blocks, boxes: [.Compound(chest)] }
+}
+
+test "a chunk comes back from its region file as it was saved" {
+    let names = StateNames { names: ["air|", "chest|facing=north,type=left"], ids: Map.new() }
+    names.ids.insert("air|", 0)
+    names.ids.insert("chest|facing=north,type=left", 1)
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodmoon")?
+        let dir = t.path()
+        for at in [(0i64, 0i64), (-1, 40)] {
+            let batch = Batch.new()
+            batch.chunks.push(some_chunk(at))
+            let store = Store.new(dir)
+            store.save(move batch, names)
+            assert store.chunks.is_empty()
+            let fresh = Store.new(dir)
+            let back = fresh.load(at, names) ?? SavedChunk { at, blocks: [], boxes: [] }
+            let want = some_chunk(at)
+            assert back.blocks.len() == COLUMN_CELLS
+            for i in 0..COLUMN_CELLS { assert back.blocks[i] == want.blocks[i] }
+            assert back.boxes.len() == 1
+            assert fresh.load((at.0 + 1, at.1), names) is .None
+            // A block this version does not know must not lose the file.
+            assert fresh.load(at, StateNames { names: [], ids: Map.new() }) is .None
+            let copied = std.sys.Fs.exists("${region_path(dir, region_of(at))}.damaged") catch { _ => false }
+            assert copied
+        }
+        t.close()?
+    }
+}
+
+test "a chunk that cannot be written stays readable and is saved later" {
+    let names = StateNames { names: ["air|", "stone|"], ids: Map.new() }
+    names.ids.insert("air|", 0)
+    names.ids.insert("stone|", 1)
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodmoon")?
+        // A file where the directory should be.
+        std.sys.write_text("${t.path()}/dimensions", "") ?? ()
+        let store = Store.new(t.path())
+        let batch = Batch.new()
+        batch.chunks.push(some_chunk((5, 5)))
+        store.save(move batch, names)
+        assert store.chunks.len() == 1
+        assert store.load((5, 5), names) is .Some(_)
+        std.sys.Fs.remove("${t.path()}/dimensions") ?? ()
+        store.save(Batch.new(), names)
+        assert store.chunks.is_empty()
+        let fresh = Store.new(t.path())
+        assert fresh.load((5, 5), names) is .Some(_)
+        t.close()?
+    }
+}
+
+test "a player gets back what they had" {
+    let w = small_world()?
+    let c = player_at(-3.25, 70.0, 1000.5)
+    c.pose.yaw = 90.5
+    c.flying = true
+    c.bag.select(4)
+    let odd = inventory.Stack.of(1, 7)
+    odd.patch.push(inventory.Component { name: "minecraft:custom_name", removed: false, data: [8, 0, 1, 65] })
+    odd.patch.push(inventory.Component { name: "minecraft:lore", removed: true, data: [] })
+    c.bag.menus[0].stacks[35] = odd.dup()
+    c.bag.menus[0].stacks[inventory.OFFHAND] = inventory.Stack.of(1, 3)
+    let saved = w.player_data(c)
+    let back = Conn.new(0)
+    w.restore(mut back, saved.data)?
+    assert back.pose.x == -3.25 && back.pose.z == 1000.5 && back.pose.yaw == 90.5 && back.flying
+    assert back.bag.selected() == 4
+    for i in 0..inventory.PLAYER_SIZE {
+        assert back.bag.menus[0].stacks[i].same(c.bag.menus[0].stacks[i]) && back.bag.menus[0].stacks[i].count == c.bag.menus[0].stacks[i].count
+    }
+    let broken: Vec<u8> = [10, 0, 0, 0]
+    let refused = try { w.restore(mut back, broken)?
+        false } catch { _ => true }
+    assert refused
+}

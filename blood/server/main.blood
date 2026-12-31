@@ -9,6 +9,8 @@ pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
 pub const MAX_BEHIND: u64 = 2 * SECOND
 pub const READ_CHUNK: u64 = 65536
+/// Ticks between saves.
+const SAVE_EVERY: u64 = 600
 /// How long a closing connection may take to accept its last bytes.
 pub const DRAIN_LIMIT: u64 = 5 * SECOND
 pub const LISTENER: u64 = 9223372036854775808
@@ -22,16 +24,17 @@ struct Client {
 struct Args {
     assets: str,
     data: str,
-    seed: u64,
+    seed: Option<u64>,
+    world: str,
     bind: str,
     port: u16,
 }
 
 fn parse_args(args: Vec<str>) -> Args fails { Bad } {
-    let out = Args { assets: "assets", data: "data.bin", seed: 0, bind: "127.0.0.1", port: 25565 }
+    let out = Args { assets: "assets", data: "data.bin", seed: .None, world: "world", bind: "127.0.0.1", port: 25565 }
     loop (i: u64 = 0) {
         if i >= args.len() { break }
-        if i + 1 >= args.len() { fail Bad { why: "usage: [--assets DIR] [--data FILE] [--seed N] [--bind IP] [--port N]" } }
+        if i + 1 >= args.len() { fail Bad { why: "usage: [--assets DIR] [--data FILE] [--world DIR] [--seed N] [--bind IP] [--port N]" } }
         let flag = args[i].clone()
         let value = args[i + 1].clone()
         if flag == "--assets" {
@@ -39,7 +42,9 @@ fn parse_args(args: Vec<str>) -> Args fails { Bad } {
         } else if flag == "--data" {
             out.data = move value
         } else if flag == "--seed" {
-            out.seed = try { std.num.parse_u64(value)? } catch { _ => fail Bad { why: "the seed must be a positive number" } }
+            out.seed = .Some(try { std.num.parse_u64(value)? } catch { _ => fail Bad { why: "the seed must be a positive number" } })
+        } else if flag == "--world" {
+            out.world = move value
         } else if flag == "--bind" {
             out.bind = move value
         } else if flag == "--port" {
@@ -47,7 +52,7 @@ fn parse_args(args: Vec<str>) -> Args fails { Bad } {
             if n == 0 || n > 65535 { fail Bad { why: "bad port" } }
             out.port = n.to_u16()
         } else {
-            fail Bad { why: "usage: [--assets DIR] [--data FILE] [--seed N] [--bind IP] [--port N]" }
+            fail Bad { why: "usage: [--assets DIR] [--data FILE] [--world DIR] [--seed N] [--bind IP] [--port N]" }
         }
         continue(i + 2)
     }
@@ -64,7 +69,7 @@ fn close_fd(fd: i32) needs { std.sys.Net } {
 }
 
 fn drop_client(mut clients: Map<i32, Client>, mut world: World, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Net, std.sys.Poll } {
-    if clients.remove(fd) is .Some(client) { close_window(mut client.conn, mut world, false) }
+    if clients.remove(fd) is .Some(client) { world.leave(mut client.conn) }
     std.sys.Poll.deregister(mut poll, fd) ?? ()
     close_fd(fd)
 }
@@ -191,15 +196,46 @@ fn fds(clients: Map<i32, Client>) -> Vec<i32> {
     out
 }
 
+/// Lets in who finished logging in. A second login under one name ends the first.
+fn enter(mut clients: Map<i32, Client>, mut world: World, assets: Assets, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        if client.conn.state == .Entering && !client.conn.closing {
+            for other in fds(clients) {
+                let .Some(old) = clients.remove(other) else { continue }
+                if old.conn.state == .Play && old.conn.name == client.conn.name {
+                    world.leave(mut old.conn)
+                    kick(mut old.conn, assets, "You logged in from another location")
+                }
+                clients.insert(other, move old)
+            }
+            world.welcome(mut client.conn, assets, now)
+        }
+        clients.insert(fd, move client)
+    }
+}
+
+/// Hands everything that changed to the storage thread.
+fn save(clients: Map<i32, Client>, mut world: World, requests: std.sync.Channel<Job>) {
+    for fd in clients.keys_view() {
+        if clients.get_view(fd) is .Some(client) {
+            if client.conn.state == .Play && !client.conn.left { world.keep(client.conn) }
+        }
+    }
+    let batch = world.take_changes()
+    if batch.chunks.is_empty() && batch.players.is_empty() { return }
+    let _ = requests.try_send(Job.Save { batch })
+}
+
 fn serve(
     assets: Assets,
     listener: std.os.Fd,
     mut poll: std.sys.Poller,
     signals: std.sys.SignalWatcher,
-    requests: std.sync.Channel<(i64, i64)>,
+    requests: std.sync.Channel<Job>,
     made: std.sync.Channel<Made>,
     mut world: World,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let clients: Map<i32, Client> = Map.new()
     let ready = Vec.with_capacity(std.sys.POLL_BATCH)
     let next = std.perf.now_ns()
@@ -233,6 +269,7 @@ fn serve(
             next = if now > next + MAX_BEHIND { now + TICK } else { next + TICK }
             ticks += 1
             world.load(made, now)
+            enter(mut clients, mut world, assets, now)
             let players = poses(clients)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
@@ -258,6 +295,7 @@ fn serve(
                 clients.insert(fd, move client)
                 if !alive || done || stuck { drop_client(mut clients, mut world, mut poll, fd) }
             }
+            if world.save_soon || ticks % SAVE_EVERY == 0 { save(clients, mut world, requests) }
             if ticks % 20 == 0 { world.forget_far(mut view, centers(clients)) }
         }
     }
@@ -269,13 +307,21 @@ fn serve(
         clients.insert(fd, move client)
         drop_client(mut clients, mut world, mut poll, fd)
     }
+    save(clients, mut world, requests)
 }
 
-fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Bad, std.Malformed } {
+fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Bad, std.Malformed } {
     let args = parse_args(std.os.args())?
     let assets = load_assets(args.assets)?
-    log("Preparing the world with seed ${args.seed}")
-    let (generator, world) = load_terrain(args.assets, args.data, args.seed, assets.biomes)?
+    std.sys.Fs.make_dir_all(args.world)?
+    let .Some(lock) = std.sys.Fs.try_lock_path("${args.world}/session.lock")? else {
+        fail Bad { why: "another server is using the world in ${args.world}" }
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    let seed = world_seed(args.world, args.seed)?
+    log("Preparing the world with seed $seed")
+    let (generator, world) = load_terrain(args.assets, args.data, seed, assets.biomes, args.world)?
+    let names = state_names(world.data)
     assets.spawn = generator.spawn()
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
     let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
@@ -292,19 +338,19 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Sig
         log("WARNING: offline mode on ${args.bind}: anyone who can reach this port can join under any name")
     }
     log("BloodMoon $VERSION for Minecraft ${assets.version} listening on ${args.bind}:${args.port} (offline mode, no encryption)")
-    let requests: std.sync.Channel<(i64, i64)> = std.sync.Channel.new(0)
+    let requests: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let made: std.sync.Channel<Made> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move made)
     scope {
-        let builder = fork { generate(generator, requests, made) }
+        let builder = fork { generate(generator, args.world, names, requests, made) }
         defer std.tasks.Task.join_ok(move builder)
         defer std.sync.Channel.close(requests)
         serve(assets, listener, mut poll, signals, requests, made, mut world)?
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
     try {
         provide { std.tasks.PoolTasks } { run()? }
         0

@@ -1,0 +1,404 @@
+// Chunk NBT, following pumpkin-world's chunk/format/mod.rs. Whatever is not decoded stays as
+// read, so a chunk can be saved without losing fields. Older data versions are not upgraded.
+namespace marrow
+
+// pumpkin_datafix::MINIMUM_FIXABLE_DATA_VERSION and pumpkin_data::game_version::WORLD_VERSION.
+pub const MIN_DATA_VERSION: i32 = 4671
+pub const MAX_DATA_VERSION: i32 = 5141
+
+pub const BLOCKS_PER_SECTION: u64 = 4096
+pub const BIOMES_PER_SECTION: u64 = 64
+pub const LIGHT_BYTES: u64 = 2048
+pub const HEIGHTMAP_LONGS: u64 = 37
+priv const BLOCK_MIN_BITS: u64 = 4
+priv const BIOME_MIN_BITS: u64 = 0
+
+pub struct Chunk {
+    /// Every root field. `sections` holds an empty list as a place holder.
+    pub root: Vec<Field>
+    pub sections: Vec<Section>
+}
+
+pub struct Section {
+    /// `.None` when the section has no readable `block_states`.
+    pub blocks: Option<Paletted>
+    pub biomes: Option<Paletted>
+    pub block_light: Option<Vec<u8>>
+    pub sky_light: Option<Vec<u8>>
+    /// The name the biomes were read from: `biomes` or `noise_biomes`.
+    pub biomes_name: str
+    /// `Y` and every field not decoded above.
+    pub rest: Vec<Field>
+}
+
+/// A palette and one index into it per block (y, z, x order) or biome cell.
+pub struct Paletted {
+    pub palette: Vec<Tag>
+    pub cells: Vec<u16>
+    pub rest: Vec<Field>
+}
+
+/// A saved block or fluid tick.
+pub struct Tick {
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    /// Ticks left, negative when overdue.
+    pub delay: i32
+    pub priority: i32
+    pub id: str
+}
+
+/// Decodes the uncompressed NBT of a chunk.
+pub fn decode_chunk(src: [u8]) -> Chunk fails { Error } {
+    // The Rust reader takes the root as named only when the name is empty.
+    let named = src.len() >= 3 && src[0] == 10 && src[1] == 0 && src[2] == 0
+    if src.len() == 0 || src[0] != 10 {
+        fail .NotCompound
+    }
+    let at: u64 = if named { 3 } else { 1 }
+    let budget: u64 = MAX_TAGS
+    let root = get_fields(src, mut at, 0, mut budget)?
+    let .Some(version) = int_field(root, "DataVersion") else {
+        fail .BadChunk
+    }
+    if version < MIN_DATA_VERSION || version > MAX_DATA_VERSION {
+        fail .UnsupportedVersion
+    }
+    if int_field(root, "xPos").is_none() || int_field(root, "zPos").is_none() {
+        fail .BadChunk
+    }
+    let sections: Vec<Section> = []
+    if find_field(root, "sections") is .Some(i) {
+        match move std.mem.replace(mut root[i].tag, .List([])) {
+            .List(items) => {
+                for item in move items {
+                    match move item {
+                        .Compound(fields) => sections.push(decode_section(move fields)?)
+                        _ => fail .BadChunk
+                    }
+                }
+            }
+            // Writing sections would replace whatever this is.
+            _ => fail .BadChunk
+        }
+    }
+    Chunk { root, sections }
+}
+
+/// Encodes a chunk as uncompressed NBT under an empty root name.
+pub fn encode_chunk(c: Chunk) -> Vec<u8> fails { Error } {
+    let list: Vec<Tag> = []
+    for s in c.sections {
+        list.push(.Compound(encode_section(s)?))
+    }
+    let sections = Tag.List(list)
+    let out: Vec<u8> = [10, 0, 0]
+    let placed = false
+    for f in c.root {
+        if f.name == "sections" && !sections_empty(sections) {
+            put_field(mut out, "sections", sections, 0)?
+            placed = true
+        } else {
+            put_field(mut out, f.name, f.tag, 0)?
+        }
+    }
+    if !placed && !sections_empty(sections) {
+        put_field(mut out, "sections", sections, 0)?
+    }
+    out.push(0)
+    out
+}
+
+/// The chunk's position, which the region slot must match.
+pub fn Chunk.position(c: Chunk) -> (i32, i32) {
+    (int_field(c.root, "xPos") ?? 0, int_field(c.root, "zPos") ?? 0)
+}
+
+/// `yPos`, or the lowest section with biomes and never above 0 when vanilla left it out.
+pub fn Chunk.min_section(c: Chunk) -> Option<i32> {
+    if int_field(c.root, "yPos") is .Some(y) {
+        return .Some(y)
+    }
+    let low: Option<i32> = .None
+    for s in c.sections {
+        if s.biomes.is_some() {
+            let y = s.y()
+            low = .Some(std.num.min(y, low ?? 0))
+        }
+    }
+    low
+}
+
+/// `Y` of any integer type, 0 when missing.
+pub fn Section.y(s: Section) -> i32 {
+    if find_field(s.rest, "Y") is .Some(i) {
+        match s.rest[i].tag {
+            .Byte(v) => return v.to_i32()
+            .Short(v) => return v.to_i32()
+            .Int(v) => return v
+            .Long(v) => return if v >= -2_147_483_648 && v <= 2_147_483_647 { v.to_i32() } else { 0 }
+            _ => {}
+        }
+    }
+    0
+}
+
+/// The list under `name` in the chunk root, such as `block_entities`. Empty when absent.
+pub fn Chunk.list(c: Chunk, name: str) -> Vec<Tag> {
+    if find_field(c.root, name) is .Some(i) {
+        match c.root[i].tag {
+            .List(items) => return items.clone()
+            _ => {}
+        }
+    }
+    []
+}
+
+/// The ticks in `block_ticks` or `fluid_ticks`. Like the Rust reader it skips entries that are
+/// incomplete or outside the chunk; the raw list in `root` keeps them.
+pub fn Chunk.ticks(c: Chunk, name: str) -> Vec<Tick> {
+    let (cx, cz) = c.position()
+    let out: Vec<Tick> = []
+    for tag in c.list(name) {
+        match tag {
+            .Compound(f) => {
+                if int_field(f, "x") is .Some(x) && int_field(f, "y") is .Some(y) && int_field(f, "z") is .Some(z)
+                    && int_field(f, "t") is .Some(delay) && int_field(f, "p") is .Some(p)
+                    && find_field(f, "i") is .Some(i) && x >> 4 == cx && z >> 4 == cz {
+                    match f[i].tag {
+                        // TickPriority::by_value clamps to the ends.
+                        .Str(id) => out.push(Tick { x, y, z, delay, priority: std.num.clamp(p, -3, 3), id: id.clone() })
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn Tick.to_tag(t: Tick) -> Tag {
+    .Compound([
+        Field { name: "x", tag: .Int(t.x) },
+        Field { name: "y", tag: .Int(t.y) },
+        Field { name: "z", tag: .Int(t.z) },
+        Field { name: "t", tag: .Int(t.delay) },
+        Field { name: "p", tag: .Int(t.priority) },
+        Field { name: "i", tag: .Str(t.id.clone()) },
+    ])
+}
+
+/// The 256 packed columns of a heightmap, `.None` unless it has exactly 37 longs.
+pub fn Chunk.heightmap(c: Chunk, name: str) -> Option<Vec<i64>> {
+    if find_field(c.root, "Heightmaps") is .Some(i) {
+        match c.root[i].tag {
+            .Compound(maps) => {
+                if find_field(maps, name) is .Some(j) {
+                    match maps[j].tag {
+                        .LongArray(v) => return if v.len() == HEIGHTMAP_LONGS { .Some(v.clone()) } else { .None }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// The height in a column, from 9 bit values packed 7 to a long, as ChunkHeightmaps::get.
+pub fn height_at(longs: Vec<i64>, x: i32, z: i32, min_y: i32) -> i32 requires longs.len() == 37 {
+    let column = ((z & 15) * 16 + (x & 15)).to_u64()
+    let word = longs[column / 7].to_u64()
+    ((word >> ((column % 7) * 9)) & 0x1FF).to_i32() + min_y - 1
+}
+
+priv fn sections_empty(tag: Tag) -> bool {
+    match tag {
+        .List(items) => items.is_empty()
+        _ => false
+    }
+}
+
+priv fn put_field(mut out: Vec<u8>, name: str, tag: Tag, depth: u64) fails { Error } {
+    out.push(tag_id(tag))
+    push_string(mut out, name)?
+    put_tag(mut out, tag, depth + 1)?
+}
+
+priv fn decode_section(move rest: Vec<Field>) -> Section fails { Error } {
+    let biomes_name: str = if find_field(rest, "biomes").is_some() { "biomes" } else { "noise_biomes" }
+    let blocks = take_paletted(mut rest, "block_states", BLOCKS_PER_SECTION, BLOCK_MIN_BITS)?
+    let biomes = take_paletted(mut rest, biomes_name, BIOMES_PER_SECTION, BIOME_MIN_BITS)?
+    let block_light = take_light(mut rest, "BlockLight")?
+    let sky_light = take_light(mut rest, "SkyLight")?
+    Section { blocks, biomes, block_light, sky_light, biomes_name, rest }
+}
+
+priv fn encode_section(s: Section) -> Vec<Field> fails { Error } {
+    let out = s.rest.clone()
+    if s.blocks is .Some(p) {
+        let tag = encode_paletted(p, BLOCKS_PER_SECTION, BLOCK_MIN_BITS)?
+        set_field(mut out, "block_states", tag)
+    }
+    if s.biomes is .Some(p) {
+        let tag = encode_paletted(p, BIOMES_PER_SECTION, BIOME_MIN_BITS)?
+        set_field(mut out, s.biomes_name, tag)
+    }
+    if s.block_light is .Some(light) {
+        set_field(mut out, "BlockLight", .ByteArray(light.clone()))
+    }
+    if s.sky_light is .Some(light) {
+        set_field(mut out, "SkyLight", .ByteArray(light.clone()))
+    }
+    out
+}
+
+/// Takes a light array of the right length; anything else stays in `rest`.
+priv fn take_light(mut rest: Vec<Field>, name: str) -> Option<Vec<u8>> fails { Error } {
+    let .Some(i) = find_field(rest, name) else {
+        return .None
+    }
+    let fits = match rest[i].tag {
+        .ByteArray(v) => v.len() == LIGHT_BYTES
+        _ => false
+    }
+    if !fits {
+        return .None
+    }
+    match move std.mem.replace(mut rest[i].tag, .Byte(0)) {
+        .ByteArray(v) => {
+            remove_field(mut rest, i)?
+            .Some(v)
+        }
+        _ => .None
+    }
+}
+
+priv fn remove_field(mut fields: Vec<Field>, i: u64) fails { Error } {
+    try {
+        let _ = fields.remove(i)?
+    } catch {
+        std.NotFound => fail .BadChunk
+    }
+}
+
+priv fn bits_for(entries: u64, min: u64) -> u64 {
+    let bits = min
+    while (1u64 << bits) < entries {
+        bits += 1
+    }
+    bits
+}
+
+/// Takes `{palette, data}`. Without a palette it stays in `rest`, where the Rust reader would
+/// use air; data that does not fit the palette is refused because a save would change it.
+priv fn take_paletted(mut rest: Vec<Field>, name: str, volume: u64, min_bits: u64) -> Option<Paletted> fails { Error } {
+    let .Some(i) = find_field(rest, name) else {
+        return .None
+    }
+    let entries: u64 = match rest[i].tag {
+        .Compound(f) => {
+            if find_field(f, "palette") is .Some(p) {
+                match f[p].tag {
+                    .List(items) => items.len()
+                    _ => 0
+                }
+            } else {
+                0
+            }
+        }
+        _ => 0
+    }
+    if entries == 0 {
+        return .None
+    }
+    if entries > volume {
+        fail .BadChunk
+    }
+    let fields: Vec<Field> = match move std.mem.replace(mut rest[i].tag, .Byte(0)) {
+        .Compound(f) => f
+        _ => []
+    }
+    remove_field(mut rest, i)?
+    let palette: Vec<Tag> = []
+    let data: Vec<i64> = []
+    let others: Vec<Field> = []
+    for f in move fields {
+        let Field { name: key, tag } = f
+        if key == "palette" {
+            match move tag {
+                .List(items) => palette = items
+                _ => {}
+            }
+        } else if key == "data" {
+            match move tag {
+                .LongArray(v) => data = v
+                _ => fail .BadChunk
+            }
+        } else {
+            others.push(Field { name: key, tag })
+        }
+    }
+    let cells = Vec.filled(volume, 0u16)
+    if entries > 1 {
+        let bits = bits_for(entries, min_bits)
+        let per_long = 64 / bits
+        if data.len() != (volume + per_long - 1) / per_long {
+            fail .BadChunk
+        }
+        let mask = (1u64 << bits) - 1
+        // No division per cell: this is the hot loop of a load.
+        let c: u64 = 0
+        for packed in data {
+            let word = packed.to_u64()
+            let end = std.num.min(c + per_long, volume)
+            while c < end {
+                let value = word & mask
+                if value >= entries {
+                    fail .BadChunk
+                }
+                cells[c] = value.to_u16()
+                word >>= bits
+                c += 1
+            }
+        }
+    }
+    .Some(Paletted { palette, cells, rest: others })
+}
+
+priv fn encode_paletted(p: Paletted, volume: u64, min_bits: u64) -> Tag fails { Error } {
+    let entries = p.palette.len()
+    if entries == 0 || entries > volume || p.cells.len() != volume {
+        fail .BadChunk
+    }
+    let fields = p.rest.clone()
+    fields.push(Field { name: "palette", tag: .List(p.palette.clone()) })
+    if entries > 1 {
+        let bits = bits_for(entries, min_bits)
+        let per_long = 64 / bits
+        let data: Vec<i64> = Vec.with_capacity((volume + per_long - 1) / per_long)
+        let word: u64 = 0
+        let shift: u64 = 0
+        for cell in p.cells {
+            let value = cell.to_u64()
+            if value >= entries {
+                fail .BadChunk
+            }
+            word |= value << shift
+            shift += bits
+            if shift + bits > 64 {
+                data.push(word.to_i64())
+                word = 0
+                shift = 0
+            }
+        }
+        if shift > 0 {
+            data.push(word.to_i64())
+        }
+        fields.push(Field { name: "data", tag: .LongArray(data) })
+    }
+    .Compound(fields)
+}

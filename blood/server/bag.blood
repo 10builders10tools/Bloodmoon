@@ -163,6 +163,7 @@ fn Bag.store(b: Bag, mut boxes: Boxes) {
             at += 1
         }
         boxes.items.insert(box_key(part), move stacks)
+        let _ = boxes.changed.insert(box_key(part))
     }
 }
 
