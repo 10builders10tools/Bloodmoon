@@ -1,0 +1,1072 @@
+/// Commands from players and from the server's console, the operators list, and the tree the
+/// client completes them with. Messages are vanilla's.
+namespace server
+
+/// The source of a command typed into the server's console.
+const CONSOLE: i64 = -1
+/// Vanilla's permission levels.
+/// The game event that tells a client its game mode.
+const GAME_MODE_EVENT: u8 = 3
+/// Entity status 24 is level 0, up to 28 for level 4.
+const PERMISSION_EVENT: u8 = 24
+const GAMEMASTER: u8 = 2
+const ADMIN: u8 = 3
+const OWNER: u8 = 4
+const SPAWN_FILE: str = "data/bloodmoon_spawn.dat"
+const HEIGHT_LIMIT: f64 = 20000000.0
+/// Vanilla's limit of a chat line.
+const SAY_LIMIT: u64 = 256
+const GIVE_STACKS: u64 = 100
+const DAY_MARKERS: [str; 4] = ["day", "noon", "night", "midnight"]
+const DAY_MARKS: [u64; 4] = [1000, 6000, 13000, 18000]
+
+/// Every command: its name, the level it needs and how it is used.
+fn command_list() -> Vec<(str, u8, str)> {
+    [
+        ("gamemode", GAMEMASTER, "<gamemode> [<target>]"), ("give", GAMEMASTER, "<targets> <item> [<count>]"),
+        ("time", GAMEMASTER, "(set|add|query) <value>"), ("tp", GAMEMASTER, "[<targets>] (<location>|<destination>)"),
+        ("teleport", GAMEMASTER, "[<targets>] (<location>|<destination>)"), ("kill", GAMEMASTER, "[<targets>]"),
+        ("summon", GAMEMASTER, "<entity> [<pos>]"), ("spawnpoint", GAMEMASTER, "[<targets>] [<pos>]"),
+        ("setworldspawn", GAMEMASTER, "[<pos>]"), ("say", GAMEMASTER, "<message>"), ("seed", GAMEMASTER, ""),
+        ("list", 0, ""), ("help", 0, "[<command>]"), ("op", ADMIN, "<targets>"), ("deop", ADMIN, "<targets>"),
+        ("save-all", OWNER, ""), ("stop", OWNER, ""),
+    ]
+}
+
+// ---- operators
+
+@derive(std.Json)
+pub struct Op { uuid: str, name: str, level: u64, bypassesPlayerLimit: bool }
+
+/// Vanilla's `ops.json`. Without a path nothing is written.
+pub struct Ops { path: str, list: Vec<Op> }
+
+pub fn Ops.none() -> Ops { Ops { path: "", list: [] } }
+
+/// A damaged file stops the server: writing over it would lose the owner's list.
+pub fn load_ops(path: str) -> Ops needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let out = Ops { path: path.clone(), list: [] }
+    if !std.sys.Fs.exists(path)? { return out }
+    let d = std.json.Doc.new()
+    load(mut d, path)?
+    let root = d.root()
+    let entries = root.elems()
+    while entries.next(root) is .Some(entry) {
+        let one = Op { uuid: "", name: "", level: 0, bypassesPlayerLimit: false }
+        let fields = entry.fields()
+        while fields.next(entry) is .Some(f) {
+            let key = f.key_str()
+            if key == "uuid" { one.uuid = lower(f.value.as_str() ?? "") }
+            if key == "name" { one.name = f.value.as_str() ?? "" }
+            if key == "level" { one.level = std.num.min(f.value.as_u64() ?? 0, OWNER.to_u64()) }
+        }
+        if one.uuid.is_empty() { fail Bad { why: "$path: an operator without a uuid" } }
+        out.list.push(move one)
+    }
+    out
+}
+
+fn Ops.level(o: Ops, uuid: str) -> u8 {
+    for one in o.list { if one.uuid == uuid { return one.level.to_u8() } }
+    0
+}
+
+fn Ops.save(o: Ops) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if o.path.is_empty() { return }
+    let text = std.json.encode(o.list)
+    std.sys.Fs.write_durable(o.path, std.bytes.of_str(text), .Stable)?
+}
+
+fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    std.bytes.to_str(out.view_of()) ?? s.clone()
+}
+
+// ---- feedback
+
+/// A message for the client, and the same in English for the console and the log.
+struct Reply {
+    text: vascular.Text,
+    line: str,
+    /// Other operators are told too, vanilla's admin broadcast.
+    admins: bool,
+}
+
+struct Refused { why: Reply }
+
+fn plain(s: str) -> vascular.Text { vascular.Text.plain(s) }
+
+fn translated(key: str, move with: Vec<vascular.Text>) -> vascular.Text {
+    let text = plain("")
+    text.translate = key.clone()
+    text.with = move with
+    text
+}
+
+fn told(key: str, move with: Vec<vascular.Text>, line: str) -> Reply { Reply { text: translated(key, move with), line: line.clone(), admins: false } }
+
+fn done(key: str, move with: Vec<vascular.Text>, line: str) -> Reply { Reply { text: translated(key, move with), line: line.clone(), admins: true } }
+
+fn turned_down(key: str, move with: Vec<vascular.Text>, line: str) -> Refused {
+    let why = told(key, move with, line)
+    why.text.color = "red"
+    Refused { why: move why }
+}
+
+/// Vanilla's second line for a command nobody knows: the command, marked as the fault.
+fn show_where(input: str) -> Reply {
+    let text = plain("")
+    text.color = "gray"
+    let wrong = plain(input)
+    wrong.color = "red"
+    wrong.underlined = .Some(true)
+    text.extra.push(move wrong)
+    let here = translated("command.context.here", [])
+    here.color = "red"
+    here.italic = .Some(true)
+    text.extra.push(move here)
+    Reply { text, line: "$input<--[HERE]", admins: false }
+}
+
+// ---- who and where
+
+struct Online { fd: i32, entity: i64, name: str, uuid: str, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, dead: bool }
+
+fn everyone(clients: Map<i32, Client>) -> Vec<Online> {
+    let out: Vec<Online> = []
+    for fd in clients.keys_view() {
+        if clients.get_view(fd) is .Some(client) {
+            let c = client.conn
+            if c.state != .Play || c.closing { continue }
+            out.push(Online {
+                fd, entity: c.entity, name: c.name.clone(), uuid: uuid_text(c.uuid), x: c.pose.x, y: c.pose.y, z: c.pose.z,
+                yaw: c.pose.yaw, pitch: c.pose.pitch, dead: c.vitals.dead(),
+            })
+        }
+    }
+    out
+}
+
+struct Source { entity: i64, name: str, level: u8, x: f64, y: f64, z: f64, players: Vec<Online> }
+
+fn Source.me(s: Source) -> Option<u64> {
+    for i in 0..s.players.len() { if s.players[i].entity == s.entity { return .Some(i) } }
+    .None
+}
+
+/// Something a selector picked. A player by place in the source's list.
+@derive(Copy, Eq)
+enum Aim { Player(u64), Mob(i64), Drop(i64) }
+
+fn World.drop_name(w: World, item: u64) -> vascular.Text {
+    let name = w.items.menus.items.list[item].name.clone()
+    let block = false
+    for b in w.data.blocks { if b.name == name { block = true } }
+    translated("${if block { "block" } else { "item" }}.minecraft.$name", [])
+}
+
+fn World.aim_name(w: World, s: Source, aim: Aim) -> (vascular.Text, str) {
+    match aim {
+        .Player(i) => (plain(s.players[i].name), s.players[i].name.clone()),
+        .Mob(id) => {
+            let kind = if w.herd.mobs.get_view(id) is .Some(m) { m.kind.name() } else { "mob" }
+            (translated("entity.minecraft.$kind", []), kind.clone())
+        },
+        .Drop(id) => {
+            for one in w.ground.items {
+                if one.entity == id { return (w.drop_name(one.stack.item), w.items.menus.items.list[one.stack.item].name.clone()) }
+            }
+            (plain("Item"), "item")
+        },
+    }
+}
+
+fn takes(wanted: str, not: bool, kind: str) -> bool { wanted.is_empty() || (kind == wanted) != not }
+
+/// `@s`, `@p`, `@a`, `@r`, `@e` with at most a `type`, or a player's name.
+// shortcut: no other selector options, add them when someone needs them.
+fn World.pick_aims(mut w: World, s: Source, word: str) -> Vec<Aim> fails { Refused } {
+    let out: Vec<Aim> = []
+    if !word.starts_with("@") {
+        // The exact name first: offline, `ann` and `Ann` can both be here.
+        for i in 0..s.players.len() { if s.players[i].name == word { out.push(.Player(i)) } }
+        if out.is_empty() {
+            let wanted = lower(word)
+            for i in 0..s.players.len() { if lower(s.players[i].name) == wanted { out.push(.Player(i)) } }
+        }
+    } else if word == "@s" {
+        if s.me() is .Some(i) { out.push(.Player(i)) }
+    } else if word == "@a" {
+        for i in 0..s.players.len() { out.push(.Player(i)) }
+    } else if word == "@r" {
+        let n = s.players.len()
+        if n > 0 { out.push(.Player(std.num.min((w.ground.chance() * n.to_f64()).to_u64(), n - 1))) }
+    } else if word == "@p" {
+        let best: Option<u64> = .None
+        let least = 0.0
+        for i in 0..s.players.len() {
+            let p = s.players[i]
+            let far = (p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y) + (p.z - s.z) * (p.z - s.z)
+            if !p.dead && (best is .None || far < least) {
+                best = .Some(i)
+                least = far
+            }
+        }
+        if best is .Some(i) { out.push(.Player(i)) }
+    } else {
+        let wanted = ""
+        let not = false
+        if word.starts_with("@e[type=") && word.ends_with("]") {
+            wanted = word[8..word.len() - 1].clone()
+            not = wanted.starts_with("!")
+            if not { wanted = wanted[1..wanted.len()].clone() }
+            if wanted.starts_with("minecraft:") { wanted = wanted[10..wanted.len()].clone() }
+            if wanted != "player" && wanted != "item" && kind_named(wanted.clone()).is_none() {
+                fail turned_down("argument.entity.options.type.invalid", [plain(wanted)], "Unknown entity type '$wanted'")
+            }
+        } else if word != "@e" {
+            fail turned_down("argument.entity.selector.unknown", [plain(word)], "Unknown selector type '$word'")
+        }
+        if takes(wanted, not, "player") { for i in 0..s.players.len() { if !s.players[i].dead { out.push(.Player(i)) } } }
+        for id in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(id) is .Some(m) && m.alive() && takes(wanted, not, m.kind.name()) { out.push(.Mob(id)) }
+        }
+        if takes(wanted, not, "item") { for one in w.ground.items { out.push(.Drop(one.entity)) } }
+    }
+    out
+}
+
+/// Vanilla's `EntityArgument.players`, as places in the source's list. Never empty.
+fn World.select_players(mut w: World, s: Source, word: str) -> Vec<u64> fails { Refused } {
+    let out: Vec<u64> = []
+    for aim in w.pick_aims(s, word)? {
+        match aim {
+            .Player(i) => out.push(i),
+            _ => fail turned_down("argument.player.entities", [], "Only players may be affected by this command"),
+        }
+    }
+    if out.is_empty() { fail turned_down("argument.entity.notfound.player", [], "No player was found") }
+    out
+}
+
+fn real(word: str) -> f64 fails { Refused } {
+    let bad = word.is_empty()
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        if !((b >= '0' && b <= '9') || b == '-' || b == '.') { bad = true }
+    }
+    if !bad {
+        let parsed: Option<f64> = try { .Some(std.num.parse_f64(word)?) } catch { _ => .None }
+        if parsed is .Some(v) && v.is_finite() { return v }
+    }
+    fail turned_down("parsing.double.invalid", [plain(word)], "Invalid number '$word'")
+}
+
+fn whole(word: str) -> i64 fails { Refused } {
+    let parsed: Option<i64> = try { .Some(std.num.parse_i64(word)?) } catch { _ => .None }
+    if parsed is .Some(v) && v >= -2147483648 && v <= 2147483647 { return v }
+    fail turned_down("parsing.int.invalid", [plain(word)], "Invalid integer '$word'")
+}
+
+/// One coordinate: absolute, or `~` from `base`. Whole x and z mean the middle of the block.
+fn coordinate(word: str, base: f64, middle: bool, limit: f64) -> f64 fails { Refused } {
+    let relative = word.starts_with("~")
+    let rest = if relative { word[1..word.len()].clone() } else { word.clone() }
+    let value = if relative && rest.is_empty() { 0.0 } else { real(rest)? }
+    let out = if relative { base + value } else if middle && !word.contains(".") { value + 0.5 } else { value }
+    if !out.is_finite() || out < -limit || out > limit {
+        fail turned_down("commands.teleport.invalidPosition", [], "Invalid position")
+    }
+    out
+}
+
+fn position(words: Vec<str>, at: u64, s: Source) -> (f64, f64, f64) fails { Refused } {
+    if words.len() != at + 3 { fail turned_down("argument.pos3d.incomplete", [], "Incomplete (expected 3 coordinates)") }
+    (
+        coordinate(words[at], s.x, true, WORLD_BORDER)?, coordinate(words[at + 1], s.y, false, HEIGHT_LIMIT)?,
+        coordinate(words[at + 2], s.z, true, WORLD_BORDER)?,
+    )
+}
+
+/// Vanilla's `BlockPosArgument`: absolute ones are whole numbers.
+fn block_position(words: Vec<str>, at: u64, s: Source) -> (i32, i32, i32) fails { Refused } {
+    if words.len() != at + 3 { fail turned_down("argument.pos3d.incomplete", [], "Incomplete (expected 3 coordinates)") }
+    for i in at..at + 3 { if !words[i].starts_with("~") { let _ = whole(words[i])? } }
+    let x = coordinate(words[at], s.x, false, WORLD_BORDER)?
+    let y = coordinate(words[at + 1], s.y, false, HEIGHT_LIMIT)?
+    let z = coordinate(words[at + 2], s.z, false, WORLD_BORDER)?
+    (x.floor().to_i32(), y.floor().to_i32(), z.floor().to_i32())
+}
+
+/// Vanilla's `TimeArgument`: ticks, or days with `d`, seconds with `s`.
+fn ticks(word: str, least: i64) -> i64 fails { Refused } {
+    let unit: f64 = 1.0
+    let digits = word.clone()
+    if word.ends_with("d") || word.ends_with("s") || word.ends_with("t") {
+        unit = if word.ends_with("d") { 24000.0 } else if word.ends_with("s") { 20.0 } else { 1.0 }
+        digits = word[0..word.len() - 1].clone()
+    }
+    let v = (real(digits)? * unit).round()
+    if v < least.to_f64() { fail turned_down("argument.time.tick_count_too_low", [plain("$least"), plain(word)], "Too few ticks: $word") }
+    if v > 2147483647.0 { fail turned_down("argument.time.tick_count_too_high", [plain("2147483647"), plain(word)], "Too many ticks: $word") }
+    v.to_i64()
+}
+
+// ---- what the commands do
+
+fn mode_name(mode: GameMode) -> str { if mode == .Survival { "survival" } else { "creative" } }
+
+/// The bag stays as it is, only what may be done with it changes.
+fn set_mode(mut c: Conn, mut w: World, mode: GameMode) -> bool {
+    if c.vitals.mode == mode { return false }
+    c.vitals.mode = mode
+    stop_digging(mut c, mut w)
+    c.vitals.using = .None
+    c.vitals.fall = 0.0
+    if mode != .Creative { c.flying = false }
+    for i in 0..c.bag.menus.len() { c.bag.menus[i].creative = mode == .Creative }
+    send(mut c, abilities(c))
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_GAME_EVENT)
+    body.push_byte(GAME_MODE_EVENT)
+    body.push_u32_be(mode.id().to_f64().to_f32().to_bits())
+    send(mut c, body)
+    w.keep(c)
+    w.save_soon = true
+    true
+}
+
+fn World.change_mode(mut w: World, mut clients: Map<i32, Client>, s: Source, who: u64, mode: GameMode, mut out: Vec<Reply>) {
+    let fd = s.players[who].fd
+    let uuid: [u8; 16] = [0; 16]
+    let changed = false
+    if clients.remove(fd) is .Some(client) {
+        changed = set_mode(mut client.conn, mut w, mode)
+        uuid = client.conn.uuid
+        let named = translated("gameMode.${mode_name(mode)}", [])
+        if changed && s.players[who].entity != s.entity {
+            send(mut client.conn, system_message(translated("gameMode.changed", [move named])))
+        }
+        clients.insert(fd, move client)
+    }
+    if !changed { return }
+    // The player list of everyone shows the new mode.
+    for other in fds(clients) {
+        let .Some(client) = clients.remove(other) else { continue }
+        if client.conn.state == .Play && !client.conn.closing { send(mut client.conn, listed_mode(uuid, mode)) }
+        clients.insert(other, move client)
+    }
+    let named = translated("gameMode.${mode_name(mode)}", [])
+    let name = s.players[who].name.clone()
+    if s.players[who].entity == s.entity {
+        out.push(done("commands.gamemode.success.self", [move named], "Set own game mode to ${mode_name(mode)}"))
+    } else {
+        out.push(done("commands.gamemode.success.other", [plain(name), move named], "Set $name's game mode to ${mode_name(mode)}"))
+    }
+}
+
+fn gamemode(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) fails { Refused } {
+    let word = words[1].clone()
+    if word != "survival" && word != "creative" {
+        fail turned_down("argument.gamemode.invalid", [plain(word)], "Only survival and creative are supported, not '$word'")
+    }
+    let mode: GameMode = if word == "survival" { .Survival } else { .Creative }
+    if words.len() == 3 {
+        for i in w.select_players(s, words[2])? { w.change_mode(mut clients, s, i, mode, mut out) }
+    } else {
+        let .Some(me) = s.me() else { fail turned_down("permissions.requires.player", [], "A player is required to run this command here") }
+        w.change_mode(mut clients, s, me, mode, mut out)
+    }
+}
+
+fn give(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) fails { Refused } {
+    let targets = w.select_players(s, words[1])?
+    let name = words[2].clone()
+    // Item components are not read, so `[` makes no item.
+    let found = w.items.menus.items.find(name)
+    let .Some(item) = found else { fail turned_down("argument.item.id.invalid", [plain(name)], "Unknown item '$name'") }
+    if item == 0 { fail turned_down("argument.item.id.invalid", [plain(name)], "Unknown item '$name'") }
+    let count = if words.len() == 4 { whole(words[3])? } else { 1 }
+    if count < 1 { fail turned_down("argument.integer.low", [plain("1"), plain("$count")], "The count must be at least 1") }
+    let most = inventory.Stack.of(item, 1).max_size(w.items.menus.items)
+    if count.to_u64() > most * GIVE_STACKS {
+        fail turned_down("commands.give.failed.toomanyitems", [plain("${most * GIVE_STACKS}"), w.drop_name(item)], "Can't give more than ${most * GIVE_STACKS} of that item")
+    }
+    for i in targets {
+        let fd = s.players[i].fd
+        let .Some(client) = clients.remove(fd) else { continue }
+        let left = count.to_u64()
+        while left > 0 {
+            let size = std.num.min(left, most)
+            left -= size
+            let stack = inventory.Stack.of(item, size)
+            client.conn.bag.menus[client.conn.bag.top()].give(mut stack, w.items.menus)
+            // What does not fit is thrown in front of them.
+            if !stack.is_empty() { client.conn.bag.thrown.push(move stack) }
+        }
+        w.throw(mut client.conn)
+        w.keep(client.conn)
+        clients.insert(fd, move client)
+    }
+    w.save_soon = true
+    let shown = translated("chat.square_brackets", [w.drop_name(item)])
+    let bare = w.items.menus.items.list[item].name.clone()
+    if targets.len() == 1 {
+        let who = s.players[targets[0]].name.clone()
+        out.push(done("commands.give.success.single", [plain("$count"), move shown, plain(who)], "Gave $count [$bare] to $who"))
+    } else {
+        out.push(done("commands.give.success.multiple", [plain("$count"), move shown, plain("${targets.len()}")], "Gave $count [$bare] to ${targets.len()} players"))
+    }
+}
+
+/// The time of day, apart from the count of ticks that scheduled work runs on.
+pub fn World.day_time(w: World) -> u64 { w.pulse.time.wrapping_add(w.day_offset) }
+
+fn World.set_day(mut w: World, mut clients: Map<i32, Client>, to: u64) {
+    w.day_offset = to.wrapping_sub(w.pulse.time)
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        if client.conn.state == .Play && !client.conn.closing { send(mut client.conn, set_time(w.pulse.time, to)) }
+        clients.insert(fd, move client)
+    }
+    w.save_soon = true
+}
+
+fn time(mut clients: Map<i32, Client>, mut w: World, words: Vec<str>, mut out: Vec<Reply>) fails { Refused } {
+    let clock = "minecraft:overworld"
+    let now = w.day_time()
+    let what = words[1].clone()
+    let value = words[2].clone()
+    if what == "query" {
+        let day = if value.starts_with("minecraft:") { value[10..value.len()].clone() } else { value.clone() }
+        if value == "gametime" && words.len() == 3 {
+            out.push(told("commands.time.query.gametime", [plain("${w.pulse.time}")], "The game time is ${w.pulse.time} tick(s)"))
+        } else if value == "time" && words.len() == 3 {
+            out.push(told("commands.time.query.absolute", [plain(clock), plain("$now")], "Clock $clock is at $now tick(s)"))
+        } else if day == "day" && words.len() == 3 {
+            out.push(told("commands.time.query.timeline", [plain("minecraft:day"), plain("${now % 24000}")], "Timeline minecraft:day is at ${now % 24000} tick(s)"))
+        } else if day == "day" && words.len() == 4 && words[3] == "repetition" {
+            out.push(told("commands.time.query.timeline.repetitions", [plain("minecraft:day"), plain("${now / 24000}")], "Timeline minecraft:day has repeated ${now / 24000} time(s)"))
+        } else {
+            fail turned_down("command.unknown.argument", [], "Incorrect argument for command")
+        }
+        return
+    }
+    if words.len() != 3 { fail turned_down("command.unknown.argument", [], "Incorrect argument for command") }
+    if what == "add" {
+        let by = ticks(value, -2147483647)?
+        let to = std.num.clamp(now.to_i64() + by, 0, 9000000000000000000).to_u64()
+        w.set_day(mut clients, to)
+        out.push(done("commands.time.set.absolute", [plain(clock), plain("$to")], "Set $clock to $to tick(s)"))
+    } else if what == "set" {
+        let marker = if value.starts_with("minecraft:") { value[10..value.len()].clone() } else { value.clone() }
+        for i in 0..4u64 {
+            if DAY_MARKERS[i] != marker { continue }
+            if now % 24000 == DAY_MARKS[i] {
+                fail turned_down("commands.time.set.already_at_time_marker", [plain(clock), plain("minecraft:$marker")], "Clock $clock is already at time marker minecraft:$marker")
+            }
+            // Forward to the next time it is that late, as vanilla's time markers go.
+            w.set_day(mut clients, now + (DAY_MARKS[i] + 24000 - now % 24000) % 24000)
+            out.push(done("commands.time.set.time_marker", [plain(clock), plain("minecraft:$marker")], "Set $clock to minecraft:$marker"))
+            return
+        }
+        let to = ticks(value, 0)?.to_u64()
+        if to == now { fail turned_down("commands.time.set.already_at_time", [plain(clock), plain("$to")], "Clock $clock is already at $to tick(s)") }
+        w.set_day(mut clients, to)
+        out.push(done("commands.time.set.absolute", [plain(clock), plain("$to")], "Set $clock to $to tick(s)"))
+    } else {
+        fail turned_down("command.unknown.argument", [], "Incorrect argument for command")
+    }
+}
+
+/// Six decimals, as vanilla writes places.
+fn decimal(v: f64) -> str {
+    let scaled = (std.f64.abs(v) * 1000000.0).round().to_u64()
+    let rest = "${scaled % 1000000 + 1000000}"
+    "${if v < 0.0 { "-" } else { "" }}${scaled / 1000000}.${rest[1..rest.len()]}"
+}
+
+/// The client says where it is until it has answered, which is not believed.
+fn move_player(mut c: Conn, x: f64, y: f64, z: f64) {
+    c.pose.x = x
+    c.pose.y = y
+    c.pose.z = z
+    c.vitals.moving = true
+    c.vitals.fall = 0.0
+    send(mut c, position_packet(c.pose))
+}
+
+fn teleport(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) fails { Refused } {
+    let needs_player = turned_down("permissions.requires.player", [], "A player is required to run this command here")
+    // `tp <destination>`, `tp <pos>`, `tp <targets> <destination>`, `tp <targets> <pos>`.
+    let targets: Vec<u64> = []
+    let from: u64 = 1
+    if words.len() == 2 || words.len() == 4 {
+        let .Some(me) = s.me() else { fail needs_player }
+        targets.push(me)
+    } else if words.len() == 3 || words.len() == 5 {
+        targets = w.select_players(s, words[1])?
+        from = 2
+    } else {
+        fail turned_down("command.unknown.argument", [], "Incorrect argument for command")
+    }
+    let to: (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let goal: (vascular.Text, str) = (plain(""), "")
+    let entity = words.len() == from + 1
+    if entity {
+        let found = w.pick_aims(s, words[from])?
+        if found.len() > 1 { fail turned_down("argument.entity.toomany", [], "Only one entity is allowed") }
+        if found.is_empty() { fail turned_down("argument.entity.notfound.entity", [], "No entity was found") }
+        goal = w.aim_name(s, found[0])
+        match found[0] {
+            .Player(i) => { to = (s.players[i].x, s.players[i].y, s.players[i].z) },
+            .Mob(id) => { if w.herd.mobs.get_view(id) is .Some(m) { to = (m.x, m.y, m.z) } },
+            .Drop(id) => { for one in w.ground.items { if one.entity == id { to = (one.x, one.y, one.z) } } },
+        }
+    } else {
+        to = position(words, from, s)?
+    }
+    let moved: u64 = 0
+    let last = ""
+    for i in targets {
+        if s.players[i].dead { continue }
+        let fd = s.players[i].fd
+        let .Some(client) = clients.remove(fd) else { continue }
+        move_player(mut client.conn, to.0, to.1, to.2)
+        w.keep(client.conn)
+        clients.insert(fd, move client)
+        moved += 1
+        last = s.players[i].name.clone()
+    }
+    if moved == 0 { fail turned_down("argument.entity.notfound.player", [], "No player was found") }
+    w.save_soon = true
+    let subject = if moved == 1 { plain(last) } else { plain("$moved") }
+    let who = if moved == 1 { last } else { "$moved players" }
+    let many = if moved == 1 { "single" } else { "multiple" }
+    if entity {
+        let (text, name) = move goal
+        out.push(done("commands.teleport.success.entity.$many", [move subject, move text], "Teleported $who to $name"))
+    } else {
+        let (x, y, z) = (decimal(to.0), decimal(to.1), decimal(to.2))
+        out.push(done("commands.teleport.success.location.$many", [move subject, plain(x), plain(y), plain(z)], "Teleported $who to $x, $y, $z"))
+    }
+}
+
+/// Vanilla's `genericKill`, which neither armour nor creative mode stops.
+fn kill(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) fails { Refused } {
+    let aims: Vec<Aim> = []
+    if words.len() == 2 {
+        aims = w.pick_aims(s, words[1])?
+    } else if words.len() == 1 {
+        let .Some(me) = s.me() else { fail turned_down("permissions.requires.player", [], "A player is required to run this command here") }
+        aims.push(.Player(me))
+    } else {
+        fail turned_down("command.unknown.argument", [], "Incorrect argument for command")
+    }
+    if aims.is_empty() { fail turned_down("argument.entity.notfound.entity", [], "No entity was found") }
+    // Names first: what is killed may be gone afterwards.
+    let single = w.aim_name(s, aims[0])
+    let dropped: Set<i64> = Set.new()
+    for aim in aims {
+        match aim {
+            .Player(i) => {
+                let fd = s.players[i].fd
+                let .Some(client) = clients.remove(fd) else { continue }
+                if !client.conn.vitals.dead() {
+                    client.conn.vitals.health = 0.0
+                    send(mut client.conn, health_packet(client.conn.vitals))
+                    die(mut client.conn, mut w, .Kill, .None)
+                }
+                clients.insert(fd, move client)
+            },
+            .Mob(id) => {
+                let .Some(m) = w.herd.mobs.remove(id) else { continue }
+                m.cooldown = 0
+                let _ = m.hurt_by(mut w, .Kill, 1000000000.0, .None)
+                w.herd.mobs.insert(id, move m)
+            },
+            .Drop(id) => { let _ = dropped.insert(id) },
+        }
+    }
+    if dropped.len() > 0 {
+        let gone: Vec<(i64, i64)> = []
+        let kept: Vec<Item> = []
+        for one in std.mem.replace(mut w.ground.items, []) {
+            if dropped.contains(one.entity) { gone.push((chunk_of(one.x), chunk_of(one.z))) } else { kept.push(one.clone()) }
+        }
+        w.ground.items = move kept
+        for at in gone { w.touch(at) }
+    }
+    w.save_soon = true
+    if aims.len() == 1 {
+        let (text, name) = move single
+        out.push(done("commands.kill.success.single", [move text], "Killed $name"))
+    } else {
+        out.push(done("commands.kill.success.multiple", [plain("${aims.len()}")], "Killed ${aims.len()} entities"))
+    }
+}
+
+fn summon(mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) fails { Refused } {
+    let name = if words[1].starts_with("minecraft:") { words[1][10..words[1].len()].clone() } else { words[1].clone() }
+    let at = if words.len() == 2 { (s.x, s.y, s.z) } else { position(words, 2, s)? }
+    let failed = turned_down("commands.summon.failed", [], "Unable to summon entity: only our mobs can be summoned")
+    let .Some(kind) = kind_named(name.clone()) else { fail failed }
+    // A mob in land that is not there would not be saved.
+    if w.block(at.0.floor().to_i32(), 0, at.2.floor().to_i32()) is .None {
+        fail turned_down("argument.pos.unloaded", [], "That position is not loaded")
+    }
+    if w.herd.mobs.len() >= MAX_MOBS || w.spawn_mob(kind, at.0, at.1, at.2).is_none() { fail failed }
+    w.save_soon = true
+    out.push(done("commands.summon.success", [translated("entity.minecraft.$name", [])], "Summoned new $name"))
+}
+
+fn spawnpoint(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) fails { Refused } {
+    let targets: Vec<u64> = []
+    if words.len() > 1 {
+        targets = w.select_players(s, words[1])?
+    } else {
+        let .Some(me) = s.me() else { fail turned_down("permissions.requires.player", [], "A player is required to run this command here") }
+        targets.push(me)
+    }
+    let at = if words.len() > 2 { block_position(words, 2, s)? } else { (s.x.floor().to_i32(), s.y.floor().to_i32(), s.z.floor().to_i32()) }
+    for i in targets {
+        let fd = s.players[i].fd
+        let .Some(client) = clients.remove(fd) else { continue }
+        client.conn.respawn_at = .Some(at)
+        w.keep(client.conn)
+        clients.insert(fd, move client)
+    }
+    w.save_soon = true
+    let many = if targets.len() == 1 { "single" } else { "multiple" }
+    let last = if targets.len() == 1 { plain(s.players[targets[0]].name) } else { plain("${targets.len()}") }
+    // The translation has one place for the two angles, so only one is sent.
+    let with: Vec<vascular.Text> = [plain("${at.0}"), plain("${at.1}"), plain("${at.2}"), plain("0.0"), plain("minecraft:overworld"), move last]
+    out.push(done("commands.spawnpoint.success.$many", move with, "Set spawn point to ${at.0}, ${at.1}, ${at.2}"))
+}
+
+/// The spawn `/setworldspawn` chose. The seed's `level.dat` is never written again.
+pub fn read_spawn(dir: str) -> Option<(f64, f64, f64)> needs { std.sys.Fs, std.sys.Stdio } {
+    let path = "$dir/$SPAWN_FILE"
+    try {
+        if !std.sys.Fs.exists(path)? { return .None }
+        let doc = marrow.decode(std.sys.Fs.read(path)?)?
+        if marrow.int_field(doc.root, "x") is .Some(x) && marrow.int_field(doc.root, "y") is .Some(y) && marrow.int_field(doc.root, "z") is .Some(z) {
+            return .Some((x.to_f64() + 0.5, y.to_f64(), z.to_f64() + 0.5))
+        }
+    } catch { _ => {} }
+    std.sys.Stdio.eprintln("cannot read the world spawn in $path, using the seed's")
+    .None
+}
+
+fn write_spawn(dir: str, at: (i32, i32, i32)) needs { std.sys.Fs } fails { std.sys.IoError, marrow.Error } {
+    let bytes = marrow.encode("", [field("x", .Int(at.0)), field("y", .Int(at.1)), field("z", .Int(at.2))])?
+    std.sys.Fs.make_dir_all("$dir/data")?
+    std.sys.Fs.write_durable("$dir/$SPAWN_FILE", bytes, .Stable)?
+}
+
+fn setworldspawn(mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) needs { std.sys.Fs } fails { Refused } {
+    let at = if words.len() > 1 { block_position(words, 1, s)? } else { (s.x.floor().to_i32(), s.y.floor().to_i32(), s.z.floor().to_i32()) }
+    let place = (at.0.to_f64() + 0.5, at.1.to_f64(), at.2.to_f64() + 0.5)
+    w.survival.spawn = place
+    w.spawn_point = place
+    let dir = w.dir.clone()
+    if !dir.is_empty() {
+        let saved = try {
+            write_spawn(dir, at)?
+            true
+        } catch { _ => false }
+        if !saved { fail turned_down("command.failed", [], "The world spawn is set, but could not be saved") }
+    }
+    let with: Vec<vascular.Text> = [plain("${at.0}"), plain("${at.1}"), plain("${at.2}"), plain("0.0"), plain("0.0"), plain("minecraft:overworld")]
+    out.push(done("commands.setworldspawn.success", move with, "Set the world spawn point to ${at.0}, ${at.1}, ${at.2}"))
+}
+
+/// Vanilla's names. It also keeps a selector from being taken for one.
+fn plain_name(name: str) -> bool {
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_') { return false }
+    }
+    valid_name(name)
+}
+
+/// The uuid and name `/op` and `/deop` mean.
+fn World.profile(w: World, s: Source, name: str) -> (str, str) fails { Refused } {
+    // Offline another case is another player, who must not get the rights meant for this one.
+    for p in s.players { if p.name == name || (w.online && lower(p.name) == lower(name)) { return (p.uuid.clone(), p.name.clone()) } }
+    // shortcut: in online mode only players who are here, ask Mojang when an owner needs more.
+    if w.online || !plain_name(name) { fail turned_down("argument.player.unknown", [], "That player does not exist") }
+    (uuid_text(offline_uuid(name)), name.clone())
+}
+
+fn World.save_ops(w: World, mut out: Vec<Reply>) needs { std.sys.Fs } {
+    let saved = try {
+        w.ops.save()?
+        true
+    } catch { _ => false }
+    if !saved {
+        let why = turned_down("command.failed", [], "Could not write ${w.ops.path}: the change lasts until the server stops").why.clone()
+        out.push(move why)
+    }
+}
+
+/// A player whose level changed gets it and their commands.
+pub fn send_commands(mut c: Conn) {
+    send(mut c, entity_event(c.entity, (PERMISSION_EVENT + c.level).to_i8()))
+    send(mut c, command_tree(c.level))
+}
+
+fn World.refresh_levels(w: World, mut clients: Map<i32, Client>) {
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        if client.conn.state == .Play && !client.conn.closing {
+            let level = w.ops.level(uuid_text(client.conn.uuid))
+            if level != client.conn.level {
+                client.conn.level = level
+                send_commands(mut client.conn)
+            }
+        }
+        clients.insert(fd, move client)
+    }
+}
+
+fn op(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) needs { std.sys.Fs } fails { Refused } {
+    let adding = words[0] == "op"
+    // Whoever the list names can be removed without being here.
+    let listed: Option<(str, str)> = .None
+    if !adding {
+        for one in w.ops.list { if lower(one.name) == lower(words[1]) { listed = .Some((one.uuid.clone(), one.name.clone())) } }
+    }
+    let (uuid, name) = if listed is .Some(found) { found.clone() } else { w.profile(s, words[1])? }
+    let kept: Vec<Op> = []
+    let found = false
+    for one in std.mem.replace(mut w.ops.list, []) {
+        if one.uuid == uuid {
+            found = true
+            if !adding { continue }
+        }
+        kept.push(one.clone())
+    }
+    w.ops.list = move kept
+    if adding {
+        if found { fail turned_down("commands.op.failed", [], "Nothing changed. That player already is an operator") }
+        w.ops.list.push(Op { uuid: uuid.clone(), name: name.clone(), level: OWNER.to_u64(), bypassesPlayerLimit: false })
+    } else if !found {
+        fail turned_down("commands.deop.failed", [], "Nothing changed. That player is not an operator")
+    }
+    w.save_ops(mut out)
+    w.refresh_levels(mut clients)
+    if adding {
+        out.push(done("commands.op.success", [plain(name)], "Made $name a server operator"))
+    } else {
+        out.push(done("commands.deop.success", [plain(name)], "Made $name no longer a server operator"))
+    }
+}
+
+/// Runs one command line. What it says goes to `out`.
+fn execute(mut clients: Map<i32, Client>, mut w: World, s: Source, input: str, mut out: Vec<Reply>) needs { std.sys.Fs } fails { Refused } {
+    let words: Vec<str> = []
+    for word in input.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    if words.is_empty() { return }
+    let name = words[0].clone()
+    let need: Option<u8> = .None
+    for entry in command_list() { if entry.0 == name { need = .Some(entry.1) } }
+    // One a player may not use does not exist for them.
+    let known = if need is .Some(level) { s.level >= level } else { false }
+    if !known {
+        let why = turned_down("command.unknown.command", [], "Unknown or incomplete command").why.clone()
+        out.push(move why)
+        out.push(show_where(input))
+        return
+    }
+    let incomplete = turned_down("command.unknown.argument", [], "Incorrect or incomplete command: /$name")
+    let n = words.len()
+    if name == "gamemode" {
+        if n < 2 || n > 3 { fail incomplete }
+        gamemode(mut clients, mut w, s, words, mut out)?
+    } else if name == "give" {
+        if n < 3 || n > 4 { fail incomplete }
+        give(mut clients, mut w, s, words, mut out)?
+    } else if name == "time" {
+        if n < 3 || n > 4 { fail incomplete }
+        time(mut clients, mut w, words, mut out)?
+    } else if name == "tp" || name == "teleport" {
+        teleport(mut clients, mut w, s, words, mut out)?
+    } else if name == "kill" {
+        kill(mut clients, mut w, s, words, mut out)?
+    } else if name == "summon" {
+        if n != 2 && n != 5 { fail incomplete }
+        summon(mut w, s, words, mut out)?
+    } else if name == "spawnpoint" {
+        if n > 2 && n != 5 { fail incomplete }
+        spawnpoint(mut clients, mut w, s, words, mut out)?
+    } else if name == "setworldspawn" {
+        if n != 1 && n != 4 { fail incomplete }
+        setworldspawn(mut w, s, words, mut out)?
+    } else if name == "op" || name == "deop" {
+        if n != 2 { fail incomplete }
+        op(mut clients, mut w, s, words, mut out)?
+    } else if name == "say" {
+        if n < 2 { fail incomplete }
+        let message = std.text.join(words[1..n].to_vec(), " ")
+        if message.len() > SAY_LIMIT { fail turned_down("argument.message.too_long", [plain("${message.len()}"), plain("$SAY_LIMIT")], "The message is too long") }
+        let text = translated("chat.type.announcement", [plain(s.name), plain(message)])
+        w.talk.push(Talk { body: system_message(text), line: "[${s.name}] $message" })
+    } else if name == "list" {
+        let names: Vec<str> = []
+        for p in s.players { names.push(p.name.clone()) }
+        let joined = std.text.join(names, ", ")
+        let count = s.players.len()
+        out.push(told("commands.list.players", [plain("$count"), plain("$MAX_PLAYERS"), plain(joined)], "There are $count of a max of $MAX_PLAYERS players online: $joined"))
+    } else if name == "seed" {
+        let seed = w.seed
+        out.push(told("commands.seed.success", [translated("chat.square_brackets", [plain("$seed")])], "Seed: [$seed]"))
+    } else if name == "help" {
+        for entry in command_list() {
+            if s.level < entry.1 || (n > 1 && entry.0 != words[1]) { continue }
+            let usage = if entry.2.is_empty() { "/${entry.0}" } else { "/${entry.0} ${entry.2}" }
+            out.push(Reply { text: plain(usage), line: usage.clone(), admins: false })
+        }
+        if out.is_empty() { fail turned_down("commands.help.failed", [], "Unknown command or insufficient permissions") }
+    } else if name == "save-all" {
+        w.save_soon = true
+        out.push(told("commands.save.saving", [], "Saving the game (this may take a moment!)"))
+        out.push(done("commands.save.success", [], "Saved the game"))
+    } else if name == "stop" {
+        w.stopping = true
+        out.push(done("commands.stop.stopping", [], "Stopping the server"))
+    }
+}
+
+fn World.source(w: World, clients: Map<i32, Client>, entity: i64) -> Option<Source> {
+    let players = everyone(clients)
+    if entity == CONSOLE {
+        let (x, y, z) = w.spawn_point
+        return .Some(Source { entity, name: "Server", level: OWNER, x, y, z, players })
+    }
+    for i in 0..players.len() {
+        if players[i].entity != entity { continue }
+        let p = players[i].clone()
+        return .Some(Source { entity, name: p.name.clone(), level: w.ops.level(p.uuid), x: p.x, y: p.y, z: p.z, players })
+    }
+    // They left in the meantime.
+    .None
+}
+
+/// Runs what was typed since the last tick.
+pub fn run_commands(mut clients: Map<i32, Client>, mut w: World) needs { std.sys.Fs, std.sys.Stdio } {
+    for (entity, input) in std.mem.replace(mut w.commands, []) {
+        let .Some(s) = w.source(clients, entity) else { continue }
+        let out: Vec<Reply> = []
+        try {
+            execute(mut clients, mut w, s, input, mut out)?
+        } catch {
+            Refused { why } => out.push(why.clone()),
+        }
+        if entity != CONSOLE { log("${s.name} issued /$input") }
+        for reply in out { answer(mut clients, s, reply) }
+    }
+}
+
+fn answer(mut clients: Map<i32, Client>, s: Source, r: Reply) needs { std.sys.Stdio } {
+    if s.entity == CONSOLE { log(r.line) } else if r.admins { log("[${s.name}: ${r.line}]") }
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        if client.conn.state == .Play && !client.conn.closing {
+            if client.conn.entity == s.entity {
+                send(mut client.conn, system_message(r.text.clone()))
+            } else if r.admins && client.conn.level > 0 {
+                let note = translated("chat.type.admin", [plain(s.name), r.text.clone()])
+                note.color = "gray"
+                note.italic = .Some(true)
+                send(mut client.conn, system_message(note))
+            }
+        }
+        clients.insert(fd, move client)
+    }
+}
+
+// ---- the server's console
+
+/// The longest line taken from the console, as long as a client's command may be.
+const CONSOLE_LINE: u64 = 32767
+
+/// Reads what the console has, which is ready, so it does not block. `false` when it is closed.
+pub fn read_console(mut pending: std.bytes.Bytes, mut w: World) -> bool needs { std.sys.Stdio } {
+    let got: u64 = try { std.sys.Stdio.read_in(mut pending)? } catch { std.sys.IoError { .. } => 0 }
+    if got == 0 { return false }
+    console_lines(mut pending, mut w)
+    true
+}
+
+/// Takes the whole lines out of what was typed.
+fn console_lines(mut pending: std.bytes.Bytes, mut w: World) {
+    let start: u64 = 0
+    for i in 0..pending.len() {
+        if pending.view_of()[i] != '\n' { continue }
+        if i - start <= CONSOLE_LINE && (try std.bytes.to_str(pending.view_of()[start..i])) is .Ok(line) {
+            let typed = line.trim()
+            let typed = if typed.starts_with("/") { typed[1..typed.len()].clone() } else { typed.clone() }
+            if !typed.is_empty() { w.commands.push((CONSOLE, typed)) }
+        }
+        start = i + 1
+    }
+    pending.consume(start)
+    if pending.len() > CONSOLE_LINE { pending.clear() }
+}
+
+// ---- the tree the client completes and checks commands with
+
+const NODE_LITERAL: u8 = 1
+const NODE_ARGUMENT: u8 = 2
+const NODE_RUNS: u8 = 4
+const NODE_REDIRECT: u8 = 8
+const NODE_SUGGESTS: u8 = 16
+const NODE_RESTRICTED: u8 = 32
+// Vanilla's `command_argument_type` ids.
+const ARG_BLOCK_POS: u64 = 1
+const ARG_ENTITY: u64 = 12
+const ARG_GAME_PROFILE: u64 = 18
+const ARG_GAMEMODE: u64 = 19
+const ARG_GREEDY: u64 = 20
+const ARG_INTEGER: u64 = 24
+const ARG_ITEM: u64 = 28
+const ARG_MESSAGE: u64 = 33
+const ARG_RESOURCE: u64 = 43
+const ARG_TIME: u64 = 58
+const ARG_VEC3: u64 = 61
+const SINGLE: u8 = 1
+const ONLY_PLAYERS: u8 = 2
+const SUGGEST_SUMMONABLE: u64 = 2
+
+/// The nodes as they go on the wire, children before their parents.
+struct Tree { nodes: Vec<Vec<u8>> }
+
+fn Tree.put(mut t: Tree, flags: u8, children: Vec<u64>, redirect: Option<u64>, name: str, extra: std.bytes.Bytes) -> u64 {
+    let node = std.bytes.Bytes.new()
+    node.push_byte(flags)
+    put_varint(mut node, children.len())
+    for c in children { put_varint(mut node, c) }
+    if redirect is .Some(to) { put_varint(mut node, to) }
+    if (flags & 3) != 0 { put_string(mut node, name) }
+    node.push_bytes(extra.view_of())
+    t.nodes.push(std.bytes.Bytes.into_vec(move node))
+    t.nodes.len() - 1
+}
+
+fn Tree.word(mut t: Tree, name: str, runs: bool, children: Vec<u64>) -> u64 {
+    let flags = if runs { NODE_LITERAL | NODE_RUNS } else { NODE_LITERAL }
+    t.put(flags, children, .None, name, std.bytes.Bytes.new())
+}
+
+/// `props` is what the parser wants to know, empty for most.
+fn Tree.arg(mut t: Tree, name: str, parser: u64, props: Vec<u8>, runs: bool, children: Vec<u64>) -> u64 {
+    let extra = std.bytes.Bytes.new()
+    put_varint(mut extra, parser)
+    for b in props { extra.push_byte(b) }
+    let flags = if runs { NODE_ARGUMENT | NODE_RUNS } else { NODE_ARGUMENT }
+    t.put(flags, children, .None, name, extra)
+}
+
+/// Vanilla's tree, as far as we have the commands, for someone of this level.
+fn command_tree(level: u8) -> std.bytes.Bytes {
+    let t = Tree { nodes: [] }
+    let tops: Vec<u64> = []
+    for entry in command_list() {
+        let (name, need, _) = entry.clone()
+        if level < need { continue }
+        let top = t.command(name, tops)
+        if need > 0 { t.nodes[top][0] = t.nodes[top][0] | NODE_RESTRICTED }
+        tops.push(top)
+    }
+    let root = t.put(0, tops, .None, "", std.bytes.Bytes.new())
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_COMMANDS)
+    put_varint(mut body, t.nodes.len())
+    for node in t.nodes { body.push_bytes(node.view_of()) }
+    put_varint(mut body, root)
+    body
+}
+
+/// One command's nodes. `before` holds the finished ones, for `tp` to point at `teleport`.
+fn Tree.command(mut t: Tree, name: str, before: Vec<u64>) -> u64 {
+    if name == "gamemode" {
+        let target = t.arg("target", ARG_ENTITY, [ONLY_PLAYERS], true, [])
+        let mode = t.arg("gamemode", ARG_GAMEMODE, [], true, [target])
+        return t.word(name, false, [mode])
+    }
+    if name == "give" {
+        // Flags: there is a least value, which is 1.
+        let count = t.arg("count", ARG_INTEGER, [1, 0, 0, 0, 1], true, [])
+        let item = t.arg("item", ARG_ITEM, [], true, [count])
+        let targets = t.arg("targets", ARG_ENTITY, [ONLY_PLAYERS], false, [item])
+        return t.word(name, false, [targets])
+    }
+    if name == "time" {
+        let set: Vec<u64> = []
+        for marker in DAY_MARKERS { set.push(t.word(marker.clone(), true, [])) }
+        set.push(t.arg("time", ARG_TIME, [1, 0, 0, 0, 0], true, []))
+        let set = t.word("set", false, set)
+        let amount = t.arg("time", ARG_TIME, [0], true, [])
+        let add = t.word("add", false, [amount])
+        let repetition = t.word("repetition", true, [])
+        let day = t.word("day", true, [repetition])
+        let gametime = t.word("gametime", true, [])
+        let clock = t.word("time", true, [])
+        let query = t.word("query", false, [gametime, clock, day])
+        return t.word(name, false, [set, add, query])
+    }
+    if name == "teleport" || name == "tp" {
+        // `tp` comes first in the list, so it builds the nodes and `teleport` is another name for them.
+        if name == "teleport" && before.len() > 0 {
+            let flags = NODE_LITERAL | NODE_REDIRECT
+            let tp = before[before.len() - 1]
+            return t.put(flags, [], .Some(tp), name, std.bytes.Bytes.new())
+        }
+        let location = t.arg("location", ARG_VEC3, [1], true, [])
+        let destination = t.arg("destination", ARG_ENTITY, [SINGLE], true, [])
+        let to = t.arg("location", ARG_VEC3, [1], true, [])
+        let at = t.arg("destination", ARG_ENTITY, [SINGLE], true, [])
+        let targets = t.arg("targets", ARG_ENTITY, [ONLY_PLAYERS], false, [to, at])
+        return t.word(name, false, [location, destination, targets])
+    }
+    if name == "kill" {
+        let targets = t.arg("targets", ARG_ENTITY, [0], true, [])
+        return t.word(name, true, [targets])
+    }
+    if name == "summon" {
+        let pos = t.arg("pos", ARG_VEC3, [1], true, [])
+        let extra = std.bytes.Bytes.new()
+        put_varint(mut extra, ARG_RESOURCE)
+        put_string(mut extra, "minecraft:entity_type")
+        put_varint(mut extra, SUGGEST_SUMMONABLE)
+        let entity = t.put(NODE_ARGUMENT | NODE_RUNS | NODE_SUGGESTS, [pos], .None, "entity", extra)
+        return t.word(name, false, [entity])
+    }
+    if name == "spawnpoint" {
+        let pos = t.arg("pos", ARG_BLOCK_POS, [], true, [])
+        let targets = t.arg("targets", ARG_ENTITY, [ONLY_PLAYERS], true, [pos])
+        return t.word(name, true, [targets])
+    }
+    if name == "setworldspawn" {
+        let pos = t.arg("pos", ARG_BLOCK_POS, [], true, [])
+        return t.word(name, true, [pos])
+    }
+    if name == "say" {
+        let message = t.arg("message", ARG_MESSAGE, [], true, [])
+        return t.word(name, false, [message])
+    }
+    if name == "help" {
+        let command = t.arg("command", ARG_GREEDY, [], true, [])
+        return t.word(name, true, [command])
+    }
+    if name == "op" || name == "deop" {
+        let targets = t.arg("targets", ARG_GAME_PROFILE, [], true, [])
+        return t.word(name, false, [targets])
+    }
+    t.word(name, true, [])
+}

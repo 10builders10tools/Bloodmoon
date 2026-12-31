@@ -134,6 +134,10 @@ pub struct Conn {
     /// How much of `outbox` is encrypted already.
     sealed: u64,
     skin: Option<Skin>,
+    /// The operator level, for commands.
+    level: u8,
+    /// Where `/spawnpoint` put them.
+    respawn_at: Option<(i32, i32, i32)>,
 }
 
 pub fn Conn.new(now: u64) -> Conn {
@@ -177,6 +181,8 @@ pub fn Conn.new(now: u64) -> Conn {
         link: .None,
         sealed: 0,
         skin: .None,
+        level: 0,
+        respawn_at: .None,
     }
 }
 
@@ -471,31 +477,39 @@ fn join(mut c: Conn, assets: Assets, now: u64) {
     place_client(mut c)
 }
 
+fn abilities(c: Conn) -> std.bytes.Bytes {
+    // Creative: invulnerable, may fly, breaks instantly. Then vanilla's fly speed and field of view.
+    let body = packet(vascular.ID_OUT_PLAY_PLAYER_ABILITIES.to_i64().to_u64())
+    body.push_byte(if c.vitals.mode == .Survival { 0 } else if c.flying { 13 + FLYING } else { 13 })
+    body.push_u32_be(0x3D4CCCCD)
+    body.push_u32_be(0x3DCCCCCD)
+    body
+}
+
+fn position_packet(pose: Pose) -> std.bytes.Bytes {
+    let position = packet(vascular.ID_OUT_PLAY_PLAYER_POSITION.to_i64().to_u64())
+    put_varint(mut position, 1)
+    put_f64(mut position, pose.x)
+    put_f64(mut position, pose.y)
+    put_f64(mut position, pose.z)
+    // No velocity, the rotation, nothing relative.
+    for _ in 0..3 { put_f64(mut position, 0.0) }
+    position.push_u32_be(pose.yaw.to_bits())
+    position.push_u32_be(pose.pitch.to_bits())
+    position.push_u32_be(0)
+    position
+}
+
 /// Abilities, held slot, health and position, on joining and on respawning.
 pub fn place_client(mut c: Conn) {
-    // Creative: invulnerable, may fly, breaks instantly. Then vanilla's fly speed and field of view.
-    let abilities = packet(vascular.ID_OUT_PLAY_PLAYER_ABILITIES.to_i64().to_u64())
-    abilities.push_byte(if c.vitals.mode == .Survival { 0 } else if c.flying { 13 + FLYING } else { 13 })
-    abilities.push_u32_be(0x3D4CCCCD)
-    abilities.push_u32_be(0x3DCCCCCD)
-    send(mut c, abilities)
+    send(mut c, abilities(c))
 
     let held = std.bytes.Bytes.new()
     vascular.put_var(mut held, vascular.ID_OUT_PLAY_SET_HELD_SLOT)
     put_varint(mut held, c.bag.selected())
     send(mut c, held)
 
-    let position = packet(vascular.ID_OUT_PLAY_PLAYER_POSITION.to_i64().to_u64())
-    put_varint(mut position, 1)
-    put_f64(mut position, c.pose.x)
-    put_f64(mut position, c.pose.y)
-    put_f64(mut position, c.pose.z)
-    // No velocity, the rotation, nothing relative.
-    for _ in 0..3 { put_f64(mut position, 0.0) }
-    position.push_u32_be(c.pose.yaw.to_bits())
-    position.push_u32_be(c.pose.pitch.to_bits())
-    position.push_u32_be(0)
-    send(mut c, position)
+    send(mut c, position_packet(c.pose))
 
     send(mut c, health_packet(c.vitals))
 

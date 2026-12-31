@@ -28,12 +28,13 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Hoppers, droppers and dispensers move items, items press plates and tripwire and pistons push them
 - Day and night
 - Chat, and messages when players join and leave
+- Commands with tab completion and the official messages: `/gamemode` (and F3+F4), `/give`, `/time`, `/tp`, `/kill`, `/summon` (the mobs below), `/spawnpoint`, `/setworldspawn`, `/say`, `/list`, `/help`, `/seed`, `/op`, `/deop`, `/save-all`, `/stop`. Operators are kept in `ops.json` in the folder the server runs from. Nobody is one at first: type `op YourName` into the server's terminal, which may run every command
 - Survival: mining with tools, block drops, health, hunger, eating, damage from the world, death and respawn
 - Pigs, cows, sheep, chickens, zombies, skeletons, spiders and creepers from spawn eggs or on their own (animals with new land, monsters in the dark, by vanilla's caps and biome lists): hit them, kill them for their loot, and they are saved with the land. They wander, climb steps, swim, keep clear of drops and fire, and look at players. Zombies and skeletons hunt survival players and burn in the sun, skeletons shoot arrows, spiders climb, leap and leave players alone in the light, creepers blow up and take the blocks with them. Animals flee when hurt and follow their food, and mobs push each other
 - Players hitting each other, with weapons, cooldown, critical and sweeping attacks and knockback
 - Online mode: Mojang accounts are checked, traffic is encrypted and players have their skins
 
-Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Experience, status effects, commands and the other dimensions are not in this version. Crafters take power but craft nothing, dispensers only throw items out, and pistons do not push players.
+Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Experience, status effects, the other commands and the other dimensions are not in this version. Crafters take power but craft nothing, dispensers only throw items out, and pistons do not push players.
 
 ## Build and start
 

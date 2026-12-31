@@ -162,11 +162,11 @@ test "the time of day goes on after a restart, and a damaged clock starts a new 
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("bloodmoon")?
         let dir = t.path()
-        assert read_time(dir) == 0
-        write_time(dir, 13000) ?? ()
-        assert read_time(dir) == 13000
+        assert read_time(dir).1 == 0
+        write_time(dir, 500, 13000) ?? ()
+        assert read_time(dir).0 == 500 && read_time(dir).1 == 13000
         std.sys.Fs.write("$dir/$CLOCK_FILE", [1, 2, 3]) ?? ()
-        assert read_time(dir) == 0
+        assert read_time(dir).1 == 0
         t.close()?
     }
 }

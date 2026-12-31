@@ -21,7 +21,7 @@ fn check_talk(mut c: Conn, text: str) fails { Bad } {
         if u < ' ' || u == DELETE || u == SECTION_SIGN { fail Bad { why: "Illegal characters in chat" } }
     }
     c.chatter += CHAT_COST
-    if c.chatter >= CHAT_LIMIT { fail Bad { why: "Kicked for spamming" } }
+    if c.chatter >= CHAT_LIMIT && c.level == 0 { fail Bad { why: "Kicked for spamming" } }
 }
 
 // shortcut: signatures are not passed on, so clients show messages as not secure.
@@ -47,12 +47,4 @@ pub fn World.announce(mut w: World, key: str, name: str, line: str) {
     text.color = "yellow"
     text.with.push(vascular.Text.plain(name))
     w.talk.push(Talk { body: system_message(text), line: line.clone() })
-}
-
-// shortcut: no commands yet, so every one is unknown.
-fn refuse_command(mut c: Conn) {
-    let text = vascular.Text.plain("")
-    text.translate = "command.unknown.command"
-    text.color = "red"
-    send(mut c, system_message(text))
 }

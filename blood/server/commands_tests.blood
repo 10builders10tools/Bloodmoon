@@ -1,0 +1,163 @@
+namespace server
+
+fn joined(w: World, fd: i32, name: str, entity: i64) -> Client {
+    let conn = Conn.new(0)
+    conn.state = .Play
+    conn.name = name.clone()
+    conn.uuid = offline_uuid(name)
+    conn.entity = entity
+    conn.vitals.mode = w.survival.mode
+    conn.pose = Pose { x: 0.5, y: 0.0, z: 0.5, yaw: 0.0, pitch: 0.0, sneaking: false }
+    Client { conn, closing_since: .None, watching_write: false }
+}
+
+fn typed(mut clients: Map<i32, Client>, mut w: World, who: i64, line: str) needs { std.sys.Fs, std.sys.Stdio } {
+    w.commands.push((who, line.clone()))
+    run_commands(mut clients, mut w)
+}
+
+fn mode_of(clients: Map<i32, Client>, fd: i32) -> GameMode {
+    if clients.get_view(fd) is .Some(c) { c.conn.vitals.mode } else { .Survival }
+}
+
+fn carried(clients: Map<i32, Client>, fd: i32) -> u64 {
+    let n: u64 = 0
+    if clients.get_view(fd) is .Some(c) { for s in c.conn.bag.menus[0].stacks { n += s.count } }
+    n
+}
+
+test "only an operator changes game mode, and keeps the bag" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let clients: Map<i32, Client> = Map.new()
+        clients.insert(3, joined(w, 3, "Ann", 100))
+        typed(mut clients, mut w, 100, "gamemode creative")
+        assert mode_of(clients, 3) == .Survival
+        typed(mut clients, mut w, -1, "give Ann cobblestone 100")
+        assert carried(clients, 3) == 100
+        typed(mut clients, mut w, -1, "op Ann")
+        assert w.ops.level(uuid_text(offline_uuid("Ann"))) == 4
+        typed(mut clients, mut w, 100, "gamemode creative")
+        assert mode_of(clients, 3) == .Creative
+        assert carried(clients, 3) == 100
+        // The mode goes into the player's file and comes back.
+        let .Some(client) = clients.remove(3) else { return }
+        let data = w.player_data(client.conn)
+        let again = Conn.new(0)
+        w.restore(mut again, data.data)?
+        assert again.vitals.mode == .Creative
+        clients.insert(3, move client)
+        typed(mut clients, mut w, -1, "deop ann")
+        typed(mut clients, mut w, 100, "gamemode survival")
+        assert mode_of(clients, 3) == .Creative
+        assert w.ops.list.len() == 0
+    }
+}
+
+test "give, summon, kill, time and spawn points" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let clients: Map<i32, Client> = Map.new()
+        clients.insert(3, joined(w, 3, "Ann", 100))
+        typed(mut clients, mut w, -1, "summon zombie 3 0 3")
+        typed(mut clients, mut w, -1, "summon minecraft:pig ~1 0 ~")
+        assert w.herd.mobs.len() == 2
+        typed(mut clients, mut w, -1, "kill @e[type=zombie]")
+        let living: u64 = 0
+        for id in w.herd.mobs.keys_view() { if w.herd.mobs.get_view(id) is .Some(m) && m.alive() { living += 1 } }
+        assert living == 1
+        assert mode_of(clients, 3) == .Survival
+        assert !(if clients.get_view(3) is .Some(c) { c.conn.vitals.dead() } else { true })
+        let time = w.pulse.time
+        typed(mut clients, mut w, -1, "time set night")
+        assert w.day_time() == 13000 && w.pulse.time == time
+        typed(mut clients, mut w, -1, "time add 1d")
+        assert w.day_time() == 37000
+        typed(mut clients, mut w, -1, "time set 0")
+        assert w.day_time() == 0
+        typed(mut clients, mut w, -1, "time add -5")
+        assert w.day_time() == 0
+        typed(mut clients, mut w, -1, "spawnpoint Ann 4 1 -4")
+        typed(mut clients, mut w, -1, "tp Ann ~2 5 7")
+        let .Some(client) = clients.remove(3) else { return }
+        // Relative to the console, which stands at the world's spawn.
+        assert client.conn.pose.x == w.spawn_point.0 + 2.0 && client.conn.pose.y == 5.0 && client.conn.pose.z == 7.5
+        let at = client.conn.respawn_at ?? (0, 0, 0)
+        assert at.0 == 4 && at.1 == 1 && at.2 == -4
+        clients.insert(3, move client)
+        // Creative mode does not stop `/kill`.
+        typed(mut clients, mut w, -1, "gamemode creative Ann")
+        typed(mut clients, mut w, -1, "kill Ann")
+        assert if clients.get_view(3) is .Some(c) { c.conn.vitals.dead() } else { false }
+        typed(mut clients, mut w, -1, "stop")
+        assert w.stopping
+    }
+}
+
+test "nothing typed stops the server or does half a thing" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let clients: Map<i32, Client> = Map.new()
+        clients.insert(3, joined(w, 3, "Ann", 100))
+        typed(mut clients, mut w, -1, "op Ann")
+        let lines: Vec<str> = [
+            "", "   ", "é", "gamemode", "gamemode spectator", "gamemode creative @e", "give @a stone 0", "give @a stone -1",
+            "give @a stone 6401", "give @a stone 99999999999999999999", "give @a nothing", "give @a air", "give @a stone[x]",
+            "give nobody stone", "tp 1e999 0 0", "tp NaN ~ ~", "tp ~~ 0 0", "tp ^ ^ ^", "tp 30000001 0 0", "tp 0 99999999 0",
+            "tp é é é", "tp @e 0 0 0", "tp @e[type=é] 0 0 0", "kill @e[", "kill @e[type=", "kill @e[type=]", "kill @e[limit=1]",
+            "kill @é", "summon dragon", "summon zombie 999999 0 0", "time set 9999999999d", "time add d", "time set -1",
+            "time query nothing", "time set", "op @a", "op é", "op aaaaaaaaaaaaaaaaaaaaaaaa", "deop Bob", "spawnpoint @s 1 2",
+            "setworldspawn x y z", "help nothing", "unknown ~", "kill @e[type=!é]",
+        ]
+        for line in lines { typed(mut clients, mut w, 100, line) }
+        assert carried(clients, 3) == 0
+        assert w.herd.mobs.len() == 0 && w.day_offset == 0 && !w.stopping
+        assert w.ops.list.len() == 1
+    }
+}
+
+test "another case of a name is another player" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let clients: Map<i32, Client> = Map.new()
+        clients.insert(3, joined(w, 3, "ann", 100))
+        typed(mut clients, mut w, -1, "op Ann")
+        assert w.ops.level(uuid_text(offline_uuid("Ann"))) == 4
+        assert w.ops.level(uuid_text(offline_uuid("ann"))) == 0
+        typed(mut clients, mut w, 100, "stop")
+        assert !w.stopping
+    }
+}
+
+test "operators are saved, and a damaged list is not written over" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("ops")?
+        let path = "${t.path()}/ops.json"
+        defer t.close() ?? ()
+        let w = survival_world()?
+        w.ops = load_ops(path)?
+        let clients: Map<i32, Client> = Map.new()
+        typed(mut clients, mut w, -1, "op Ann")
+        assert load_ops(path)?.level(uuid_text(offline_uuid("Ann"))) == 4
+        std.sys.Fs.write(path, std.bytes.of_str("[{"))?
+        let turned = try { load_ops(path)?
+            false
+        } catch { _ => true }
+        assert turned
+    }
+}
+
+test "the console takes whole lines only" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let pending = std.bytes.Bytes.new()
+        pending.push_str("/say a\r\nli")
+        console_lines(mut pending, mut w)
+        pending.push_str("st\n\n")
+        console_lines(mut pending, mut w)
+        assert w.commands.len() == 2 && w.commands[0].1 == "say a" && w.commands[1].1 == "list"
+        for _ in 0..5000u64 { pending.push_str("aaaaaaaaaa") }
+        console_lines(mut pending, mut w)
+        assert pending.len() == 0 && w.commands.len() == 2
+    }
+}

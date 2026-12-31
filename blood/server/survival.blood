@@ -45,7 +45,7 @@ pub enum GameMode { Survival, Creative }
 pub fn GameMode.id(m: GameMode) -> i32 { if m == .Survival { 0 } else { 1 } }
 
 @derive(Copy, Eq)
-pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow, Explosion }
+pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow, Explosion, Kill }
 
 /// Who did it, for the damage packet and the death message.
 pub struct Killer {
@@ -507,7 +507,7 @@ fn type_name(cause: Cause) -> str {
     match cause {
         .Fall => "fall", .Drown => "drown", .Starve => "starve", .Lava => "lava", .InFire => "in_fire", .OnFire => "on_fire",
         .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world", .Player => "player_attack",
-        .Mob => "mob_attack", .Cramming => "cramming", .Arrow => "arrow", .Explosion => "player_explosion",
+        .Mob => "mob_attack", .Cramming => "cramming", .Arrow => "arrow", .Explosion => "player_explosion", .Kill => "generic_kill",
     }
 }
 
@@ -529,12 +529,13 @@ fn message_of(cause: Cause, fell: f64) -> (str, str) {
         .Cramming => ("death.attack.cramming", "was squished too much"),
         .Arrow => ("death.attack.arrow", "was shot"),
         .Explosion => ("death.attack.explosion", "was blown up"),
+        .Kill => ("death.attack.genericKill", "was killed"),
     }
 }
 
 /// The damage types vanilla's `bypasses_armor` tag lists.
 fn ignores_armor(cause: Cause) -> bool {
-    cause == .Fall || cause == .Drown || cause == .Starve || cause == .OnFire || cause == .InWall || cause == .Void || cause == .Cramming
+    cause == .Fall || cause == .Drown || cause == .Starve || cause == .OnFire || cause == .InWall || cause == .Void || cause == .Cramming || cause == .Kill
 }
 
 /// Armor points and protection enchantments take their share, as vanilla's `CombatRules`.
@@ -688,7 +689,7 @@ fn respawn(mut c: Conn, mut w: World) {
     c.vitals = Vitals.new()
     c.vitals.mode = mode
     c.vitals.moving = true
-    let (x, y, z) = w.survival.spawn
+    let (x, y, z) = if c.respawn_at is .Some(p) { (p.0.to_f64() + 0.5, p.1.to_f64(), p.2.to_f64() + 0.5) } else { w.survival.spawn }
     c.pose = Pose { x, y, z, yaw: 0.0, pitch: 0.0, sneaking: false }
     c.flying = false
     let body = std.bytes.Bytes.new()
@@ -707,6 +708,8 @@ fn respawn(mut c: Conn, mut w: World) {
     for k in 0..c.bag.seen.len() { c.bag.seen[k] = .None }
     c.bag.seen_cursor = .None
     place_client(mut c)
+    // The client's new player knows no level.
+    send_commands(mut c)
 }
 
 // ---- moving

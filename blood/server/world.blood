@@ -81,6 +81,15 @@ pub struct World {
     spawns: Map<u64, BiomeSpawns>,
     seed: u64,
     spawn_point: (f64, f64, f64),
+    /// What `/time` added to the count of ticks to make the time of day.
+    day_offset: u64,
+    ops: Ops,
+    /// Whether accounts are checked.
+    online: bool,
+    /// Typed since the last tick, with the entity that did, or the console.
+    commands: Vec<(i64, str)>,
+    /// `/stop` was run.
+    stopping: bool,
     /// The path type of every block state.
     path_types: Vec<u8>,
     /// Sound ids by name, so that making one does not search the list.
@@ -123,7 +132,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], blasts: [], spawns: Map.new(), seed: 0, spawn_point: (0.5, 64.0, 0.5), random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], blasts: [], spawns: Map.new(), seed: 0, spawn_point: (0.5, 64.0, 0.5), day_offset: 0, ops: Ops.none(), online: false, commands: [], stopping: false, random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }

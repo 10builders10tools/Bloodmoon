@@ -442,7 +442,7 @@ fn World.bow_tick(mut w: World, mut m: Mob, players: Vec<Prey>) {
 /// The light where the mob's eyes are, the sky's dimmed by the time of day.
 fn World.brightness(w: World, m: Mob) -> u8 {
     let (x, y, z) = (m.x.floor().to_i32(), (m.y + m.eyes).floor().to_i32(), m.z.floor().to_i32())
-    let dark = 15 - (15.0 * sky_level(w.pulse.time % DAY_TICKS)).floor().to_i32().to_i64().to_u64().to_u8()
+    let dark = 15 - (15.0 * sky_level(w.day_time() % DAY_TICKS)).floor().to_i32().to_i64().to_u64().to_u8()
     std.num.max(w.light.light(solar.BLOCK, x, y, z) ?? 0, std.num.max(w.light.light(solar.SKY, x, y, z) ?? 15, dark) - dark)
 }
 
@@ -509,7 +509,7 @@ fn World.can_start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) -> 
             w.walk_to(mut m, block_of(p), 1.0) || in_melee(m, p)
         }
         .FleeSun => {
-            if m.fire <= 0 || m.brain.target >= 0 || w.pulse.time % DAY_TICKS >= DUSK { return false }
+            if m.fire <= 0 || m.brain.target >= 0 || w.day_time() % DAY_TICKS >= DUSK { return false }
             if (w.light.light(solar.SKY, m.x.floor().to_i32(), (m.y + m.eyes).floor().to_i32(), m.z.floor().to_i32()) ?? 0) < 15 { return false }
             let .Some(to) = w.shade_near(m) else { return false }
             m.brain.goal = to
