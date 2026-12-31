@@ -105,6 +105,8 @@ pub struct Engine {
     bodies: Vec<Body>
     /// Game time in ticks.
     pub time: u64
+    /// What `/time` added to it to make the time of day.
+    pub day_offset: u64
     /// Position key to index in `writes`.
     over: Map<u64, u64>
     writes: Vec<Write>
@@ -195,7 +197,7 @@ pub fn Engine.new(data: bloodmoon_data.Data) -> Engine {
         light_plate: block_named(data, "light_weighted_pressure_plate"), bodies: [],
         slime: block_named(data, "slime_block"), honey: block_named(data, "honey_block"),
         sticky_block: block_named(data, "sticky_piston"), hook: block_named(data, "tripwire_hook"), moving: Map.new(), carried: [], next_id: 0,
-        time: 0, players: [], over: Map.new(), writes: [], stack: [], added: [], running: false, chained: 0,
+        time: 0, day_offset: 0, players: [], over: Map.new(), writes: [], stack: [], added: [], running: false, chained: 0,
         events: [], queued: Set.new(),
         handling: false, compared: Map.new(), toggles: [], out: [], touched: Set.new(),
     }

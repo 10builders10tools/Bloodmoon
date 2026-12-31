@@ -8,15 +8,18 @@ const CLOCK_FILE: str = "data/minecraft/world_clocks.dat"
 const OVERWORLD_CLOCK: i32 = 0
 const TIME_EVERY: u64 = 20
 
-fn set_time(time: u64) -> std.bytes.Bytes {
+/// `time` counts the ticks, `day` is what the sun goes by.
+fn set_time(time: u64, day: u64) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
-    let now = vascular.SetTime { game_time: time.to_i64(), clocks: [vascular.ClockUpdate { clock: OVERWORLD_CLOCK, ticks: time.to_i64(), partial: 0.0, rate: 1.0 }] }
+    let now = vascular.SetTime { game_time: time.to_i64(), clocks: [vascular.ClockUpdate { clock: OVERWORLD_CLOCK, ticks: day.to_i64(), partial: 0.0, rate: 1.0 }] }
     now.encode_out_play_set_time(mut body)
     body
 }
 
-fn write_time(dir: str, time: u64) needs { std.sys.Fs } fails { std.sys.IoError, marrow.Error } {
-    let clock: Vec<marrow.Field> = [field("total_ticks", .Long(time.to_i64()))]
+/// `total_ticks` is vanilla's time of day. Vanilla keeps the tick count in `level.dat`, so ours
+/// goes beside it.
+fn write_time(dir: str, time: u64, day: u64) needs { std.sys.Fs } fails { std.sys.IoError, marrow.Error } {
+    let clock: Vec<marrow.Field> = [field("total_ticks", .Long(day.to_i64())), field("game_time", .Long(time.to_i64()))]
     let data: Vec<marrow.Field> = [field("DataVersion", .Int(marrow.MAX_DATA_VERSION)), field("minecraft:overworld", .Compound(clock))]
     let bytes = marrow.encode("", [field("data", .Compound(data))])?
     std.sys.Fs.make_dir_all("$dir/$CLOCK_DIR")?
@@ -28,18 +31,22 @@ fn inner(fields: Vec<marrow.Field>, name: str) -> Option<Vec<marrow.Field>> {
     if fields[i].tag is .Compound(f) { .Some(f.clone()) } else { .None }
 }
 
-/// The saved time. A lost clock is no reason to keep the world shut, so then it is morning.
-pub fn read_time(dir: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } {
+fn clock_ticks(clock: Vec<marrow.Field>, name: str) -> Option<u64> {
+    let .Some(i) = marrow.find_field(clock, name) else { return .None }
+    // Below the end, so it can still count on.
+    if clock[i].tag is .Long(t) { .Some(std.num.clamp(t, 0, 9000000000000000000).to_u64()) } else { .None }
+}
+
+/// The saved tick count and time of day. A lost clock is no reason to keep the world shut, so
+/// then it is morning.
+pub fn read_time(dir: str) -> (u64, u64) needs { std.sys.Fs, std.sys.Stdio } {
     let path = "$dir/$CLOCK_FILE"
     try {
-        if !std.sys.Fs.exists(path)? { return 0 }
+        if !std.sys.Fs.exists(path)? { return (0, 0) }
         let doc = marrow.decode(marrow.decompress(.Gzip, std.sys.Fs.read(path)?)?)?
         let clock = inner(inner(doc.root, "data") ?? [], "minecraft:overworld") ?? []
-        if marrow.find_field(clock, "total_ticks") is .Some(i) {
-            // Below the end, so it can still count on.
-            if clock[i].tag is .Long(t) { return std.num.clamp(t, 0, 9000000000000000000).to_u64() }
-        }
+        if clock_ticks(clock, "total_ticks") is .Some(day) { return (clock_ticks(clock, "game_time") ?? day, day) }
     } catch { _ => {} }
     std.sys.Stdio.eprintln("cannot read the time in $path, so the day starts anew")
-    0
+    (0, 0)
 }

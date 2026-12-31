@@ -4,6 +4,18 @@ namespace server
 const PLAYER_KIND: i32 = 161
 /// Add, game mode, listed.
 const LIST_ACTIONS: u8 = 13
+const MODE_ACTION: u8 = 4
+
+/// The player list's new game mode of one player.
+fn listed_mode(uuid: [u8; 16], mode: GameMode) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_PLAYER_INFO_UPDATE)
+    body.push_byte(MODE_ACTION)
+    put_varint(mut body, 1)
+    body.push_bytes(uuid)
+    vascular.put_var(mut body, mode.id())
+    body
+}
 /// Entity data: index and type of the shared flags, the pose and the skin's outer parts.
 const DATA_FLAGS: u8 = 0
 const DATA_AIR: u8 = 1

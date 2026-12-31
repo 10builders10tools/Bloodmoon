@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.14"
+pub const VERSION: str = "0.0.15"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -23,6 +23,9 @@ const SAVE_EVERY: u64 = 600
 /// How long a closing connection may take to accept its last bytes.
 pub const DRAIN_LIMIT: u64 = 5 * SECOND
 pub const LISTENER: u64 = 9223372036854775808
+const CONSOLE_TOKEN: u64 = 9223372036854775809
+/// Vanilla's file, in the server's own folder.
+const OPS_FILE: str = "ops.json"
 
 struct Client {
     conn: Conn,
@@ -327,13 +330,20 @@ fn serve(
     let entities: i64 = 1
     let view = View.new()
     let crowd: Vec<Look> = []
-    while std.sys.Signals.try_recv(signals)? is .None {
+    // Commands typed into the server's terminal. A closed or redirected input cannot be watched.
+    let typed = std.bytes.Bytes.new()
+    try { std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: CONSOLE_TOKEN }, std.sys.Interest.of(.Readable))? } catch { std.sys.IoError { .. } => {} }
+    while !world.stopping && std.sys.Signals.try_recv(signals)? is .None {
         let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(next - std.num.min(next, std.perf.now_ns())))?
         let now = std.perf.now_ns()
         for i in 0..ready.len() {
             let event = ready[i]
             if event.token.raw == LISTENER {
                 accept_all(mut clients, mut poll, listener, mut entities, gate, now)
+                continue
+            }
+            if event.token.raw == CONSOLE_TOKEN {
+                if !read_console(mut typed, mut world) { std.sys.Poll.deregister(mut poll, 0) ?? () }
                 continue
             }
             let fd = event.token.raw.to_i32()
@@ -375,6 +385,7 @@ fn serve(
                 if client.conn.state == .Play && !client.conn.closing { act(mut client.conn, mut world, players) }
                 clients.insert(fd, move client)
             }
+            run_commands(mut clients, mut world)
             fight(mut clients, mut world)
             world.spawn_naturally(prey(clients, world))
             // After the hits, so a mob that dies and what it drops are saved together.
@@ -390,7 +401,7 @@ fn serve(
             let news = world.take_news(mut view)
             let talk = std.mem.replace(mut world.talk, [])
             for one in talk { log(one.line) }
-            let clock: Option<std.bytes.Bytes> = if ticks % TIME_EVERY == 0 { .Some(set_time(world.pulse.time)) } else { .None }
+            let clock: Option<std.bytes.Bytes> = if ticks % TIME_EVERY == 0 { .Some(set_time(world.pulse.time, world.day_time())) } else { .None }
             world.serve(mut view, requests)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
@@ -447,13 +458,18 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
     let seed = world_seed(args.world, args.seed)?
     log("Preparing the world with seed ${seed.value}")
     let (generator, world) = load_terrain(args.assets, args.data, seed, assets.biomes, args.world)?
-    world.pulse.start_at(read_time(args.world))
+    let (time, day) = read_time(args.world)
+    world.pulse.start_at(time)
+    world.pulse.day_offset = day.wrapping_sub(time)
+    world.ops = load_ops(OPS_FILE)?
+    world.online = args.online
     let names = state_names(world.data)
     world.survival.mode = args.mode
     assets.spawn = generator.spawn()
     world.spawns = load_spawns(args.assets, assets.biomes)?
     world.seed = worldgen.Seed { value: seed.value, secret: seed.secret }
-    world.spawn_point = assets.spawn
+    world.spawn_point = read_spawn(args.world) ?? assets.spawn
+    world.survival.spawn = world.spawn_point
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
     let socket = std.sys.Net.listen(address, std.sys.ListenOptions { reuse_addr: true })?
     let listener_fd = std.os.into_raw(move socket)

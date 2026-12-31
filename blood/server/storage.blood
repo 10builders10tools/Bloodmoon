@@ -32,9 +32,9 @@ pub struct SavedChunk {
 pub struct SavedPlayer { id: str, data: Vec<u8> }
 
 /// Chunks and players that changed together are saved together, or a crash could double items.
-pub struct Batch { chunks: Vec<SavedChunk>, players: Vec<SavedPlayer>, time: u64 }
+pub struct Batch { chunks: Vec<SavedChunk>, players: Vec<SavedPlayer>, time: u64, day: u64 }
 
-pub fn Batch.new() -> Batch { Batch { chunks: [], players: [], time: 0 } }
+pub fn Batch.new() -> Batch { Batch { chunks: [], players: [], time: 0, day: 0 } }
 
 /// Block states by the name and properties they are saved under, such as `chest|facing=north,type=left`.
 pub struct StateNames { names: Vec<str>, ids: Map<str, u16> }
@@ -212,9 +212,9 @@ fn Store.write_region(mut s: Store, r: (i64, i64), writes: Vec<marrow.ChunkWrite
 /// Writes a batch and whatever failed before. The journal takes all of it first, so a crash
 /// between two files cannot leave one new and the other old.
 pub fn Store.save(mut s: Store, move batch: Batch, names: StateNames) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let Batch { chunks, players, time } = move batch
+    let Batch { chunks, players, time, day } = move batch
     // Nothing else depends on it, so it stays out of the journal.
-    try { write_time(s.dir, time)? } catch { _ => std.sys.Stdio.eprintln("could not save the time, trying again with the next save") }
+    try { write_time(s.dir, time, day)? } catch { _ => std.sys.Stdio.eprintln("could not save the time, trying again with the next save") }
     for c in move chunks { s.chunks.insert(chunk_key(c.at), move c) }
     for p in move players { s.players.insert(p.id.clone(), move p) }
     if s.chunks.is_empty() && s.players.is_empty() { return }

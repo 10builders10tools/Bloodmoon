@@ -119,6 +119,11 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
         field(LOOSE, .List(loose)),
     ]
     for f in c.vitals.fields() { root.push(field(f.name, f.tag.clone())) }
+    if c.respawn_at is .Some(at) {
+        let pos: Vec<i32> = [at.0, at.1, at.2]
+        let respawn: Vec<marrow.Field> = [field("dimension", .Str("minecraft:overworld")), field("pos", .IntArray(pos)), field("forced", .Byte(1))]
+        root.push(field("respawn", .Compound(respawn)))
+    }
     // Nothing here is nested or long enough to be refused.
     SavedPlayer { id: uuid_text(c.uuid), data: marrow.encode("", root) catch { _ => [] } }
 }
@@ -139,6 +144,12 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
             if v[0] is .Float(yaw) && v[1] is .Float(pitch) && yaw.is_finite() && pitch.is_finite() {
                 c.pose.yaw = yaw
                 c.pose.pitch = pitch
+            }
+        } else if f.name == "respawn" && f.tag is .Compound(fields) {
+            for one in fields {
+                if one.name == "pos" && one.tag is .IntArray(p) && p.len() == 3 && inside(p[0].to_f64()) && inside(p[2].to_f64()) {
+                    c.respawn_at = .Some((p[0], p[1], p[2]))
+                }
             }
         } else if f.name == "abilities" && f.tag is .Compound(fields) {
             for one in fields {
@@ -169,8 +180,7 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
 /// Lets a player in where they left, or at the spawn when they are new.
 pub fn World.welcome(mut w: World, mut c: Conn, assets: Assets, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
     let id = uuid_text(c.uuid)
-    c.pose = Pose { x: assets.spawn.0, y: assets.spawn.1, z: assets.spawn.2, yaw: 0.0, pitch: 0.0, sneaking: false }
-    w.survival.spawn = assets.spawn
+    c.pose = Pose { x: w.survival.spawn.0, y: w.survival.spawn.1, z: w.survival.spawn.2, yaw: 0.0, pitch: 0.0, sneaking: false }
     w.survival.dimension_type = assets.dimension_type.to_i64().to_i32()
     c.vitals.mode = w.survival.mode
     let why = try {
@@ -192,8 +202,10 @@ pub fn World.welcome(mut w: World, mut c: Conn, assets: Assets, now: u64) needs 
         kick(mut c, assets, "Your saved data could not be read, tell the server's owner")
         return
     }
+    c.level = w.ops.level(id)
     join(mut c, assets, now)
-    send(mut c, set_time(w.pulse.time))
+    send(mut c, set_time(w.pulse.time, w.day_time()))
+    send_commands(mut c)
     w.announce("multiplayer.player.joined", c.name, "${c.name} joined the game")
 }
 
@@ -329,6 +341,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
     w.save_mobs(mut ground)
     let out = std.mem.replace(mut w.leaving, Batch.new())
     out.time = w.pulse.time
+    out.day = w.day_time()
     let edited: Vec<u64> = []
     for key in w.columns.keys_view() {
         if w.columns.get_view(key) is .Some(column) && column.edited { edited.push(key) }

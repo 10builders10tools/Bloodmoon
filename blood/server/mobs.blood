@@ -507,7 +507,7 @@ fn sky_level(time: u64) -> f64 {
 /// Vanilla's `isSunBurnTick`: under the open sky by day, the more surely the brighter.
 // shortcut: there is no rain yet, add it here with weather.
 fn World.sunburns(mut w: World, m: Mob) -> bool {
-    let time = w.pulse.time % DAY_TICKS
+    let time = w.day_time() % DAY_TICKS
     if time >= DUSK && time < DAWN { return false }
     let (x, y, z) = (m.x.floor().to_i32(), (m.y + m.eyes).floor().to_i32(), m.z.floor().to_i32())
     if (w.light.light(solar.SKY, x, y, z) ?? 0) < 15 || w.fluid(x, m.y.floor().to_i32(), z) == WATER { return false }

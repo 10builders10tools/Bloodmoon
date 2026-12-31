@@ -38,7 +38,7 @@ pub enum Action {
     Click { click: vascular.ContainerClick },
     Close { window: i32 },
     Say { text: str },
-    Command,
+    Command { text: str },
     Survival { ask: Request },
 }
 
@@ -80,8 +80,14 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             check_talk(mut c, text)?
             Action.Say { text: move text }
         } else if id == vascular.ID_IN_PLAY_CHAT_COMMAND || id == vascular.ID_IN_PLAY_CHAT_COMMAND_SIGNED {
-            check_talk(mut c, vascular.get_str(mut r, 32767)?)?
-            Action.Command
+            let text = vascular.get_str(mut r, 32767)?
+            check_talk(mut c, text)?
+            Action.Command { text: move text }
+        } else if id == vascular.ID_IN_PLAY_CHANGE_GAME_MODE {
+            // The game mode switcher, which is the command by another door.
+            let mode = vascular.get_var(mut r)?
+            if mode < 0 || mode > 3 { fail Bad { why: "bad game mode" } }
+            Action.Command { text: "gamemode ${["survival", "creative", "adventure", "spectator"][mode.to_u64()]}" }
         } else if id == vascular.ID_IN_PLAY_PUNCH {
             c.swung = .Some(0)
             // In order with the attack it follows, as it restarts the cooldown.
@@ -276,7 +282,7 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
     c.chatter = c.chatter.saturating_sub(1)
     for action in std.mem.take(mut c.actions) {
         // The dead only get to talk and respawn.
-        if c.vitals.dead() && !(action is .Survival { .. } || action is .Say { .. } || action is .Command) { continue }
+        if c.vitals.dead() && !(action is .Survival { .. } || action is .Say { .. } || action is .Command { .. }) { continue }
         match action {
             .Dig { status, position } => dig(mut c, mut w, status, unpack_position(position)),
             .Place { hand, position, face, cursor, pose } => {
@@ -311,7 +317,8 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
             .Close { window } => if window == c.bag.window { close_window(mut c, mut w, false) },
             .Survival { ask } => request(mut c, mut w, ask),
             .Say { text } => w.say(c.name, text),
-            .Command => refuse_command(mut c),
+            // They run once everyone has acted, as they reach other players.
+            .Command { text } => w.commands.push((c.entity, text.clone())),
         }
     }
     check_window(mut c, mut w)
