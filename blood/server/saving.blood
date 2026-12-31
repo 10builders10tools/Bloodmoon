@@ -274,6 +274,9 @@ fn World.mark_boxes(mut w: World) {
     for one in w.ground.items {
         if !one.kept { let _ = lying.insert(chunk_key((chunk_of(one.x), chunk_of(one.z)))) }
     }
+    for one in w.ground.tnt {
+        if !one.kept { let _ = lying.insert(chunk_key((chunk_of(one.x), chunk_of(one.z)))) }
+    }
     for one in w.ground.falling {
         if !one.kept { let _ = lying.insert(chunk_key((chunk_of(one.x), chunk_of(one.z)))) }
     }
@@ -348,6 +351,15 @@ pub fn World.take_changes(mut w: World) -> Batch {
         list.push(orb_tag(w.ground.orbs[i]))
         ground.insert(chunk, move list)
         w.ground.orbs[i].kept = true
+    }
+    for i in 0..w.ground.tnt.len() {
+        let chunk = chunk_key((chunk_of(w.ground.tnt[i].x), chunk_of(w.ground.tnt[i].z)))
+        let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
+        if !edited { continue }
+        let list = ground.remove(chunk) ?? []
+        list.push(w.tnt_tag(w.ground.tnt[i]))
+        ground.insert(chunk, move list)
+        w.ground.tnt[i].kept = true
     }
     w.save_arrows(mut ground)
     w.save_mobs(mut ground)

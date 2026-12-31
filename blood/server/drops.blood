@@ -61,13 +61,14 @@ pub struct Ground {
     items: Vec<Item>,
     falling: Vec<Falling>,
     orbs: Vec<Orb>,
+    tnt: Vec<Tnt>,
     next: i64,
     random: u64,
     /// Items that a player took this tick, with the packet that shows it.
     taken: Vec<(i64, std.bytes.Bytes)>,
 }
 
-pub fn Ground.new() -> Ground { Ground { items: [], falling: [], orbs: [], next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
+pub fn Ground.new() -> Ground { Ground { items: [], falling: [], orbs: [], tnt: [], next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
 
 /// From 0 up to 1. How items scatter is not a secret, so a xorshift will do.
 fn Ground.chance(mut g: Ground) -> f64 {
@@ -390,6 +391,7 @@ fn World.merge_items(mut w: World, due: Vec<u64>) {
 /// forgotten.
 pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     w.ground.taken.clear()
+    for i in 0..w.ground.tnt.len() { w.ground.tnt[i].news.clear() }
     let due: Vec<u64> = []
     for i in 0..w.ground.items.len() {
         w.ground.items[i].news.clear()
@@ -534,6 +536,16 @@ pub fn show_items(mut c: Conn, w: World) {
             for body in one.news { send(mut c, body) }
         }
     }
+    for one in w.ground.tnt {
+        if !near((chunk_of(one.x), chunk_of(one.z)), here) { continue }
+        let _ = present.insert(one.entity)
+        if c.items_shown.insert(one.entity) {
+            send(mut c, one.appear(w.tnt_kind))
+            send(mut c, one.lit())
+        } else {
+            for body in one.news { send(mut c, body) }
+        }
+    }
     let gone: Vec<i64> = []
     for entity in c.items_shown.items_view() {
         if !present.contains(entity) { gone.push(entity) }
@@ -574,7 +586,7 @@ fn World.fill_ground(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         let .Compound(fields) = tag else { continue }
         if marrow.find_field(fields, "id") is .Some(_) {
             if w.fill_orb(at, fields) { continue }
-            if !w.fill_arrow(at, fields) { w.fill_mob(at, fields) }
+            if !w.fill_arrow(at, fields) && !w.fill_tnt(at, fields) { w.fill_mob(at, fields) }
             continue
         }
         let .Some(place) = doubles(fields, "Pos") else { continue }

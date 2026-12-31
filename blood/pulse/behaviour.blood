@@ -13,6 +13,7 @@ fn Engine.on_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, stat
         .Comparator => if e.gate_supported(l, p) { e.comparator_neighbor(l, p, state) } else { e.gate_dropped(l, p, state) },
         .Torch | .WallTorch => e.torch_neighbor(l, p, state),
         .Lamp => e.lamp_neighbor(l, p, state),
+        .Tnt => if e.receives(l, p) { let _ = e.ignite_tnt(l, p) },
         .CopperBulb => e.bulb_check(l, p, state),
         .Door => e.door_neighbor(l, p, state, source),
         .Trapdoor | .Gate => e.flap_neighbor(l, p, state),
@@ -71,6 +72,7 @@ fn Engine.on_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state:
             }
         },
         .Fire => e.fire_placed(l, p, state, old),
+        .Tnt => if e.rules.block(old) != e.rules.block(state) && e.receives(l, p) { let _ = e.ignite_tnt(l, p) },
         .Wire => e.wire_placed(l, p, state, old),
         .Repeater | .Comparator => e.gate_front(l, p, state),
         .Torch | .WallTorch => e.torch_updates(l, p, e.rules.block(state)),

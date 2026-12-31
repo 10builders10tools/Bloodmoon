@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.17"
+pub const VERSION: str = "0.0.19"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -407,6 +407,7 @@ fn serve(
             // After the hits, so a mob that dies and what it drops are saved together.
             world.tick_mobs(centers(clients), prey(clients, world))
             maul(mut clients, mut world)
+            tick_tnt(mut clients, mut world, centers(clients))
             explosions(mut clients, mut world)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
