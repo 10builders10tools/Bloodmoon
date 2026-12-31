@@ -213,7 +213,7 @@ fn World.use_dispenser(mut w: World, at: (i32, i32, i32), slot: u64, facing: str
     w.contents_changed([at])
 }
 
-/// Puts what was queued on a player on, or drops it where they stood.
+/// Puts on what was queued this tick. Nobody leaves between `wearers` and this.
 pub fn dress(mut clients: Map<i32, Client>, mut w: World) {
     for one in std.mem.replace(mut w.worn, []) {
         let (entity, slot, stack) = (one.0, one.1, one.2.dup())
@@ -230,7 +230,7 @@ pub fn wearers(clients: Map<i32, Client>) -> Vec<Wearer> {
     let out: Vec<Wearer> = []
     for fd in clients.keys_view() {
         let .Some(client) = clients.get_view(fd) else { continue }
-        if client.conn.state != .Play || client.conn.closing { continue }
+        if client.conn.state != .Play || client.conn.closing || client.conn.vitals.dead() { continue }
         let bare: [bool; 4] = [false; 4]
         let menu = client.conn.bag.top()
         for i in 0..4u64 { bare[i] = client.conn.bag.menus[menu].stacks[FIRST_ARMOR + i].is_empty() }
