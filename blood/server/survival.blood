@@ -520,7 +520,8 @@ fn absorb(mut c: Conn, mut w: World, cause: Cause, amount: f32) -> f32 {
     }
     let damage = amount
     if !ignores_armor(cause) {
-        let each = std.num.max((amount / 4.0).floor().to_u64(), 1)
+        // A client can claim any height, and no armor lasts this long anyway.
+        let each = std.num.clamp((amount / 4.0).floor().to_u64(), 1, 10000)
         for slot in FIRST_ARMOR..inventory.OFFHAND {
             let item = c.bag.menus[menu].stacks[slot].item
             let wears = false
