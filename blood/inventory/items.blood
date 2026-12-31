@@ -20,6 +20,8 @@ pub struct Item {
     pub remainder: str = ""
     /// The number provider that says how long it burns, empty for none.
     pub burn: str = ""
+    /// Fire and lava do not destroy it.
+    pub fireproof: bool = false
 }
 
 /// Item table indexed by network id. Id 0 is air.
@@ -81,6 +83,9 @@ fn parse_item(name: str, c: std.json.Cursor) -> Item fails { std.json.Bad } {
     if parts.get_field("minecraft:cooking_fuel")? is .Some(f) {
         item.fuel = true
         item.burn = strip_namespace(f.field("burn_time")?.as_str()?)
+    }
+    if parts.get_field("minecraft:damage_resistant")? is .Some(r) {
+        item.fireproof = r.field("types")?.as_str()? == "#minecraft:is_fire"
     }
     if parts.get_field(EQUIPPABLE)? is .Some(e) {
         read_equippable(e, mut item)?

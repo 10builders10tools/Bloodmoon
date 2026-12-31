@@ -11,6 +11,7 @@ const ITEM_SIZE: f64 = 0.25
 const ITEM_GRAVITY: f64 = 0.04
 const AIR_DRAG: f64 = 0.98
 const WATER_DRAG: f64 = 0.99
+const LAVA_DRAG: f64 = 0.95
 /// Water this deep carries an item, which floats up at most this fast.
 const FLOAT_DEPTH: f64 = 0.1
 const FLOAT_SPEED: f64 = 0.06
@@ -25,6 +26,8 @@ const THROWN_DELAY: i32 = 40
 const MERGE_REACH: f64 = 0.5
 /// Ticks between two positions sent of a moving item.
 const ITEM_SYNC: i64 = 20
+/// Vanilla's `ServerEntity`: a smaller move, squared, is not worth telling.
+const LEAST_MOVE: f64 = 0.00000762939453125
 /// Vanilla's brake for items thrown out of the creative menu.
 const THROW_COST: u64 = 20
 const THROW_LIMIT: u64 = 1480
@@ -169,6 +172,57 @@ fn World.free(w: World, low: [f64; 3], high: [f64; 3], axis: u64, step: f64) -> 
     out
 }
 
+/// Whether a block's shape reaches into a box.
+fn World.blocked(w: World, low: [f64; 3], high: [f64; 3]) -> bool {
+    let slack = 0.0000001
+    // Fences reach into the block above them.
+    for y in (low[1] + slack).floor().to_i32() - 1..(high[1] - slack).floor().to_i32() + 1 {
+        for x in (low[0] + slack).floor().to_i32()..(high[0] - slack).floor().to_i32() + 1 {
+            for z in (low[2] + slack).floor().to_i32()..(high[2] - slack).floor().to_i32() + 1 {
+                let .Some(state) = w.block(x, y, z) else { continue }
+                for id in w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()] {
+                    let b = w.data.shapes[id.to_u64()]
+                    if high[0] - slack > x.to_f64() + b.min_x && low[0] + slack < x.to_f64() + b.max_x
+                        && high[1] - slack > y.to_f64() + b.min_y && low[1] + slack < y.to_f64() + b.max_y
+                        && high[2] - slack > z.to_f64() + b.min_z && low[2] + slack < z.to_f64() + b.max_z { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether a block's shape is a whole cube.
+fn World.cube(w: World, x: i32, y: i32, z: i32) -> bool {
+    let state = w.block(x, y, z) ?? 0
+    let list = w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()]
+    if list.len() != 1 { return false }
+    let b = w.data.shapes[list[0].to_u64()]
+    b.min_x <= 0.0 && b.min_y <= 0.0 && b.min_z <= 0.0 && b.max_x >= 1.0 && b.max_y >= 1.0 && b.max_z >= 1.0
+}
+
+/// Vanilla's `moveTowardsClosestSpace`: an item inside a block heads for its nearest open side.
+fn World.squeeze(mut w: World, mut one: Item) {
+    let mid = one.y + ITEM_SIZE / 2.0
+    let (x, y, z) = (one.x.floor().to_i32(), mid.floor().to_i32(), one.z.floor().to_i32())
+    let (fx, fy, fz) = (one.x - x.to_f64(), mid - y.to_f64(), one.z - z.to_f64())
+    let best = 4
+    let nearest = 2.0
+    let ways: [(i32, i32, i32, f64); 5] = [(0, 0, -1, fz), (0, 0, 1, 1.0 - fz), (-1, 0, 0, fx), (1, 0, 0, 1.0 - fx), (0, 1, 0, 1.0 - fy)]
+    for i in 0i32..5 {
+        let (dx, dy, dz, far) = ways[i.to_i64().to_u64()]
+        if far < nearest && !w.cube(x + dx, y + dy, z + dz) {
+            nearest = far
+            best = i
+        }
+    }
+    let speed = w.ground.chance() * 0.2 + 0.1
+    one.vx = one.vx * 0.75
+    one.vy = one.vy * 0.75
+    one.vz = one.vz * 0.75
+    if best == 0 { one.vz = -speed } else if best == 1 { one.vz = speed } else if best == 2 { one.vx = -speed } else if best == 3 { one.vx = speed } else { one.vy = speed }
+}
+
 /// How far below the surface of the fluid at `at` is, 0 when dry, whether that is lava, and the
 /// velocity `v` after its current.
 fn World.carried(w: World, at: (f64, f64, f64), v: (f64, f64, f64)) -> (f64, bool, (f64, f64, f64)) {
@@ -187,31 +241,35 @@ fn World.carried(w: World, at: (f64, f64, f64), v: (f64, f64, f64)) -> (f64, boo
 }
 
 /// One tick of falling, floating and sliding, as vanilla.
-fn World.move_item(w: World, mut one: Item) {
+fn World.move_item(mut w: World, mut one: Item) {
     let cell = (one.x.floor().to_i32(), one.y.floor().to_i32(), one.z.floor().to_i32())
-    let (depth, _, (vx, vy, vz)) = w.carried((one.x, one.y, one.z), (one.vx, one.vy, one.vz))
+    let (depth, lava, (vx, vy, vz)) = w.carried((one.x, one.y, one.z), (one.vx, one.vy, one.vz))
     let deep = depth > FLOAT_DEPTH
     one.vx = vx
     one.vy = vy
     one.vz = vz
     if deep {
-        one.vx = one.vx * WATER_DRAG
-        one.vz = one.vz * WATER_DRAG
+        let slow = if lava { LAVA_DRAG } else { WATER_DRAG }
+        one.vx = one.vx * slow
+        one.vz = one.vz * slow
         if one.vy < FLOAT_SPEED { one.vy += FLOAT_LIFT }
     } else {
         one.vy -= ITEM_GRAVITY
     }
-    // One that lies still looks for its floor only now and then.
-    if one.ground && one.vx * one.vx + one.vz * one.vz <= 0.00001 && (one.age.to_i64() + one.entity) % 4 != 0 { return }
     let half = ITEM_SIZE / 2.0
     let low: [f64; 3] = [one.x - half, one.y, one.z - half]
     let high: [f64; 3] = [one.x + half, one.y + ITEM_SIZE, one.z + half]
+    // Inside a block it moves through blocks until it is out.
+    let inside = w.blocked(low, high)
+    if inside { w.squeeze(mut one) }
+    // One that lies still looks for its floor only now and then.
+    if one.ground && one.vx * one.vx + one.vz * one.vz <= 0.00001 && (one.age.to_i64() + one.entity) % 4 != 0 { return }
     let want: [f64; 3] = [one.vx, one.vy, one.vz]
     let got: [f64; 3] = [0.0, 0.0, 0.0]
     let wide_x = one.vx * one.vx >= one.vz * one.vz
     let order: [u64; 3] = if wide_x { [1, 0, 2] } else { [1, 2, 0] }
     for axis in order {
-        got[axis] = w.free(low, high, axis, want[axis])
+        got[axis] = if inside { want[axis] } else { w.free(low, high, axis, want[axis]) }
         low[axis] += got[axis]
         high[axis] += got[axis]
     }
@@ -285,6 +343,8 @@ fn cell_key(x: f64, y: f64, z: f64) -> u64 { pack_position(x.floor().to_i32(), y
 fn World.merge_items(mut w: World, due: Vec<u64>) {
     if due.is_empty() { return }
     let cells: Map<u64, Vec<u64>> = Map.new()
+    // The smallest stack of each cell: where even that does not fit, none does.
+    let least: Map<u64, u64> = Map.new()
     for i in 0..w.ground.items.len() {
         let one = w.ground.items[i]
         if one.stack.count >= one.stack.max_size(w.items.menus.items) { continue }
@@ -292,16 +352,20 @@ fn World.merge_items(mut w: World, due: Vec<u64>) {
         let list = cells.remove(key) ?? []
         list.push(i)
         cells.insert(key, move list)
+        least.insert(key, std.num.min(least.lookup(key) ?? one.stack.count, one.stack.count))
     }
     let reach = MERGE_REACH + ITEM_SIZE
     for i in due {
+        let most = w.ground.items[i].stack.max_size(w.items.menus.items)
         for n in 0..27u64 {
             let at = w.ground.items[i]
             let key = cell_key(at.x + (n % 3).to_f64() - 1.0, at.y + (n / 3 % 3).to_f64() - 1.0, at.z + (n / 9).to_f64() - 1.0)
+            if at.stack.count + (least.lookup(key) ?? most) > most { continue }
             let .Some(list) = cells.get_view(key) else { continue }
             for k in list {
+                if k == i || w.ground.items[i].stack.count + w.ground.items[k].stack.count > most { continue }
                 let (a, b) = (w.ground.items[i].stack.dup(), w.ground.items[k].stack.dup())
-                if k == i || a.is_empty() || b.is_empty() || !a.same(b) || a.count + b.count > a.max_size(w.items.menus.items) { continue }
+                if a.is_empty() || b.is_empty() || !a.same(b) { continue }
                 let (dx, dy, dz) = (w.ground.items[i].x - w.ground.items[k].x, w.ground.items[i].y - w.ground.items[k].y, w.ground.items[i].z - w.ground.items[k].z)
                 if dx * dx >= reach * reach || dz * dz >= reach * reach || dy * dy >= ITEM_SIZE * ITEM_SIZE { continue }
                 // The larger stack stays, with the longer delay and the younger age.
@@ -343,7 +407,8 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
         if there != here { w.touch(here) }
         let burnt = w.in_lava(one)
         if one.age >= LIFETIME || one.y < (MIN_Y - 64).to_f64() || burnt { one.stack = inventory.Stack.empty() }
-        let still = one.told.0 == one.x && one.told.1 == one.y && one.told.2 == one.z
+        let (mx, my, mz) = (one.x - one.told.0, one.y - one.told.1, one.z - one.told.2)
+        let still = mx * mx + my * my + mz * mz < LEAST_MOVE
         if !still && (one.ground != landed || (one.age.to_i64() + one.entity) % ITEM_SYNC == 0) {
             one.news.push(one.moved())
             one.news.push(one.speed())
@@ -363,8 +428,9 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     w.tick_furnaces(centers)
 }
 
-// shortcut: vanilla burns an item over some ticks and spares netherite, do so with damage.
+// shortcut: vanilla burns an item over some ticks, do so with damage.
 fn World.in_lava(w: World, one: Item) -> bool {
+    if w.items.menus.items.list[one.stack.item].fireproof { return false }
     let state = w.block(one.x.floor().to_i32(), one.y.floor().to_i32(), one.z.floor().to_i32()) ?? 0
     w.has_flag(state, bloodmoon_data.FLAG_LIQUID) && w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name == "lava"
 }
