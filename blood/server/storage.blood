@@ -247,7 +247,7 @@ fn Store.apply(mut s: Store, journal: Journal) -> str needs { std.sys.Fs, std.sy
             s.write_region(region_of((list[0].x.to_i64(), list[0].z.to_i64())), list)?
             for c in list { let _ = s.chunks.remove(chunk_key((c.x.to_i64(), c.z.to_i64()))) }
         } catch {
-            std.sys.IoError { path, kind } => { failed = "$path: $kind" },
+            std.sys.IoError { path, kind } => { failed = "a region file $path: $kind" },
             _ => { failed = "a region file is damaged" },
         }
     }
@@ -282,7 +282,7 @@ pub fn recover(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fail
     if !std.sys.Fs.exists(path)? { return }
     let journal = try { Journal.decode(std.sys.Fs.read(path)?)? } catch {
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
-        _ => fail Bad { why: "$path is damaged. It holds the last save, move it away to start without that" },
+        _ => fail Bad { why: "$path is damaged. It holds the end of the last save, and without it items can be lost or doubled. Restore the whole world from a backup" },
     }
     std.sys.Stdio.eprintln("finishing the last save: ${journal.chunks.len()} chunks and ${journal.players.len()} players")
     let store = Store.new(dir)
