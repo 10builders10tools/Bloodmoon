@@ -29,7 +29,8 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Day and night
 - Chat, and messages when players join and leave
 - Experience as vanilla: orbs from mobs a player killed, from mined ores and from furnaces (paid when you take the result or break the furnace), levels and the bar, seven points a level dropped on death. Orbs and levels are saved. There is no enchanting or mending yet, and no experience from breeding, fishing or trading.
-- Commands with tab completion and the official messages: `/gamemode` (and F3+F4), `/give`, `/time`, `/tp`, `/kill`, `/summon` (the mobs below), `/spawnpoint`, `/setworldspawn`, `/say`, `/list`, `/help`, `/seed`, `/xp` (and `/experience`), `/op`, `/deop`, `/save-all`, `/stop`. Operators are kept in `ops.json` in the folder the server runs from. Nobody is one at first: type `op YourName` into the server's terminal, which may run every command
+- Status effects on players, from food, milk, honey, suspicious stew, drinkable potions and `/effect`, saved with the player. Splash and lingering potions, brewing and tipped arrows are not in, mobs have no effects, and a few effects only show their icon (luck, health boost, the trial and raid ones). Others see invisibility and glowing but no particles, and monsters still see an invisible player.
+- Commands with tab completion and the official messages: `/gamemode` (and F3+F4), `/give`, `/time`, `/tp`, `/kill`, `/summon` (the mobs below), `/spawnpoint`, `/setworldspawn`, `/say`, `/list`, `/help`, `/seed`, `/xp` (and `/experience`), `/effect`, `/op`, `/deop`, `/save-all`, `/stop`. Operators are kept in `ops.json` in the folder the server runs from. Nobody is one at first: type `op YourName` into the server's terminal, which may run every command
 - Survival: mining with tools, block drops, health, hunger, eating, damage from the world, death and respawn
 - Pigs, cows, sheep, chickens, zombies, skeletons, spiders and creepers from spawn eggs or on their own (animals with new land, monsters in the dark, by vanilla's caps and biome lists): hit them, kill them for their loot, and they are saved with the land. They wander, climb steps, swim, keep clear of drops and fire, and look at players. Zombies and skeletons hunt survival players and burn in the sun, skeletons shoot arrows, spiders climb, leap and leave players alone in the light, creepers blow up and take the blocks with them. Animals flee when hurt and follow their food, and mobs push each other
 - Hoes, axes, shovels, shears, honeycomb, bone meal and flint and steel used on blocks
@@ -37,7 +38,7 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Players hitting each other, with weapons, cooldown, critical and sweeping attacks and knockback
 - Online mode: Mojang accounts are checked, traffic is encrypted and players have their skins
 
-Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Status effects, the other commands and the other dimensions are not in this version. Crafters take power but craft nothing, dispensers shoot nothing but arrows, and pistons do not push players.
+Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. The other commands and the other dimensions are not in this version. Crafters take power but craft nothing, dispensers shoot nothing but arrows, and pistons do not push players.
 
 ## Build and start
 

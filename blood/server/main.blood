@@ -34,6 +34,7 @@ struct Client {
 }
 
 /// The players mobs can see.
+// shortcut: monsters see invisible players as well as others, shorten their range for it.
 fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
     let out: Vec<Prey> = []
     for fd in clients.keys_view() {
