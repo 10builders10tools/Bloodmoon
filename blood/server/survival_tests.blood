@@ -692,7 +692,9 @@ test "a dispenser uses buckets, flint and steel, bone meal, armor and eggs" {
         put(mut w, front, 0)
         assert dispense_one(mut w, "bone_meal") == 1
         assert dispense_one(mut w, "pig_spawn_egg") == 0 && w.herd.mobs.len() == 1
-        assert dispense_one(mut w, "arrow") == 0 && w.herd.arrows.is_empty() && w.ground.items.len() == 1
+        assert dispense_one(mut w, "arrow") == 0 && w.herd.arrows.len() == 1 && w.herd.arrows[0].pickup == PICKUP_YES && w.ground.items.is_empty()
+        assert dispense_one(mut w, "egg") == 0 && w.ground.items.len() == 1
+        w.herd.arrows.clear()
         w.ground.items.clear()
         assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.len() == 1
         w.ground.items.clear()
@@ -864,5 +866,54 @@ test "sections count what can grow, so random ticks can pass the others by" {
         assert growing_at(w, section) == before + 1
         put(mut w, (3, 0, 3), 0)
         assert growing_at(w, section) == before
+    }
+}
+
+test "a bow shoots one arrow that sticks, is saved, and is picked up once" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        for x in -3i32..4 {
+            for y in 0i32..4 { put(mut w, (x, y, 6), state_of(w, "stone", [])) }
+        }
+        let c = survivor()
+        c.bag.menus[0].stacks[0] = item(w, "bow", 1)
+        c.bag.menus[0].stacks[20] = item(w, "arrow", 2)
+        // barely drawn: nothing flies
+        w.loose(mut c, 0, BOW_DRAW - 1)
+        assert w.herd.arrows.is_empty() && c.bag.menus[0].stacks[20].count == 2
+        w.loose(mut c, 0, BOW_DRAW - 25)
+        assert w.herd.arrows.len() == 1 && c.bag.menus[0].stacks[20].count == 1
+        assert w.herd.arrows[0].crit && damage_of(c.bag.menus[0].stacks[0]) == 1
+        for _ in 0..20 { w.tick_arrows([(0, 0)], []) }
+        assert w.herd.arrows[0].stuck is .Some(_) && !w.herd.arrows[0].crit
+        let batch = w.take_changes()
+        let saved: Vec<marrow.Tag> = []
+        for chunk in batch.chunks {
+            for tag in chunk.ground { saved.push(tag.clone()) }
+        }
+        assert saved.len() == 1
+        let at = (chunk_of(w.herd.arrows[0].x), chunk_of(w.herd.arrows[0].z))
+        w.herd.arrows.clear()
+        w.fill_ground(at, saved)
+        assert w.herd.arrows.len() == 1
+        assert w.herd.arrows[0].stuck is .Some(_)
+        assert w.herd.arrows[0].pickup == PICKUP_YES
+        c.pose.z = w.herd.arrows[0].z
+        c.pose.x = w.herd.arrows[0].x
+        w.collect(mut c)
+        w.collect(mut c)
+        assert w.herd.arrows.is_empty() && c.bag.menus[0].stacks[20].count == 2
+        // and the chunk is saved again without it
+        let batch = w.take_changes()
+        let left: u64 = 0
+        for chunk in batch.chunks { left += chunk.ground.len() }
+        assert !batch.chunks.is_empty() && left == 0
+        // infinity spends no arrow, and only a creative player takes it back
+        let bow = item(w, "bow", 1)
+        enchant(w, mut bow, "infinity", 1)
+        c.bag.menus[0].stacks[0] = move bow
+        c.pose.z = 0.5
+        w.loose(mut c, 0, BOW_DRAW - 25)
+        assert w.herd.arrows.len() == 1 && w.herd.arrows[0].pickup == PICKUP_CREATIVE && c.bag.menus[0].stacks[20].count == 2
     }
 }

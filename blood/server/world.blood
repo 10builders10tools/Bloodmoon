@@ -386,6 +386,7 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
         }
         w.ground.falling = move still
         w.unload_mobs()
+        w.unload_arrows()
         let unloaded: Set<(i32, i32)> = Set.new()
         for at in drop { let _ = unloaded.insert((at.0.to_i32(), at.1.to_i32())) }
         w.pulse.unload(unloaded)

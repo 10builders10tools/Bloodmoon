@@ -1,5 +1,6 @@
-/// Arrows that mobs shoot. Nobody can pick them up.
-// shortcut: they are not saved, save them once players can shoot or pick them up.
+/// Arrows in the air and in blocks, shot by players, mobs and dispensers.
+// shortcut: punch, flame, piercing and the effects of tipped arrows do nothing, and the shooter's own
+// speed is not added. Add each with what it needs.
 namespace server
 
 const ARROW_GRAVITY: f64 = 0.05
@@ -15,6 +16,24 @@ const ARROW_SYNC: i32 = 20
 const ARROW_POWER: f64 = 1.6
 const ARROW_LIFT: f64 = 0.2
 const ARROW_SPREAD: f64 = 0.103365
+/// Ticks a fresh arrow cannot hit whoever shot it, and a stuck one cannot be picked up.
+const ARROW_LEAVES: i32 = 5
+const ARROW_SHAKE: u8 = 7
+const ARROW_HALF: f64 = 0.25
+/// Vanilla's `ProjectileDispenseBehavior` for arrows.
+const SHOT_POWER: f64 = 1.1
+const SHOT_SPREAD: f64 = 0.103365
+/// A player's bow: the spread of one shot, the ticks to a full draw and a player's arrow damage.
+const BOW_SPREAD: f64 = 0.0172275
+const BOW_DRAW: u64 = 72000
+const ARROW_DAMAGE: f64 = 2.0
+const PLAYER_SOUND_SOURCE: i32 = 7
+/// Vanilla's `AbstractArrow.Pickup`.
+const PICKUP_NO: u8 = 0
+const PICKUP_YES: u8 = 1
+const PICKUP_CREATIVE: u8 = 2
+/// Entity data: the flags of an arrow, whose first bit is a critical hit.
+const DATA_ARROW_FLAGS: u8 = 8
 /// Entity data: whether an arrow sticks in something.
 const DATA_IN_GROUND: u8 = 10
 const TYPE_BOOLEAN: u64 = 8
@@ -39,6 +58,14 @@ pub struct Arrow {
     /// Ticks in the block.
     life: i32,
     done: bool,
+    /// What picking it up gives.
+    item: inventory.Stack,
+    pickup: u8,
+    crit: bool,
+    /// Ticks it still shakes after hitting.
+    shake: u8,
+    /// On disk as it is now.
+    kept: bool,
     /// What the players who already see it have to hear.
     news: Vec<std.bytes.Bytes>,
 }
@@ -61,11 +88,10 @@ fn World.shoot(mut w: World, m: Mob, at: Prey) {
     let vy = (dy / length + w.herd.triangle(0.0, ARROW_SPREAD)) * ARROW_POWER
     let vz = (dz / length + w.herd.triangle(0.0, ARROW_SPREAD)) * ARROW_POWER
     let power = w.herd.triangle(2.22, 0.57425)
-    let entity = w.ground.next
-    w.ground.next += 1
-    w.herd.arrows.push(Arrow {
-        entity, type_id, owner: m.entity, shooter: "entity.minecraft.${m.kind.name()}", x: m.x, y: from, z: m.z, vx, vy, vz,
-        power, stuck: .None, time: 0, life: 0, done: false, news: [],
+    let item = w.item_of("arrow") ?? inventory.Stack.empty()
+    w.add_arrow(Arrow {
+        entity: 0, type_id, owner: m.entity, shooter: "entity.minecraft.${m.kind.name()}", x: m.x, y: from, z: m.z, vx, vy, vz,
+        power, stuck: .None, time: 0, life: 0, done: false, item, pickup: PICKUP_NO, crit: false, shake: 0, kept: false, news: [],
     })
     w.sound("entity.skeleton.shoot", m.x, m.y, m.z)
 }
@@ -87,13 +113,17 @@ fn within(x: f64, y: f64, z: f64, at: (f64, f64, f64), half: f64, height: f64) -
 }
 
 /// Hits the first mob or survival player there. `true` when there was one.
-fn World.arrow_hits(mut w: World, one: Arrow, at: (f64, f64, f64), players: Vec<Prey>) -> bool {
+fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: Vec<Prey>) -> bool {
     let speed = std.f64.sqrt(one.vx * one.vx + one.vy * one.vy + one.vz * one.vz)
     let damage = (speed * one.power).ceil().to_f32()
+    if one.crit { damage += (w.herd.chance() * ((damage / 2.0).floor() + 2.0).to_f64()).floor().to_f32() }
+    let young = one.time < ARROW_LEAVES
+    // shortcut: a player who is still safe from the last hit swallows the arrow, vanilla's bounces off.
     for p in players {
         let tall = if p.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
-        if p.attackable && within(at.0, at.1, at.2, (p.x, p.y, p.z), HALF_WIDTH, tall) {
+        if p.attackable && !(young && p.entity == one.owner) && within(at.0, at.1, at.2, (p.x, p.y, p.z), HALF_WIDTH, tall) {
             w.bites.push(Bite { mob: one.owner, name: one.shooter.clone(), target: p.entity, damage, x: at.0 - one.vx, z: at.2 - one.vz, arrow: true })
+            one.done = true
             return true
         }
     }
@@ -105,14 +135,32 @@ fn World.arrow_hits(mut w: World, one: Arrow, at: (f64, f64, f64), players: Vec<
         }
     }
     let .Some(m) = w.herd.mobs.remove(found) else { return false }
-    let _ = m.hurt_by(mut w, .Arrow, damage, .None)
+    let by: Option<Killer> = if one.owner < 0 || one.shooter.starts_with("entity.") {
+        .None
+    } else {
+        .Some(Killer { entity: one.owner, name: one.shooter.clone(), looting: 0, smelts: false })
+    }
+    let hurt = m.hurt_by(mut w, .Arrow, damage, by)
     w.herd.mobs.insert(found, move m)
+    if hurt {
+        one.done = true
+        return true
+    }
+    // it bounces off what cannot be hurt right now, and drops when it has no way left
+    one.vx = one.vx * -0.2
+    one.vy = one.vy * -0.2
+    one.vz = one.vz * -0.2
+    if one.vx * one.vx + one.vy * one.vy + one.vz * one.vz < 0.0000001 {
+        if one.pickup == PICKUP_YES { w.drop(one.item.dup(), (one.x, one.y, one.z), (0.0, 0.0, 0.0), PICKUP_DELAY) }
+        one.done = true
+    }
     true
 }
 
 /// Vanilla's `AbstractArrow.tick`.
 fn World.tick_arrow(mut w: World, mut one: Arrow, players: Vec<Prey>) {
     one.time += 1
+    if one.shake > 0 { one.shake -= 1 }
     if one.stuck is .Some(b) {
         one.life += 1
         if one.life >= ARROW_LIFE { one.done = true }
@@ -123,10 +171,12 @@ fn World.tick_arrow(mut w: World, mut one: Arrow, players: Vec<Prey>) {
             one.vx = 0.0
             one.vy = 0.0
             one.vz = 0.0
+            one.kept = false
             one.news.push(one.grounded())
         }
         return
     }
+    one.kept = false
     let wet = w.fluid(one.x.floor().to_i32(), one.y.floor().to_i32(), one.z.floor().to_i32()) == WATER
     if wet {
         one.vx = one.vx * ARROW_WATER_DRAG
@@ -138,17 +188,16 @@ fn World.tick_arrow(mut w: World, mut one: Arrow, players: Vec<Prey>) {
     let part = 1.0 / steps.to_f64()
     for _ in 0..steps {
         let next = (one.x + one.vx * part, one.y + one.vy * part, one.z + one.vz * part)
-        // Unloaded land: it is gone, not flying through it.
-        if w.block(next.0.floor().to_i32(), 0, next.2.floor().to_i32()) is .None {
-            one.done = true
-            return
-        }
+        // it waits at the edge of unloaded land
+        if w.block(next.0.floor().to_i32(), 0, next.2.floor().to_i32()) is .None { return }
         if w.solid_at(next.0, next.1, next.2) is .Some(b) {
             // It stops short, and keeps the way to the block in its speed.
             one.stuck = .Some(b)
             one.vx = next.0 - one.x
             one.vy = next.1 - one.y
             one.vz = next.2 - one.z
+            one.shake = ARROW_SHAKE
+            one.crit = false
             one.news.push(position_sync(one.entity, (one.x, one.y, one.z), true))
             one.news.push(motion(one.entity, (0.0, 0.0, 0.0)))
             one.news.push(one.grounded())
@@ -158,10 +207,7 @@ fn World.tick_arrow(mut w: World, mut one: Arrow, players: Vec<Prey>) {
         one.x = next.0
         one.y = next.1
         one.z = next.2
-        if w.arrow_hits(one, next, players) {
-            one.done = true
-            return
-        }
+        if w.arrow_hits(mut one, next, players) { return }
     }
     if !wet {
         one.vx = one.vx * ARROW_DRAG
@@ -176,16 +222,211 @@ fn World.tick_arrow(mut w: World, mut one: Arrow, players: Vec<Prey>) {
     }
 }
 
-/// Moves the arrows near players. The others are dropped.
+/// Moves the arrows near players. The others wait.
 fn World.tick_arrows(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey>) {
     if w.herd.arrows.is_empty() { return }
     let left: Vec<Arrow> = []
     for one in move std.mem.replace(mut w.herd.arrows, []) {
-        if !near_any((chunk_of(one.x), chunk_of(one.z)), centers) { continue }
-        w.tick_arrow(mut one, players)
+        let here = (chunk_of(one.x), chunk_of(one.z))
+        if near_any(here, centers) { w.tick_arrow(mut one, players) }
+        let there = (chunk_of(one.x), chunk_of(one.z))
+        // both lands change for the disk, so one save has it in one of them
+        if one.done || there.0 != here.0 || there.1 != here.1 { w.touch(here) }
         if !one.done { left.push(move one) }
     }
     w.herd.arrows = move left
+}
+
+fn World.add_arrow(mut w: World, move one: Arrow) {
+    one.entity = w.ground.next
+    w.ground.next += 1
+    w.herd.arrows.push(move one)
+}
+
+/// An arrow of `item` out of a dispenser at `at` that faces `d`.
+fn World.shoot_arrow(mut w: World, at: (i32, i32, i32), d: (i32, i32, i32), item: inventory.Stack) -> bool {
+    let .Some(type_id) = w.entity_type(w.arrow_kind(item)) else { return false }
+    let (dx, dy, dz) = (d.0.to_f64(), d.1.to_f64(), d.2.to_f64())
+    let vx = (dx + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
+    let vy = (dy + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
+    let vz = (dz + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
+    w.add_arrow(Arrow {
+        entity: 0, type_id, owner: -1, shooter: "entity.minecraft.arrow", x: at.0.to_f64() + 0.5 + 0.7 * dx,
+        y: at.1.to_f64() + 0.6 + 0.7 * dy, z: at.2.to_f64() + 0.5 + 0.7 * dz, vx, vy, vz, power: ARROW_DAMAGE,
+        stuck: .None, time: 0, life: 0, done: false, item: item.with_count(1), pickup: PICKUP_YES, crit: false, shake: 0,
+        kept: false, news: [],
+    })
+    true
+}
+
+fn World.arrow_kind(w: World, item: inventory.Stack) -> str {
+    if w.items.menus.items.list[item.item].name == "spectral_arrow" { "spectral_arrow" } else { "arrow" }
+}
+
+fn World.is_arrow(w: World, s: inventory.Stack) -> bool {
+    if s.is_empty() { return false }
+    let name = w.items.menus.items.list[s.item].name.clone()
+    name == "arrow" || name == "spectral_arrow" || name == "tipped_arrow"
+}
+
+/// The slot a bow takes its arrow from: the offhand, the main hand, then the inventory in order.
+fn World.arrow_slot(w: World, c: Conn) -> Option<u64> {
+    let menu = c.bag.top()
+    if w.is_arrow(c.bag.menus[menu].stacks[inventory.OFFHAND]) { return .Some(inventory.OFFHAND) }
+    let selected = c.bag.selected()
+    if w.is_arrow(c.bag.menus[menu].stacks[selected]) { return .Some(selected) }
+    for slot in 0..FIRST_ARMOR {
+        if w.is_arrow(c.bag.menus[menu].stacks[slot]) { return .Some(slot) }
+    }
+    .None
+}
+
+/// Vanilla's `BowItem.releaseUsing`, with `left` of the ticks of use.
+fn World.loose(mut w: World, mut c: Conn, hand: i32, left: u64) {
+    let held = BOW_DRAW.saturating_sub(left)
+    let t = std.num.min(held, 20u64).to_u32().to_f64() / 20.0
+    let power = std.num.min((t * t + t * 2.0) / 3.0, 1.0)
+    if power < 0.1 { return }
+    let creative = c.vitals.mode == .Creative
+    let slot = w.arrow_slot(c)
+    let item = if slot is .Some(at) {
+        c.bag.menus[c.bag.top()].stacks[at].with_count(1)
+    } else if creative {
+        w.item_of("arrow") ?? inventory.Stack.empty()
+    } else {
+        return
+    }
+    if item.is_empty() { return }
+    let .Some(type_id) = w.entity_type(w.arrow_kind(item)) else { return }
+    let bow = c.bag.held(hand)
+    let endless = w.survival.level(bow, "infinity") > 0 && w.items.menus.items.list[item.item].name == "arrow"
+    let level = w.survival.level(bow, "power")
+    let damage = ARROW_DAMAGE + if level > 0 { level.to_u32().to_f64() * 0.5 + 0.5 } else { 0.0 }
+    if !creative && !endless && slot is .Some(at) {
+        let menu = c.bag.top()
+        c.bag.menus[menu].stacks[at].shrink(1)
+        c.bag.menus[menu].refresh(w.items.menus)
+    }
+    let turn = TURN / 360.0
+    let (yaw, pitch) = (c.pose.yaw.to_f64() * turn, c.pose.pitch.to_f64() * turn)
+    let vx = (-std.f64.sin(yaw) * std.f64.cos(pitch) + w.herd.triangle(0.0, BOW_SPREAD)) * power * 3.0
+    let vy = (-std.f64.sin(pitch) + w.herd.triangle(0.0, BOW_SPREAD)) * power * 3.0
+    let vz = (std.f64.cos(yaw) * std.f64.cos(pitch) + w.herd.triangle(0.0, BOW_SPREAD)) * power * 3.0
+    let eyes = if c.pose.sneaking { SNEAKING_EYES } else { EYES }
+    w.add_arrow(Arrow {
+        entity: 0, type_id, owner: c.entity, shooter: c.name.clone(), x: c.pose.x, y: c.pose.y + eyes - 0.1, z: c.pose.z,
+        vx, vy, vz, power: damage, stuck: .None, time: 0, life: 0, done: false, item,
+        pickup: if creative || endless { PICKUP_CREATIVE } else { PICKUP_YES }, crit: power >= 1.0, shake: 0, kept: false, news: [],
+    })
+    wear(mut c, mut w, c.bag.hand_slot(hand), 1)
+    let pitch = (1.0 / (w.roll() * 0.4 + 1.2)) + power.to_f32() * 0.5
+    w.noise(w.sound_ids.lookup("entity.arrow.shoot") ?? -1, (c.pose.x, c.pose.y, c.pose.z), PLAYER_SOUND_SOURCE, 1.0, pitch, -1)
+}
+
+/// Gives the player the arrows they touch that are stuck.
+fn World.collect_arrows(mut w: World, mut c: Conn) {
+    if w.herd.arrows.is_empty() { return }
+    let height = if c.pose.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+    let reach = HALF_WIDTH + 1.0 + ARROW_HALF
+    let left: Vec<Arrow> = []
+    for one in move std.mem.replace(mut w.herd.arrows, []) {
+        let (dx, dz) = (one.x - c.pose.x, one.z - c.pose.z)
+        let touches = one.stuck is .Some(_) && one.shake == 0 && dx * dx < reach * reach && dz * dz < reach * reach
+            && one.y + 2.0 * ARROW_HALF > c.pose.y - 0.5 && one.y < c.pose.y + height + 0.5
+        let taken = false
+        if touches && one.pickup == PICKUP_CREATIVE { taken = c.vitals.mode == .Creative }
+        if touches && one.pickup == PICKUP_YES {
+            let rest = one.item.dup()
+            c.bag.menus[c.bag.top()].give(mut rest, w.items.menus)
+            taken = rest.is_empty()
+        }
+        if !taken {
+            left.push(move one)
+            continue
+        }
+        let body = std.bytes.Bytes.new()
+        let took = vascular.TakeItem { collected: one.entity.to_i32(), collector: c.entity.to_i32(), count: 1 }
+        took.encode_out_play_take_item_entity(mut body)
+        w.tell_near(one.x, one.z, move body, -1)
+        w.touch((chunk_of(one.x), chunk_of(one.z)))
+    }
+    w.herd.arrows = move left
+}
+
+/// Forgets the arrows whose chunk was dropped. They are on disk.
+fn World.unload_arrows(mut w: World) {
+    let left: Vec<Arrow> = []
+    for one in move std.mem.replace(mut w.herd.arrows, []) {
+        if w.columns.contains(chunk_key((chunk_of(one.x), chunk_of(one.z)))) { left.push(move one) }
+    }
+    w.herd.arrows = move left
+}
+
+/// The arrows of the chunks about to be saved, added to their entities.
+fn World.save_arrows(mut w: World, mut ground: Map<u64, Vec<marrow.Tag>>) {
+    for i in 0..w.herd.arrows.len() {
+        let chunk = chunk_key((chunk_of(w.herd.arrows[i].x), chunk_of(w.herd.arrows[i].z)))
+        let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
+        if !edited { continue }
+        let list = ground.remove(chunk) ?? []
+        list.push(w.arrow_tag(w.herd.arrows[i]))
+        ground.insert(chunk, move list)
+        w.herd.arrows[i].kept = true
+    }
+}
+
+fn World.arrow_tag(w: World, one: Arrow) -> marrow.Tag {
+    let place: Vec<marrow.Tag> = [.Double(one.x), .Double(one.y), .Double(one.z)]
+    let speed: Vec<marrow.Tag> = [.Double(one.vx), .Double(one.vy), .Double(one.vz)]
+    let fields: Vec<marrow.Field> = [
+        field("id", .Str("$NAMESPACE${w.arrow_kind(one.item)}")), field("Pos", .List(place)), field("Motion", .List(speed)),
+        field("item", .Compound(w.items.item_fields(one.item))), field("pickup", .Byte(one.pickup.to_i8())),
+        field("damage", .Double(one.power)), field("crit", .Byte(if one.crit { 1 } else { 0 })),
+        field("life", .Short(one.life.to_i16())), field("shake", .Byte(one.shake.to_i8())),
+        field("inGround", .Byte(if one.stuck is .Some(_) { 1 } else { 0 })),
+    ]
+    .Compound(fields)
+}
+
+/// A number saved as a byte or a short, 0 when it is not there.
+fn small_field(fields: Vec<marrow.Field>, name: str) -> i32 {
+    let .Some(i) = marrow.find_field(fields, name) else { return 0 }
+    match fields[i].tag {
+        .Byte(v) => v.to_i32(),
+        .Short(v) => v.to_i32(),
+        _ => 0,
+    }
+}
+
+/// Puts a saved arrow of the chunk `at` back. `false` when the entity is something else.
+fn World.fill_arrow(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> bool {
+    let kind = without_namespace(text_field(fields, "id"))
+    if kind != "arrow" && kind != "spectral_arrow" { return false }
+    let .Some(type_id) = w.entity_type(kind) else { return true }
+    let .Some(place) = doubles(fields, "Pos") else { return true }
+    if chunk_of(place.0) != at.0 || chunk_of(place.2) != at.1 { return true }
+    let speed = doubles(fields, "Motion") ?? (0.0, 0.0, 0.0)
+    let item = w.item_of("arrow") ?? inventory.Stack.empty()
+    if marrow.find_field(fields, "item") is .Some(i) {
+        if fields[i].tag is .Compound(saved) { item = w.items.item_from(saved) catch { _ => item.dup() } }
+    }
+    if item.is_empty() { return true }
+    let power = ARROW_DAMAGE
+    if marrow.find_field(fields, "damage") is .Some(i) {
+        if fields[i].tag is .Double(d) && d.is_finite() { power = std.num.clamp(d, 0.0, 1000.0) }
+    }
+    // the speed of a stuck arrow is the way to the block it is in
+    let stuck: Option<(i32, i32, i32)> = .None
+    if byte_field(fields, "inGround") { stuck = w.solid_at(place.0 + speed.0, place.1 + speed.1, place.2 + speed.2) }
+    w.add_arrow(Arrow {
+        entity: 0, type_id, owner: -1, shooter: "entity.minecraft.arrow", x: place.0, y: place.1, z: place.2,
+        vx: std.num.clamp(speed.0, -10.0, 10.0), vy: std.num.clamp(speed.1, -10.0, 10.0), vz: std.num.clamp(speed.2, -10.0, 10.0),
+        power, stuck, time: ARROW_LEAVES, life: std.num.clamp(small_field(fields, "life"), 0, ARROW_LIFE), done: false,
+        item, pickup: std.num.clamp(small_field(fields, "pickup"), 0, 2).to_u64().to_u8(),
+        crit: byte_field(fields, "crit"), shake: std.num.clamp(small_field(fields, "shake"), 0, 7).to_u64().to_u8(),
+        kept: true, news: [],
+    })
+    true
 }
 
 fn Arrow.appear(one: Arrow) -> std.bytes.Bytes {
@@ -206,6 +447,9 @@ fn Arrow.grounded(one: Arrow) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
     vascular.put_var(mut body, one.entity.to_i32())
+    body.push_byte(DATA_ARROW_FLAGS)
+    put_varint(mut body, TYPE_BYTE)
+    body.push_byte(if one.crit { 1 } else { 0 })
     body.push_byte(DATA_IN_GROUND)
     put_varint(mut body, TYPE_BOOLEAN)
     body.push_byte(if one.stuck is .Some(_) { 1 } else { 0 })
