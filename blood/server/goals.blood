@@ -14,7 +14,7 @@ const HEAD_MOST: f32 = 75.0
 const STUCK_EVERY: i32 = 100
 
 @derive(Copy, Eq)
-pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Leap, Stroll, LookAtPlayer, LookAround }
+pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Leap, Swell, Stroll, LookAtPlayer, LookAround }
 
 @derive(Copy)
 struct Rule {
@@ -121,6 +121,12 @@ pub fn Brain.new(kind: Kind) -> Brain {
     } else if kind == .Spider {
         [
             Rule { priority: 1, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 3, flags: JUMP_FLAG | MOVE_FLAG, goal: .Leap },
+            Rule { priority: 4, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 5, flags: MOVE_FLAG, goal: .Stroll },
+            Rule { priority: 6, flags: LOOK_FLAG, goal: .LookAtPlayer }, Rule { priority: 6, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
+        ]
+    } else if kind == .Creeper {
+        [
+            Rule { priority: 1, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 2, flags: MOVE_FLAG, goal: .Swell },
             Rule { priority: 4, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 5, flags: MOVE_FLAG, goal: .Stroll },
             Rule { priority: 6, flags: LOOK_FLAG, goal: .LookAtPlayer }, Rule { priority: 6, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
         ]
@@ -274,7 +280,7 @@ pub fn tempting(data: bloodmoon_data.Data, menus: inventory.Items, main: invento
 }
 
 fn tempt_bit(kind: Kind) -> u8 {
-    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0 }
+    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0 }
 }
 
 /// The nearest player in range holding what draws this mob.
@@ -377,7 +383,7 @@ fn World.attack_tick(mut w: World, mut m: Mob, players: Vec<Prey>) {
         m.brain.moving = 1
     }
     m.brain.hit_wait = std.num.max(m.brain.hit_wait - 1, 0)
-    if m.brain.hit_wait == 0 && in_melee(m, p) && w.sees_player(m, p) {
+    if m.brain.hit_wait == 0 && m.kind != .Creeper && in_melee(m, p) && w.sees_player(m, p) {
         m.brain.hit_wait = ATTACK_EVERY
         let body = std.bytes.Bytes.new()
         vascular.Animate { entity_id: m.entity.to_i32(), action: 0 }.encode_out_play_animate(mut body)
@@ -440,6 +446,17 @@ fn World.brightness(w: World, m: Mob) -> u8 {
     std.num.max(w.light.light(solar.BLOCK, x, y, z) ?? 0, std.num.max(w.light.light(solar.SKY, x, y, z) ?? 15, dark) - dark)
 }
 
+/// How near a target starts a creeper's fuse, and how far stops it, squared.
+const SWELL_NEAR: f64 = 9.0
+const SWELL_FAR: f64 = 49.0
+
+fn primes(m: Mob, players: Vec<Prey>) -> bool {
+    if m.swelling > 0 { return true }
+    let .Some(p) = quarry(m, players) else { return false }
+    let d = distance_to(m, p.x, p.y, p.z)
+    d * d < SWELL_NEAR
+}
+
 /// Ten places around for one out of the sky's light.
 fn World.shade_near(mut w: World, m: Mob) -> Option<(i32, i32, i32)> {
     for _ in 0..10 {
@@ -457,6 +474,7 @@ fn give_up(mut m: Mob, goal: Goal) {
     if goal == .Stroll || goal == .Attack || goal == .Panic || goal == .Tempt || goal == .FleeSun || goal == .Bow { m.brain.stop() }
     if goal == .Tempt { m.brain.calm = CALM_TICKS }
     if goal == .Attack || goal == .Bow { m.aggressive = false }
+    if goal == .Swell { m.swelling = -1 }
     if goal == .Bow {
         m.brain.seen = 0
         m.brain.draw = -1
@@ -504,6 +522,7 @@ fn World.can_start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) -> 
             let d = distance_to(m, p.x, p.y, p.z)
             d * d >= LEAP_NEAR && d * d <= LEAP_FAR && m.ground && w.herd.below(3) == 0
         }
+        .Swell => primes(m, players),
         .Stroll => {
             // Asked every other tick, so half of vanilla's one in 120.
             if m.idle >= 100 || w.herd.below(60) != 0 { return false }
@@ -545,6 +564,7 @@ fn World.start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
         }
         .Tempt => {}
         .Bow => m.aggressive = true,
+        .Swell => m.brain.stop(),
         .Leap => {
             let .Some(p) = quarry(m, players) else { return }
             let (dx, dz) = (p.x - m.x, p.z - m.z)
@@ -589,6 +609,7 @@ fn keeps_on(m: Mob, goal: Goal, players: Vec<Prey>, swimming: bool) -> bool {
         .FleeSun => m.brain.walking(),
         .Bow => quarry(m, players) is .Some(_) || m.brain.walking(),
         .Leap => !m.ground,
+        .Swell => primes(m, players),
         .LookAtPlayer => {
             let .Some(p) = player_in(players, m.brain.watched) else { return false }
             distance_to(m, p.x, p.y, p.z) <= range_of(m.kind) && m.brain.look_time > 0
@@ -611,6 +632,13 @@ fn World.pursue(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
         .Stroll => {}
         .FleeSun => {}
         .Leap => {}
+        .Swell => {
+            let lit = if quarry(m, players) is .Some(p) {
+                let d = distance_to(m, p.x, p.y, p.z)
+                d * d <= SWELL_FAR && w.sees_player(m, p)
+            } else { false }
+            m.swelling = if lit { 1 } else { -1 }
+        }
         .Bow => w.bow_tick(mut m, players),
         .LookAtPlayer => {
             if player_in(players, m.brain.watched) is .Some(p) {
@@ -661,7 +689,7 @@ fn World.select(mut w: World, mut m: Mob, players: Vec<Prey>) {
     }
     for i in 0..m.brain.rules.len() {
         let goal = m.brain.rules[i].goal
-        let always = goal == .Float || goal == .Attack || goal == .Bow || goal == .LookAround
+        let always = goal == .Float || goal == .Attack || goal == .Bow || goal == .Swell || goal == .LookAround
         if (m.brain.running & (1u32 << i.to_u32())) != 0 && (full || always) { w.pursue(mut m, goal, players) }
     }
 }

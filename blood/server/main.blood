@@ -377,6 +377,7 @@ fn serve(
             // After the hits, so a mob that dies and what it drops are saved together.
             world.tick_mobs(centers(clients), prey(clients, world))
             maul(mut clients, mut world)
+            explosions(mut clients, mut world)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
                 if client.conn.state == .Play { client.conn.bag.sync(world.boxes, world.items, mut client.conn.outbox, client.conn.compressed) }

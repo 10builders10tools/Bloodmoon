@@ -1,0 +1,197 @@
+/// Explosions, as vanilla's `ServerExplosion`: what they break, drop, hurt and push.
+namespace server
+
+/// How far a ray goes a step, and the strength it loses doing so.
+const RAY_STEP: f64 = 0.3
+const RAY_LOSS: f64 = 0.22500001
+/// Drops of an explosion merge up to this many in a stack.
+const BLAST_STACK: u64 = 16
+/// Vanilla's `explosion_emitter` particle.
+const EMITTER_PARTICLE: i32 = 29
+
+/// One explosion waiting for the players to be at hand.
+pub struct Blast {
+    /// The mob that blew up, and the key of its name.
+    mob: i64,
+    name: str,
+    x: f64,
+    y: f64,
+    z: f64,
+    radius: f32,
+}
+
+/// The blocks the rays from the centre are strong enough to break.
+// shortcut: TNT stays where it is, prime it once there is primed TNT.
+fn World.blown(mut w: World, blast: Blast) -> Vec<(i32, i32, i32)> {
+    let seen: Set<i64> = Set.new()
+    let out: Vec<(i32, i32, i32)> = []
+    for i in 0i32..16 {
+        for j in 0i32..16 {
+            for k in 0i32..16 {
+                if i != 0 && i != 15 && j != 0 && j != 15 && k != 0 && k != 15 { continue }
+                let (dx, dy, dz) = (i.to_f64() / 15.0 * 2.0 - 1.0, j.to_f64() / 15.0 * 2.0 - 1.0, k.to_f64() / 15.0 * 2.0 - 1.0)
+                let length = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+                let power = blast.radius.to_f64() * (0.7 + w.ground.chance() * 0.6)
+                let (x, y, z) = (blast.x, blast.y, blast.z)
+                while power > 0.0 {
+                    let at = (x.floor().to_i32(), y.floor().to_i32(), z.floor().to_i32())
+                    let .Some(state) = w.block(at.0, at.1, at.2) else { break }
+                    let block = w.data.states[state.to_u64()].block.to_u64()
+                    let wet = w.fluid(at.0, at.1, at.2) != 0
+                    if state != 0 || wet {
+                        let resistance = std.f32.max(w.data.blocks[block].blast_resistance, if wet { 100.0 } else { 0.0 })
+                        power -= (resistance.to_f64() + 0.3) * 0.3
+                    }
+                    if power > 0.0 && state != 0 && w.data.blocks[block].name != "tnt" && seen.insert(pack_position(at.0, at.1, at.2)) { out.push(at) }
+                    x += dx / length * RAY_STEP
+                    y += dy / length * RAY_STEP
+                    z += dz / length * RAY_STEP
+                    power -= RAY_LOSS
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Breaks the blocks. Containers spill as their block goes, the blocks themselves drop by chance.
+fn World.blow_up(mut w: World, blast: Blast, blocks: Vec<(i32, i32, i32)>) {
+    // In random order, as vanilla.
+    let order: Vec<(i32, i32, i32)> = []
+    for at in blocks {
+        order.push(at)
+        let other = std.num.min((w.ground.chance() * order.len().to_f64()).to_u64(), order.len() - 1)
+        let last = order.len() - 1
+        let moved = order[other]
+        order[last] = moved
+        order[other] = at
+    }
+    let stacks: Vec<inventory.Stack> = []
+    let places: Vec<(i32, i32, i32)> = []
+    for at in order {
+        let state = w.block(at.0, at.1, at.2) ?? 0
+        let drops = w.loot_of(at, state, inventory.Stack.empty(), blast.radius)
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        if !w.pulse.break_block(seen, placing.Pos { x: at.0, y: at.1, z: at.2 }) { continue }
+        w.settle()
+        for one in move drops {
+            let rest = one
+            for i in 0..stacks.len() {
+                if !rest.is_empty() && stacks[i].same(rest) && stacks[i].count + rest.count <= BLAST_STACK {
+                    stacks[i].count += rest.count
+                    rest.count = 0
+                }
+            }
+            if !rest.is_empty() {
+                stacks.push(rest.dup())
+                places.push(at)
+            }
+        }
+    }
+    for i in 0..stacks.len() { w.pop(places[i], stacks[i].dup()) }
+}
+
+/// How much of a box the centre sees, from 0 to 1.
+fn World.exposed(w: World, blast: Blast, feet: (f64, f64, f64), half: f64, height: f64) -> f64 {
+    let (xs, ys) = (1.0 / (half * 4.0 + 1.0), 1.0 / (height * 2.0 + 1.0))
+    let off = (1.0 - (1.0 / xs).floor() * xs) / 2.0
+    let hits = 0u64
+    let count = 0u64
+    let a: f64 = 0.0
+    while a <= 1.0 {
+        let b: f64 = 0.0
+        while b <= 1.0 {
+            let c: f64 = 0.0
+            while c <= 1.0 {
+                let from = (feet.0 - half + a * half * 2.0 + off, feet.1 + b * height, feet.2 - half + c * half * 2.0 + off)
+                if w.sees(from, (blast.x, blast.y, blast.z)) { hits += 1 }
+                count += 1
+                c += xs
+            }
+            b += ys
+        }
+        a += xs
+    }
+    hits.to_f64() / count.to_f64()
+}
+
+/// What an explosion does to a body: the damage, and the speed it adds.
+fn World.impact(w: World, blast: Blast, feet: (f64, f64, f64), half: f64, height: f64, eyes: f64) -> Option<(f32, (f64, f64, f64))> {
+    let across = blast.radius.to_f64() * 2.0
+    let (dx, dy, dz) = (feet.0 - blast.x, feet.1 - blast.y, feet.2 - blast.z)
+    let far = std.f64.sqrt(dx * dx + dy * dy + dz * dz) / across
+    if far > 1.0 { return .None }
+    let seen = w.exposed(blast, feet, half, height)
+    let power = (1.0 - far) * seen
+    let damage = ((power * power + power) / 2.0 * 7.0 * across + 1.0).to_f32()
+    let up = dy + eyes
+    let length = std.num.max(std.f64.sqrt(dx * dx + up * up + dz * dz), 0.000001)
+    .Some((damage, (dx / length * power, up / length * power, dz / length * power)))
+}
+
+/// Hurts and pushes the mobs, then takes the blocks.
+fn World.explode(mut w: World, blast: Blast) {
+    // What breaks is settled before anything is hurt, and seen with the blocks still there.
+    let blocks = w.blown(blast)
+    let ids: Vec<i64> = []
+    for id in w.herd.mobs.keys_view() { ids.push(id) }
+    for id in ids {
+        let .Some(m) = w.herd.mobs.remove(id) else { continue }
+        if m.alive() && w.impact(blast, (m.x, m.y, m.z), m.width / 2.0, m.height, m.eyes) is .Some(hit) {
+            let _ = m.hurt_by(mut w, .Explosion, hit.0, .None)
+            m.vx += hit.1.0
+            m.vy += hit.1.1
+            m.vz += hit.1.2
+        }
+        w.herd.mobs.insert(id, move m)
+    }
+    w.blow_up(blast, blocks)
+    // The blast and what it left reach the disk soon, and together.
+    w.save_soon = true
+}
+
+/// What a client hears of a blast, and the speed it adds to their player.
+fn World.boom(w: World, blast: Blast, push: Option<(f64, f64, f64)>) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_EXPLODE)
+    for v in [blast.x, blast.y, blast.z] { put_f64(mut body, v) }
+    body.push_u32_be(blast.radius.to_bits())
+    body.push_u32_be(0)
+    if push is .Some(p) {
+        body.push_byte(1)
+        for v in [p.0, p.1, p.2] { put_f64(mut body, v) }
+    } else {
+        body.push_byte(0)
+    }
+    vascular.put_var(mut body, EMITTER_PARTICLE)
+    let sound = vascular.Sound { id: w.sound_ids.lookup("entity.generic.explode") ?? 0, name: "", range: .None }
+    sound.put(mut body)
+    // No pieces of blocks fly.
+    vascular.put_var(mut body, 0)
+    body
+}
+
+/// Applies this tick's explosions, now that the players are at hand.
+pub fn explosions(mut clients: Map<i32, Client>, mut w: World) {
+    for blast in std.mem.replace(mut w.blasts, []) {
+        // Players first: the blocks still shield them.
+        for fd in fds(clients) {
+            let .Some(one) = clients.remove(fd) else { continue }
+            if one.conn.state == .Play && !one.conn.closing {
+                let at = one.conn.pose
+                let tall = if at.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+                let hit: Option<(f32, (f64, f64, f64))> = if one.conn.vitals.dead() { .None } else { w.impact(blast, (at.x, at.y, at.z), HALF_WIDTH, tall, if at.sneaking { SNEAKING_EYES } else { EYES }) }
+                let push: Option<(f64, f64, f64)> = .None
+                if hit is .Some(h) {
+                    let by = Killer { entity: blast.mob, name: blast.name.clone(), looting: 0, smelts: false }
+                    let _ = hurt_by(mut one.conn, mut w, .Explosion, h.0, .Some(move by))
+                    if !(one.conn.vitals.mode == .Creative && one.conn.flying) { push = .Some(h.1) }
+                }
+                let (dx, dz) = (at.x - blast.x, at.z - blast.z)
+                if dx * dx + dz * dz < 4096.0 { send(mut one.conn, w.boom(blast, push)) }
+            }
+            clients.insert(fd, move one)
+        }
+        w.explode(blast)
+    }
+}

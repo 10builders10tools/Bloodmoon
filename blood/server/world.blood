@@ -67,6 +67,8 @@ pub struct World {
     herd: Herd,
     /// Mobs' hits of this tick, for the players.
     bites: Vec<Bite>,
+    /// Explosions of this tick.
+    blasts: Vec<Blast>,
     /// The path type of every block state.
     path_types: Vec<u8>,
     /// Sound ids by name, so that making one does not search the list.
@@ -104,7 +106,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
         if data.entities[i].name == "falling_block" { falling_kind = i.to_u32().to_i32() }
     }
     World {
-        path_types, sound_ids, herd: Herd.new(), bites: [], random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        path_types, sound_ids, herd: Herd.new(), bites: [], blasts: [], random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
