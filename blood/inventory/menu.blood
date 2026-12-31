@@ -26,7 +26,7 @@ pub fn Mode.from_wire(n: u64) -> Option<Mode> {
 pub enum Kind { Player, Crafting, Chest, Furnace }
 
 @derive(Copy, Eq)
-pub enum SlotKind { Normal, Armor { equip: Equip }, Fuel, Output, Result }
+pub enum SlotKind { Box, Normal, Armor { equip: Equip }, Fuel, Output, Result }
 
 @derive(Copy)
 pub struct Slot { pub at: u64, pub kind: SlotKind }
@@ -109,6 +109,15 @@ pub fn Menu.chest(size: u64) -> Menu {
     m
 }
 
+/// A chest whose own slots take no shulker box.
+pub fn Menu.shulker(size: u64) -> Menu {
+    let n = std.num.clamp(size, 1, 54)
+    let m = blank(.Chest, n)
+    for i in 0..n { m.add(PLAYER_SIZE + i, .Box) }
+    m.add_player()
+    m
+}
+
 /// Input, fuel, output. `cooker` is smelting, blasting or smoking.
 pub fn Menu.furnace(cooker: Cooker) -> Menu {
     let m = blank(.Furnace, 3)
@@ -156,6 +165,8 @@ pub fn Menu.set(mut m: Menu, i: u64, move s: Stack, rules: Rules) {
 fn can_insert(kind: SlotKind, s: Stack, items: Items) -> bool {
     match kind {
         .Normal => true,
+        // no shulker box goes into a shulker box
+        .Box => !items.list[s.item].name.ends_with("shulker_box"),
         .Armor { equip } => {
             let (want, player) = s.equip(items)
             want == equip && player

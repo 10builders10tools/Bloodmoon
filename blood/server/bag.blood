@@ -106,6 +106,33 @@ pub fn ItemRules.to_wire(rules: ItemRules, s: inventory.Stack) -> vascular.Slot 
     out
 }
 
+/// The `container` component of stacks as the protocol writes it, up to the last filled slot.
+pub fn ItemRules.pack(rules: ItemRules, stacks: Vec<inventory.Stack>) -> Vec<u8> {
+    let used: u64 = 0
+    for i in 0..stacks.len() { if !stacks[i].is_empty() { used = i + 1 } }
+    let out = std.bytes.Bytes.new()
+    put_varint(mut out, used)
+    for i in 0..used {
+        out.push_byte(if stacks[i].is_empty() { 0 } else { 1 })
+        if !stacks[i].is_empty() { rules.to_wire(stacks[i]).put_template(mut out) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `size` slots holding what `data` lists; an item that cannot be read ends the list.
+pub fn ItemRules.unpack(rules: ItemRules, data: Vec<u8>, size: u64) -> Vec<inventory.Stack> {
+    let stacks = Vec.filled(size, inventory.Stack.empty())
+    let r = std.bytes.Reader.new(data.view_of())
+    let used = vascular.get_count(mut r, size) catch { _ => return stacks }
+    for i in 0..used {
+        let there = vascular.get_bool(mut r) catch { _ => return stacks }
+        if !there { continue }
+        let slot = vascular.Slot.get_template(mut r) catch { _ => return stacks }
+        if rules.from_wire(slot) is .Some(one) { stacks[i] = one }
+    }
+    stacks
+}
+
 /// Whether what the client guessed is the stack that is really there. Component values come as
 /// hashes, so a stack with any counts as unknown and is sent again.
 fn guessed(guess: Option<vascular.HashedStack>, real: inventory.Stack) -> bool {

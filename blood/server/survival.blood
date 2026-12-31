@@ -317,13 +317,6 @@ pub fn use_up(mut c: Conn, mut w: World, hand: i32) {
     c.bag.menus[menu].refresh(w.items.menus)
 }
 
-/// An item that holds others cannot be placed in survival: its contents would be gone.
-// shortcut: shulker boxes keep nothing yet; give them a window, then pass the contents on.
-pub fn holds_items(s: inventory.Stack) -> bool {
-    for p in s.patch { if p.name == "minecraft:container" && !p.removed { return true } }
-    false
-}
-
 fn start_using(mut c: Conn, w: World, hand: i32) {
     if c.vitals.using is .Some(_) || c.bag.window != 0 || hand < 0 || hand > 1 { return }
     let s = c.bag.held(hand)
@@ -969,6 +962,8 @@ fn World.pop(mut w: World, at: (i32, i32, i32), stack: inventory.Stack) {
 
 /// The drops of the block that is at `at` as `state`, broken with `tool`.
 fn World.drop_loot(mut w: World, at: (i32, i32, i32), state: u16, tool: inventory.Stack) {
+    // a box with things in it drops with them, from `World.set`
+    if w.unboxed.contains(at) || w.filled_shulker(at, state) { return }
     let scene = Scene {
         state, above: w.block(at.0, at.1 + 1, at.2) ?? 0, below: w.block(at.0, at.1 - 1, at.2) ?? 0,
         tool: if tool.is_empty() { "" } else { w.items.menus.items.list[tool.item].name.clone() },

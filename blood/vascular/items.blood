@@ -57,10 +57,27 @@ pub fn Slot.put(p: Slot, mut out: std.bytes.Bytes) {
     put_components(p.added, p.removed, mut out)
 }
 
+/// A stack inside another one: the item comes before the count.
+pub fn Slot.put_template(p: Slot, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.item)
+    put_var(mut out, p.count)
+    put_components(p.added, p.removed, mut out)
+}
+
+pub fn Slot.get_template(mut r: std.bytes.Reader) -> Slot fails { Bad } {
+    let item = get_var(mut r)?
+    let count = get_enum(mut r, 255)?
+    get_stack(count, item, mut r)?
+}
+
 pub fn Slot.get(mut r: std.bytes.Reader) -> Slot fails { Bad } {
     let count = get_enum(mut r, 255)?
     if count == 0 { return Slot.empty() }
     let item = get_var(mut r)?
+    get_stack(count, item, mut r)?
+}
+
+fn get_stack(count: i32, item: i32, mut r: std.bytes.Reader) -> Slot fails { Bad } {
     let adds = get_count(mut r, MAX_COMPONENTS)?
     let removes = get_count(mut r, MAX_COMPONENTS)?
     if adds + removes > MAX_COMPONENTS { fail bad(r) }

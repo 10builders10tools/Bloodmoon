@@ -73,6 +73,7 @@ fn World.is_bare(w: World, parts: Vec<(i32, i32, i32)>) -> bool {
 fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.Stack, side: u8) -> bool {
     w.make_boxes(parts)
     let furnace = w.is_furnace(parts[0])
+    if w.opens(parts[0]) == .Shulker && w.is_shulker_item(stack.item) { return false }
     let bare = w.is_bare(parts)
     let moved = false
     for p in parts {
@@ -303,6 +304,21 @@ fn World.dispense(mut w: World, at: (i32, i32, i32)) {
                 w.contents_changed(parts)
                 w.contents_changed([at])
             }
+            return
+        }
+    }
+    if kind == .Dispenser {
+        let item = if w.boxes.items.get_view(key) is .Some(stacks) { stacks[slot].dup() } else { return }
+        if w.is_shulker_item(item.item) {
+            let placed = w.dispense_shulker(at, facing, item)
+            if placed && w.boxes.items.remove(key) is .Some(stacks) {
+                stacks[slot].shrink(1)
+                w.boxes.items.insert(key, move stacks)
+                let _ = w.boxes.changed.insert(key)
+                w.contents_changed([at])
+            }
+            w.level_event(at.0, at.1, at.2, if placed { CLICK_EVENT } else { EMPTY_EVENT }, 0, -1)
+            w.level_event(at.0, at.1, at.2, SMOKE_EVENT, side_of(facing).to_u32().to_i32(), -1)
             return
         }
     }

@@ -190,7 +190,7 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
         return
     }
     let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
-    if block != bloodmoon_data.NONE && block != 0 && !(c.vitals.mode == .Survival && holds_items(c.bag.held(hand))) {
+    if block != bloodmoon_data.NONE && block != 0 {
         let context = placing.Context {
             block, x: clicked.0, y: clicked.1, z: clicked.2, face: face.to_u8(), cursor_x: cursor[0], cursor_y: cursor[1], cursor_z: cursor[2],
             yaw: c.pose.yaw, pitch: c.pose.pitch, sneaking: c.pose.sneaking,
@@ -201,6 +201,8 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
             if !blocked {
                 w.pulse.place(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, one)
                 w.settle()
+                let held = c.bag.held(hand)
+                w.fill_shulker((one.x, one.y, one.z), held)
                 c.swung = .Some(hand)
                 use_up(mut c, mut w, hand)
             }

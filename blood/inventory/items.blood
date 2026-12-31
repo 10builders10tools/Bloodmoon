@@ -245,7 +245,9 @@ pub fn Stack.binds(s: Stack) -> bool {
 pub fn Stack.valid(s: Stack, items: Items) -> bool {
     if s.item >= items.list.len() || s.count > MAX_COUNT || s.patch.len() > MAX_PATCH { return false }
     for i in 0..s.patch.len() {
-        if s.patch[i].data.len() > MAX_DATA || s.patch[i].name.len() > 256 { return false }
+        // a box of items holds many components' worth
+        let most = if s.patch[i].name == "minecraft:container" { 32 * MAX_DATA } else { MAX_DATA }
+        if s.patch[i].data.len() > most || s.patch[i].name.len() > 256 { return false }
         if patched(s, s.patch[i].name) is .Some(first) && first != i { return false }
     }
     true

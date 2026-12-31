@@ -1,0 +1,55 @@
+/// Shulker boxes keep their contents in the item while they are not a block.
+namespace server
+
+const CONTAINER: str = "minecraft:container"
+const SHULKER_SLOTS: u64 = 27
+
+fn World.is_shulker_item(w: World, item: u64) -> bool { w.items.menus.items.list[item].name.ends_with("shulker_box") }
+
+/// The box at `at`, when something is in it.
+fn World.filled_shulker(w: World, at: (i32, i32, i32), state: u16) -> bool {
+    if w.opens[w.data.states[state.to_u64()].block.to_u64()] != .Shulker { return false }
+    let .Some(stacks) = w.boxes.items.get_view(box_key(at)) else { return false }
+    for s in stacks { if !s.is_empty() { return true } }
+    false
+}
+
+/// A box that goes, however it goes, drops one item with everything in it.
+// shortcut: a box forgets the name it was placed with, keep it with names.
+fn World.drop_shulker(mut w: World, at: (i32, i32, i32), state: u16, stacks: Vec<inventory.Stack>) {
+    let item = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].item_id
+    let one = inventory.Stack.of(item.to_u64(), 1)
+    one.patch.push(inventory.Component { name: CONTAINER.clone(), removed: false, data: w.items.pack(stacks) })
+    w.spill(at, [move one])
+    w.unboxed.push(at)
+}
+
+/// Gives a newly placed box what its item carried.
+fn World.fill_shulker(mut w: World, at: (i32, i32, i32), item: inventory.Stack) {
+    if w.opens(at) != .Shulker { return }
+    for c in item.patch {
+        if c.name != CONTAINER || c.removed { continue }
+        w.boxes.items.insert(box_key(at), w.items.unpack(c.data, SHULKER_SLOTS))
+        let _ = w.boxes.changed.insert(box_key(at))
+        w.contents_changed([at])
+    }
+}
+
+/// A dispenser sets a shulker box down in front of itself. `false` keeps the item.
+// shortcut: players and mobs in the way do not stop it, check them when the dispenser sees them.
+fn World.dispense_shulker(mut w: World, at: (i32, i32, i32), facing: str, item: inventory.Stack) -> bool {
+    let front = beside_named(at, facing)
+    let under = w.block(front.0, front.1 - 1, front.2) ?? 0
+    let face = if under == 0 { side_of(facing) } else { placing.UP }
+    let context = placing.Context {
+        block: w.data.items[item.item].block, x: front.0, y: front.1, z: front.2, face, cursor_x: 0.5, cursor_y: 0.5, cursor_z: 0.5,
+        yaw: 0.0, pitch: 0.0, sneaking: false,
+    }
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    let .Some(one) = w.pulse.placement(seen, context) else { return false }
+    if (one.x, one.y, one.z) != front { return false }
+    w.pulse.place(seen, one)
+    w.settle()
+    w.fill_shulker(front, item)
+    true
+}

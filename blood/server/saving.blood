@@ -226,7 +226,9 @@ fn World.box_tag(w: World, at: (i32, i32, i32), stacks: Vec<inventory.Stack>) ->
     let furnace = w.is_furnace(at)
     if !any && !hopper && !furnace { return .None }
     let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
-    let id = if name.ends_with("copper_chest") { "chest" } else { name }
+    let id = if name.ends_with("copper_chest") { "chest" }
+        else if name.ends_with("shulker_box") { "shulker_box" }
+        else { name }
     let fields: Vec<marrow.Field> = [
         field("id", .Str("$NAMESPACE$id")), field("x", .Int(at.0)), field("y", .Int(at.1)), field("z", .Int(at.2)),
         field("Items", w.items.item_list(stacks)),
