@@ -136,6 +136,8 @@ fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
         if !sets.is_empty() {
             w.apply(sets)
             w.show_break(at.0, at.1, at.2, state, c.entity)
+            // shortcut: goes to who broke it, until items can lie on the ground.
+            for s in std.mem.replace(mut w.spilled, []) { c.bag.owe(s, w.items) }
         }
     }
     correct(mut c, w, at)
@@ -186,17 +188,36 @@ fn pick(mut c: Conn, w: World, at: (i32, i32, i32)) {
     let item = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].item_id
     if item == 0 || item == bloodmoon_data.NONE { return }
     if c.bag.window != 0 { return }
+    let want = inventory.Stack.of(item.to_u64(), 1)
     let target = c.bag.selected()
-    let found = false
-    for i in 0..HOTBAR_SIZE {
-        if c.bag.menus[0].stacks[i].item == item.to_u64() && !found {
+    // The first free hotbar slot from the selected one on.
+    for k in 0..HOTBAR_SIZE {
+        let i = (c.bag.selected() + HOTBAR_SIZE - 1 - k) % HOTBAR_SIZE
+        if c.bag.menus[0].stacks[i].is_empty() { target = i }
+    }
+    let found: Option<u64> = .None
+    let free: Option<u64> = .None
+    for i in 0..FIRST_ARMOR {
+        let s = c.bag.menus[0].stacks[i]
+        if s.is_empty() {
+            if free is .None { free = .Some(i) }
+        } else if found is .None && s.same(want) { found = .Some(i) }
+    }
+    // The next sync tells the client.
+    let old = c.bag.menus[0].stacks[target].dup()
+    if found is .Some(i) {
+        if i < HOTBAR_SIZE {
             target = i
-            found = true
+        } else {
+            c.bag.menus[0].stacks[target] = c.bag.menus[0].stacks[i].dup()
+            c.bag.menus[0].stacks[i] = old
         }
+    } else {
+        // Without any room the selected stack goes, as in vanilla.
+        if !old.is_empty() && free is .Some(i) { c.bag.menus[0].stacks[i] = old }
+        c.bag.menus[0].stacks[target] = want
     }
     c.bag.select(target)
-    // The next sync tells the client.
-    if !found { c.bag.menus[0].stacks[target] = inventory.Stack.of(item.to_u64(), 1) }
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_HELD_SLOT)
     vascular.put_var(mut body, target.to_i32())

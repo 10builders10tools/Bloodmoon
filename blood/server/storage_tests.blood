@@ -83,3 +83,53 @@ test "a player gets back what they had" {
         false } catch { _ => true }
     assert refused
 }
+
+test "a save cut short between its files is finished at the next start" {
+    let names = StateNames { names: ["air|", "stone|"], ids: Map.new() }
+    names.ids.insert("air|", 0)
+    names.ids.insert("stone|", 1)
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodmoon")?
+        // The region can be written, the player cannot.
+        std.sys.write_text("${t.path()}/players", "") ?? ()
+        let batch = Batch.new()
+        batch.chunks.push(some_chunk((5, 5)))
+        batch.players.push(SavedPlayer { id: "ann", data: [10, 0, 0, 0] })
+        let store = Store.new(t.path())
+        store.save(move batch, names)
+        assert store.chunks.is_empty() && store.players.len() == 1
+        // It must not start with one half of a save.
+        let refused = try { recover(t.path())?
+            false } catch { _ => true }
+        assert refused
+        std.sys.Fs.remove("${t.path()}/players") ?? ()
+        recover(t.path()) catch { _ => assert false }
+        assert (read_player(t.path(), "ann") catch { _ => .None }) is .Some(_)
+        let fresh = Store.new(t.path())
+        assert fresh.load((5, 5), names) is .Some(_)
+        let left = std.sys.Fs.exists("${t.path()}/$JOURNAL") catch { _ => true }
+        assert !left
+        t.close()?
+    }
+}
+
+test "what is on the cursor, on the grid and owed is saved, and comes back once there is room" {
+    let w = small_world()?
+    let c = player_at(0.5, 70.0, 0.5)
+    for i in 0..FIRST_ARMOR { c.bag.menus[0].stacks[i] = inventory.Stack.of(1, 64) }
+    c.bag.menus[0].cursor = inventory.Stack.of(1, 5)
+    c.bag.menus[0].stacks[inventory.PLAYER_SIZE] = inventory.Stack.of(1, 6)
+    c.bag.owe(inventory.Stack.of(1, 60), w.items)
+    let back = Conn.new(0)
+    w.restore(mut back, w.player_data(c).data)?
+    let total = 0u64
+    for s in back.bag.owed { total += s.count }
+    assert total == 71
+    back.bag.repay(w.items)
+    assert back.bag.owed.len() == 2
+    back.bag.menus[0].stacks[3] = inventory.Stack.empty()
+    back.bag.menus[0].stacks[4] = inventory.Stack.empty()
+    back.bag.repay(w.items)
+    assert back.bag.owed.is_empty()
+    assert back.bag.menus[0].stacks[3].count + back.bag.menus[0].stacks[4].count == 71
+}

@@ -70,3 +70,10 @@ test "chunk keys differ around the origin" {
         for z in -2i64..3 { assert seen.insert(chunk_key((x, z))) }
     }
 }
+
+test "a chunk gets its terrain again when only its decorations are known" {
+    let need = terrain_needed([(3, 4), (9, 9)], [(9, 9)], Set.new())
+    assert need.contains((3, 4))
+    // Once each: nine around (9, 9), and (3, 4).
+    assert need.len() == 10
+}

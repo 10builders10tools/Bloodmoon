@@ -250,7 +250,8 @@ fn Generator.carve(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
 
 /// The blocks with everything that grew in this chunk and into it from its neighbours.
 fn finished(at: (i64, i64), known: Known) -> Vec<u16> {
-    let columns = known.carved.get_cloned(chunk_key(at)) ?? Vec.filled(COLUMN_CELLS, 0)
+    // Empty never happens, `build` sees to it. It would stop the server here, before a hole in the land is saved.
+    let columns = known.carved.get_cloned(chunk_key(at)) ?? []
     for dx in -1i64..2 {
         for dz in -1i64..2 {
             let .Some(writes) = known.writes.get_view(chunk_key((at.0 + dx, at.1 + dz))) else { continue }
@@ -308,6 +309,16 @@ fn missing_near(around: Vec<(i64, i64)>, ring: i64, have: Set<u64>) -> Vec<(i64,
     out
 }
 
+/// The chunks whose terrain is missing to decorate `undecorated` and finish `fresh`. The decorations
+/// of a chunk may still be known when its own terrain is not.
+fn terrain_needed(fresh: Vec<(i64, i64)>, undecorated: Vec<(i64, i64)>, have: Set<u64>) -> Vec<(i64, i64)> {
+    let out = missing_near(undecorated, 1, have)
+    for at in missing_near(fresh, 0, have) {
+        if !out.contains(at) { out.push(at) }
+    }
+    out
+}
+
 fn keys<V>(m: Map<u64, V>) -> Set<u64> {
     let out: Set<u64> = Set.new()
     for key in m.keys_view() { let _ = out.insert(key) }
@@ -325,7 +336,7 @@ fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, save
     }
     // A chunk needs the decorations of its neighbours, those need the caves of theirs, and so on.
     let undecorated = missing_near(fresh, 1, keys(known.writes))
-    let uncarved = missing_near(undecorated, 1, keys(known.carved))
+    let uncarved = terrain_needed(fresh, undecorated, keys(known.carved))
     let around: Vec<(i64, i64)> = wanted.clone()
     for at in uncarved { around.push(at) }
     for at in undecorated { around.push(at) }
@@ -345,8 +356,9 @@ fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, save
     std.tasks.par_map(wanted, { at => g.make(at, so_far, saved.get_view(chunk_key(at))) })
 }
 
-/// Loads, generates and saves chunks until `jobs` closes and all of them are done.
-pub fn generate(g: Generator, dir: str, names: StateNames, jobs: std.sync.Channel<Job>, made: std.sync.Channel<Made>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+/// Loads, generates and saves chunks until `jobs` closes and all of them are done. `false` when
+/// something could not be saved.
+pub fn generate(g: Generator, dir: str, names: StateNames, jobs: std.sync.Channel<Job>, made: std.sync.Channel<Made>) -> bool needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let known = Known.new()
     let store = Store.new(dir)
     let open = true
@@ -380,6 +392,7 @@ pub fn generate(g: Generator, dir: str, names: StateNames, jobs: std.sync.Channe
         }
         if move batch is .Some(b) { store.save(move b, names) }
     }
+    store.finish(names)
 }
 
 /// Feet position on dry land near the origin, or on the sea without any nearby.

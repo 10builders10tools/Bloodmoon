@@ -7,6 +7,8 @@ const FIRST_ARMOR: u64 = 36
 // Component values are kept as the protocol writes them.
 // shortcut: those hold registry ids, convert them when the Minecraft version changes.
 const WIRE_COMPONENTS: str = "bloodmoon:components"
+/// What a player has on the cursor, on the crafting grid and still to get.
+const LOOSE: str = "bloodmoon:loose"
 
 fn field(name: str, move tag: marrow.Tag) -> marrow.Field { marrow.Field { name: name.clone(), tag } }
 
@@ -61,13 +63,18 @@ fn ItemRules.item_list(rules: ItemRules, stacks: [inventory.Stack]) -> marrow.Ta
     .List(out)
 }
 
-fn ItemRules.read_list(rules: ItemRules, tag: marrow.Tag, mut into: Vec<inventory.Stack>, size: u64) fails { Bad } {
+/// Without `strict` items that cannot be read are left out.
+fn ItemRules.read_list(rules: ItemRules, tag: marrow.Tag, mut into: Vec<inventory.Stack>, size: u64, strict: bool) fails { Bad } {
     let .List(items) = tag else { fail Bad { why: "items that are not a list" } }
     for one in items {
         let .Compound(fields) = one else { fail Bad { why: "an item that is not a compound" } }
         if marrow.find_field(fields, "Slot") is .Some(i) {
             if fields[i].tag is .Byte(slot) {
-                if slot >= 0 && slot.to_u64() < size { into[slot.to_u64()] = rules.item_from(fields)? }
+                if slot < 0 || slot.to_u64() >= size { continue }
+                into[slot.to_u64()] = rules.item_from(fields) catch { Bad { why } => {
+                    if strict { fail Bad { why } }
+                    continue
+                } }
             }
         }
     }
@@ -94,6 +101,10 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
     for i in 0..EQUIPMENT.len() {
         if !stacks[FIRST_ARMOR + i].is_empty() { worn.push(field(EQUIPMENT[i], .Compound(w.items.item_fields(stacks[FIRST_ARMOR + i])))) }
     }
+    let loose: Vec<marrow.Tag> = []
+    for s in c.bag.loose() {
+        if !s.is_empty() { loose.push(.Compound(w.items.item_fields(s))) }
+    }
     let place: Vec<marrow.Tag> = [.Double(c.pose.x), .Double(c.pose.y), .Double(c.pose.z)]
     let turned: Vec<marrow.Tag> = [.Float(c.pose.yaw), .Float(c.pose.pitch)]
     let abilities: Vec<marrow.Field> = [field("flying", .Byte(if c.flying { 1 } else { 0 }))]
@@ -105,6 +116,7 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
         field("SelectedItemSlot", .Int(c.bag.selected().to_i32())),
         field("Inventory", w.items.item_list(stacks[0..FIRST_ARMOR])),
         field("equipment", .Compound(worn)),
+        field(LOOSE, .List(loose)),
     ]
     // Nothing here is nested or long enough to be refused.
     SavedPlayer { id: uuid_text(c.uuid), data: marrow.encode("", root) catch { _ => [] } }
@@ -133,7 +145,11 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
         } else if f.name == "SelectedItemSlot" && f.tag is .Int(slot) {
             if slot >= 0 && slot.to_u64() < HOTBAR_SIZE { c.bag.select(slot.to_u64()) }
         } else if f.name == "Inventory" {
-            w.items.read_list(f.tag, mut c.bag.menus[0].stacks, FIRST_ARMOR)?
+            w.items.read_list(f.tag, mut c.bag.menus[0].stacks, FIRST_ARMOR, true)?
+        } else if f.name == LOOSE && f.tag is .List(loose) {
+            for one in loose {
+                if one is .Compound(item) { c.bag.owe(w.items.item_from(item)?, w.items) }
+            }
         } else if f.name == "equipment" && f.tag is .Compound(worn) {
             for i in 0..EQUIPMENT.len() {
                 if marrow.find_field(worn, EQUIPMENT[i]) is .Some(k) {
@@ -211,7 +227,7 @@ fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         let size = w.opens((x, y, z)).size()
         if chunk_at(x, z) != at || size == 0 { continue }
         let stacks = Vec.filled(size, inventory.Stack.empty())
-        if marrow.find_field(fields, "Items") is .Some(i) { w.items.read_list(fields[i].tag, mut stacks, size) ?? () }
+        if marrow.find_field(fields, "Items") is .Some(i) { w.items.read_list(fields[i].tag, mut stacks, size, false) ?? () }
         w.boxes.items.insert(box_key((x, y, z)), move stacks)
     }
 }

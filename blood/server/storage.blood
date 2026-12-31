@@ -7,6 +7,8 @@ const NAMESPACE: str = "minecraft:"
 const DIMENSION: str = "dimensions/minecraft/overworld/region"
 const PLAYERS: str = "players/data"
 const REGION_SHIFT: i64 = 5
+/// Tries to write what is left when the server stops, a second apart.
+const LAST_TRIES: u64 = 5
 
 /// Work for the generator's thread, done in the order it was sent.
 pub enum Job {
@@ -25,8 +27,6 @@ pub struct SavedChunk {
 pub struct SavedPlayer { id: str, data: Vec<u8> }
 
 /// Chunks and players that changed together are saved together, or a crash could double items.
-// shortcut: the files of one batch are written one after the other, so a power cut in between
-// can still do that; a journal closes the gap.
 pub struct Batch { chunks: Vec<SavedChunk>, players: Vec<SavedPlayer> }
 
 pub fn Batch.new() -> Batch { Batch { chunks: [], players: [] } }
@@ -194,55 +194,154 @@ pub fn Store.load(mut s: Store, at: (i64, i64), names: StateNames) -> Option<Sav
     .None
 }
 
-fn Store.write_region(mut s: Store, r: (i64, i64), chunks: Vec<(i64, i64)>, names: StateNames) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, marrow.Error } {
-    let writes: Vec<marrow.ChunkWrite> = []
-    for at in chunks {
-        if s.chunks.get_view(chunk_key(at)) is .Some(c) {
-            writes.push(marrow.ChunkWrite { x: at.0.to_i32(), z: at.1.to_i32(), nbt: names.encode(c)? })
-        }
-    }
+fn Store.write_region(mut s: Store, r: (i64, i64), writes: Vec<marrow.ChunkWrite>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, marrow.Error } {
     // Not put back after a failure, so the next try opens the file anew.
     let file = s.region(r)?
     file.write(writes, .Zlib, true)?
     s.regions.insert(chunk_key(r), move file)
-    for at in chunks { let _ = s.chunks.remove(chunk_key(at)) }
 }
 
-/// Writes a batch and whatever failed before.
+/// Writes a batch and whatever failed before. The journal takes all of it first, so a crash
+/// between two files cannot leave one new and the other old.
 pub fn Store.save(mut s: Store, move batch: Batch, names: StateNames) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let Batch { chunks, players } = move batch
     for c in move chunks { s.chunks.insert(chunk_key(c.at), move c) }
     for p in move players { s.players.insert(p.id.clone(), move p) }
-    let regions: Map<u64, Vec<(i64, i64)>> = Map.new()
-    for key in s.chunks.keys_view() {
-        let .Some(c) = s.chunks.get_view(key) else { continue }
-        let r = chunk_key(region_of(c.at))
+    if s.chunks.is_empty() && s.players.is_empty() { return }
+    let journal = Journal { chunks: [], players: [] }
+    let failed = try {
+        for key in s.chunks.keys_view() {
+            if s.chunks.get_view(key) is .Some(c) { journal.chunks.push(marrow.ChunkWrite { x: c.at.0.to_i32(), z: c.at.1.to_i32(), nbt: names.encode(c)? }) }
+        }
+        for id in s.players.keys_view() {
+            if s.players.get_view(id) is .Some(p) { journal.players.push(SavedPlayer { id: p.id.clone(), data: p.data.clone() }) }
+        }
+        std.sys.Fs.write_durable("${s.dir}/$JOURNAL", journal.encode(), .Stable)?
+        s.apply(journal)
+    } catch {
+        std.sys.IoError { path, kind } => "$path: $kind",
+        _ => "a chunk could not be encoded",
+    }
+    if !failed.is_empty() {
+        std.sys.Stdio.eprintln("could not save ${s.chunks.len()} chunks and ${s.players.len()} players, trying again with the next save: $failed")
+    }
+}
+
+/// Writes what the journal holds to where it belongs, then removes it. Returns what went wrong.
+fn Store.apply(mut s: Store, journal: Journal) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let regions: Map<u64, Vec<marrow.ChunkWrite>> = Map.new()
+    for c in journal.chunks {
+        let r = chunk_key(region_of((c.x.to_i64(), c.z.to_i64())))
         let list = regions.remove(r) ?? []
-        list.push(c.at)
+        list.push(marrow.ChunkWrite { x: c.x, z: c.z, nbt: c.nbt.clone() })
         regions.insert(r, move list)
     }
     let failed = ""
     for key in regions.keys_view() {
         let .Some(list) = regions.get_view(key) else { continue }
-        try { s.write_region(region_of(list[0]), list, names)? } catch {
+        try {
+            s.write_region(region_of((list[0].x.to_i64(), list[0].z.to_i64())), list)?
+            for c in list { let _ = s.chunks.remove(chunk_key((c.x.to_i64(), c.z.to_i64()))) }
+        } catch {
             std.sys.IoError { path, kind } => { failed = "$path: $kind" },
-            _ => { failed = "a chunk could not be encoded" },
+            _ => { failed = "a region file is damaged" },
         }
     }
-    let ids: Vec<str> = []
-    for id in s.players.keys_view() { ids.push(id.clone()) }
-    for id in ids {
-        let .Some(p) = s.players.remove(id) else { continue }
-        try { write_player(s.dir, p)? } catch {
-            std.sys.IoError { path, kind } => {
-                failed = "$path: $kind"
-                s.players.insert(id.clone(), move p)
-            },
+    for p in journal.players {
+        try {
+            write_player(s.dir, p)?
+            let _ = s.players.remove(p.id)
+        } catch {
+            std.sys.IoError { path, kind } => { failed = "$path: $kind" },
         }
     }
-    if !failed.is_empty() {
-        std.sys.Stdio.eprintln("could not save ${s.chunks.len()} chunks and ${s.players.len()} players, trying again with the next save: $failed")
+    if failed.is_empty() {
+        // One that stays is written over by the next save, or done once more at the next start.
+        std.sys.Fs.remove("${s.dir}/$JOURNAL") ?? ()
     }
+    failed
+}
+
+/// The last tries before the server stops. `false` when something is still not in its place.
+pub fn Store.finish(mut s: Store, names: StateNames) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    for _ in 0..LAST_TRIES {
+        if s.chunks.is_empty() && s.players.is_empty() { return true }
+        std.sys.Clock.sleep(std.time.seconds(1))
+        s.save(Batch.new(), names)
+    }
+    s.chunks.is_empty() && s.players.is_empty()
+}
+
+/// Finishes a save that a crash cut short. Runs before anything reads the world.
+pub fn recover(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Bad } {
+    let path = "$dir/$JOURNAL"
+    if !std.sys.Fs.exists(path)? { return }
+    let journal = try { Journal.decode(std.sys.Fs.read(path)?)? } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+        _ => fail Bad { why: "$path is damaged. It holds the last save, move it away to start without that" },
+    }
+    std.sys.Stdio.eprintln("finishing the last save: ${journal.chunks.len()} chunks and ${journal.players.len()} players")
+    let store = Store.new(dir)
+    let failed = store.apply(journal)
+    if !failed.is_empty() { fail Bad { why: "the last save cannot be finished: $failed" } }
+}
+
+const JOURNAL: str = "journal"
+
+/// A whole save in one file. Chunks and players are NBT here already.
+struct Journal { chunks: Vec<marrow.ChunkWrite>, players: Vec<SavedPlayer> }
+
+fn put_block(mut out: std.bytes.Bytes, data: [u8]) {
+    out.push_u64_le(data.len())
+    out.push_bytes(data)
+}
+
+fn take_u64(data: [u8], mut at: u64) -> u64 fails { Bad } {
+    if data.len() - at < 8 { fail Bad { why: "too short" } }
+    let v = std.bytes.load_u64_le(data, at)
+    at += 8
+    v
+}
+
+fn take_block(data: [u8], mut at: u64) -> Vec<u8> fails { Bad } {
+    let size = take_u64(data, mut at)?
+    if data.len() - at < size { fail Bad { why: "too short" } }
+    let from = at
+    at += size
+    data[from..at].to_vec()
+}
+
+/// Gzip brings the checksum.
+fn Journal.encode(j: Journal) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(j.chunks.len())
+    for c in j.chunks {
+        out.push_u64_le(c.x.to_i64().to_u64())
+        out.push_u64_le(c.z.to_i64().to_u64())
+        put_block(mut out, c.nbt.view_of())
+    }
+    out.push_u64_le(j.players.len())
+    for p in j.players {
+        put_block(mut out, std.bytes.of_str(p.id).view_of())
+        put_block(mut out, p.data.view_of())
+    }
+    std.compress.gzip.compress_level(out.view_of(), 1)
+}
+
+fn Journal.decode(file: Vec<u8>) -> Journal fails { Bad, std.Malformed, std.compress.gzip.Error } {
+    let data = std.compress.gzip.decompress(file.view_of(), std.u64.MAX)?
+    let out = Journal { chunks: [], players: [] }
+    let at: u64 = 0
+    for _ in 0..take_u64(data.view_of(), mut at)? {
+        let x = take_u64(data.view_of(), mut at)?.to_i64().to_i32()
+        let z = take_u64(data.view_of(), mut at)?.to_i64().to_i32()
+        out.chunks.push(marrow.ChunkWrite { x, z, nbt: take_block(data.view_of(), mut at)? })
+    }
+    for _ in 0..take_u64(data.view_of(), mut at)? {
+        let id = std.text.from_utf8(take_block(data.view_of(), mut at)?)?
+        out.players.push(SavedPlayer { id, data: take_block(data.view_of(), mut at)? })
+    }
+    out
 }
 
 fn write_player(dir: str, p: SavedPlayer) needs { std.sys.Fs } fails { std.sys.IoError } {

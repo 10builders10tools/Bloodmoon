@@ -6,6 +6,12 @@ namespace server
 const HOTBAR: u64 = 36
 const HOTBAR_SIZE: u64 = 9
 const LAST_WINDOW_ID: i32 = 100
+/// Stacks a player can be owed. More than any container holds, and nobody can fill the memory with it.
+const MAX_OWED: u64 = 256
+/// The slot number of a click outside the window.
+const OUTSIDE: i16 = -999
+
+const STEW_EFFECTS: str = "minecraft:suspicious_stew_effects"
 
 /// What items need from the assets.
 pub struct ItemRules {
@@ -29,6 +35,9 @@ pub struct Bag {
     seen: Vec<Option<inventory.Stack>>,
     seen_cursor: Option<inventory.Stack>,
     revision: i32,
+    /// What did not fit; it comes back as soon as there is room.
+    // shortcut: belongs on the ground once there are item entities.
+    owed: Vec<inventory.Stack>,
 }
 
 pub fn Bag.new() -> Bag {
@@ -36,7 +45,7 @@ pub fn Bag.new() -> Bag {
     own.creative = true
     let seen: Vec<Option<inventory.Stack>> = []
     for _ in own.slots { seen.push(.Some(inventory.Stack.empty())) }
-    Bag { menus: [own], window: 0, last_window: 0, parts: [], seen, seen_cursor: .Some(inventory.Stack.empty()), revision: 0 }
+    Bag { menus: [own], window: 0, last_window: 0, parts: [], seen, seen_cursor: .Some(inventory.Stack.empty()), revision: 0, owed: [] }
 }
 
 fn Bag.top(b: Bag) -> u64 { b.menus.len() - 1 }
@@ -99,11 +108,11 @@ pub fn ItemRules.to_wire(rules: ItemRules, s: inventory.Stack) -> vascular.Slot 
 }
 
 /// Whether what the client guessed is the stack that is really there. Component values come as
-/// hashes, so only their number is compared.
+/// hashes, so a stack with any counts as unknown and is sent again.
 fn guessed(guess: Option<vascular.HashedStack>, real: inventory.Stack) -> bool {
     let .Some(g) = guess else { return real.is_empty() }
     if g.count <= 0 { return real.is_empty() }
-    g.item.to_i64() == real.item.to_i64() && g.count.to_i64() == real.count.to_i64() && g.added.len() + g.removed.len() == real.patch.len()
+    g.item.to_i64() == real.item.to_i64() && g.count.to_i64() == real.count.to_i64() && g.added.is_empty() && g.removed.is_empty() && real.patch.is_empty()
 }
 
 fn known(seen: Option<inventory.Stack>, real: inventory.Stack) -> bool {
@@ -126,8 +135,11 @@ pub fn Bag.click(mut b: Bag, mut boxes: Boxes, p: vascular.ContainerClick, rules
     let i = b.top()
     b.menus[i].click(mode, p.button.to_i64(), p.slot.to_i64(), rules.menus)
     b.store(mut boxes)
+    let left = std.mem.replace(mut b.menus[i].drops, [])
     // shortcut: thrown items vanish, drop them once there are item entities.
-    b.menus[i].drops.clear()
+    if mode != .Throw && p.slot != OUTSIDE {
+        for s in left { b.owe(s, rules) }
+    }
     b.menus[i].consumed.clear()
     b.menus[i].produced.clear()
     for c in p.changed {
@@ -138,6 +150,11 @@ pub fn Bag.click(mut b: Bag, mut boxes: Boxes, p: vascular.ContainerClick, rules
     }
     let cursor = b.menus[i].cursor.dup()
     b.seen_cursor = if guessed(p.carried, cursor) { .Some(cursor) } else { .None }
+    if p.revision != b.revision {
+        // The click crossed a change on its way, so nobody knows what the client shows now.
+        for at in 0..b.seen.len() { b.seen[at] = .None }
+        b.seen_cursor = .None
+    }
 }
 
 /// Brings the open container up to date with the blocks it shows.
@@ -170,8 +187,7 @@ fn Bag.store(b: Bag, mut boxes: Boxes) {
 /// Opens a container and returns the packet that shows it. `title` is a translation key.
 pub fn Bag.open(mut b: Bag, move menu: inventory.Menu, kind: u64, move title: str, parts: Vec<(i32, i32, i32)>, rules: ItemRules) -> std.bytes.Bytes {
     b.close(rules)
-    b.menus[0].close(rules.menus)
-    b.menus[0].drops.clear()
+    b.put_back(0, rules)
     b.last_window = b.last_window % LAST_WINDOW_ID + 1
     b.window = b.last_window
     b.parts = parts.clone()
@@ -196,11 +212,51 @@ pub fn Bag.open(mut b: Bag, move menu: inventory.Menu, kind: u64, move title: st
     body
 }
 
+/// Remembers a stack the player has no room for.
+pub fn Bag.owe(mut b: Bag, s: inventory.Stack, rules: ItemRules) {
+    let rest = s.dup()
+    for one in mut b.owed {
+        if !one.same(rest) { continue }
+        let n = std.num.min(rest.count, one.max_size(rules.menus.items).saturating_sub(one.count))
+        one.count += n
+        rest.shrink(n)
+        if rest.is_empty() { return }
+    }
+    if b.owed.len() < MAX_OWED { b.owed.push(rest) }
+}
+
+/// Gives what the player is owed, as far as there is room.
+fn Bag.repay(mut b: Bag, rules: ItemRules) {
+    if b.owed.is_empty() { return }
+    let i = b.top()
+    let left: Vec<inventory.Stack> = []
+    for s in std.mem.replace(mut b.owed, []) {
+        let rest = s.dup()
+        b.menus[i].give(mut rest, rules.menus)
+        if !rest.is_empty() { left.push(rest) }
+    }
+    b.owed = move left
+}
+
+/// Empties the cursor and the crafting grid into the inventory.
+fn Bag.put_back(mut b: Bag, menu: u64, rules: ItemRules) {
+    b.menus[menu].close(rules.menus)
+    for s in std.mem.replace(mut b.menus[menu].drops, []) { b.owe(s, rules) }
+}
+
+/// Everything the player has outside the inventory slots.
+pub fn Bag.loose(b: Bag) -> Vec<inventory.Stack> {
+    let m = b.menus[b.top()]
+    let out: Vec<inventory.Stack> = [m.cursor.dup()]
+    for k in 0..m.grid_width * m.grid_width { out.push(m.stacks[inventory.PLAYER_SIZE + k].dup()) }
+    for s in b.owed { out.push(s.dup()) }
+    out
+}
+
 /// Closes the open container, or puts back what lies on the crafting grid of the own window.
 pub fn Bag.close(mut b: Bag, rules: ItemRules) {
     let i = b.top()
-    b.menus[i].close(rules.menus)
-    b.menus[i].drops.clear()
+    b.put_back(i, rules)
     if i > 0 {
         for k in 0..inventory.PLAYER_SIZE { b.menus[0].stacks[k] = b.menus[i].stacks[k].dup() }
         b.menus[0].selected = b.menus[i].selected
@@ -216,6 +272,7 @@ pub fn Bag.close(mut b: Bag, rules: ItemRules) {
 /// Sends the slots whose content the client does not know yet.
 pub fn Bag.sync(mut b: Bag, boxes: Boxes, rules: ItemRules, mut out: std.bytes.Bytes, compressed: bool) {
     b.fetch(boxes)
+    b.repay(rules)
     let i = b.top()
     let wrong: Vec<u64> = []
     for k in 0..b.seen.len() {
@@ -223,7 +280,8 @@ pub fn Bag.sync(mut b: Bag, boxes: Boxes, rules: ItemRules, mut out: std.bytes.B
     }
     let cursor_wrong = !known(b.seen_cursor, b.menus[i].cursor)
     if wrong.is_empty() && !cursor_wrong { return }
-    b.revision = (b.revision + 1) % 32768
+    // The cursor's packet does not carry the revision.
+    if !wrong.is_empty() { b.revision = (b.revision + 1) % 32768 }
     let body = std.bytes.Bytes.new()
     if wrong.len() * 2 > b.seen.len() {
         let items: Vec<vascular.Slot> = []
@@ -249,11 +307,41 @@ pub fn Bag.sync(mut b: Bag, boxes: Boxes, rules: ItemRules, mut out: std.bytes.B
     b.seen_cursor = .Some(b.menus[i].cursor.dup())
 }
 
+/// A component of a recipe's result as the protocol writes it.
+fn result_component(c: inventory.Component, effects: Map<str, u64>) -> Vec<u8> fails { Bad } {
+    if c.name != STEW_EFFECTS { fail Bad { why: "a recipe gives an unknown component ${c.name}" } }
+    let d = std.json.Doc.new()
+    parse(mut d, c.data.view_of(), "suspicious stew")?
+    let root = d.root()
+    let out = std.bytes.Bytes.new()
+    let list = root.elems()
+    let count: u64 = 0
+    while list.next(root) is .Some(one) {
+        let name = ""
+        let fields = one.fields()
+        while fields.next(one) is .Some(f) {
+            if f.key_str() == "id" { name = without_namespace(f.value.as_str() ?? "") }
+        }
+        let .Some(id) = effects.lookup(name) else { fail Bad { why: "unknown effect $name" } }
+        put_varint(mut out, id)
+        put_varint(mut out, number(one, "duration")?)
+        count += 1
+    }
+    let all = std.bytes.Bytes.new()
+    put_varint(mut all, count)
+    all.push_bytes(out.view_of())
+    std.bytes.Bytes.into_vec(move all)
+}
+
 pub fn load_items(assets: str) -> ItemRules needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
     let menus = try { inventory.load_rules(assets)? } catch {
         inventory.BadData { why } => fail Bad { why: "items: $why" },
         std.json.Bad { .. } => fail Bad { why: "items.json is not valid JSON" },
         _ => ?
+    }
+    let effects = keyed_ids("$assets/effect.json")?
+    for r in mut menus.recipes.crafting {
+        for c in mut r.result.patch { c.data = result_component(c, effects)? }
     }
     let ids = keyed_ids("$assets/data_component.json")?
     let names: Vec<str> = []

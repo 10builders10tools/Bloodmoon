@@ -62,6 +62,9 @@ fn World.opens(w: World, at: (i32, i32, i32)) -> Opens {
     w.opens[w.data.states[state.to_u64()].block.to_u64()]
 }
 
+/// Copper chests of any age join.
+fn World.copper_chest(w: World, state: u16) -> bool { w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.ends_with("copper_chest") }
+
 /// Blocks of a chest, the half that fills the top rows first.
 fn World.chest_parts(w: World, at: (i32, i32, i32)) -> Vec<(i32, i32, i32)> {
     let state = w.block(at.0, at.1, at.2) ?? 0
@@ -71,7 +74,7 @@ fn World.chest_parts(w: World, at: (i32, i32, i32)) -> Vec<(i32, i32, i32)> {
     let (dx, dz): (i32, i32) = if facing == "north" { (1, 0) } else if facing == "south" { (-1, 0) } else if facing == "east" { (0, 1) } else { (0, -1) }
     let other = if half == "left" { (at.0 + dx, at.1, at.2 + dz) } else { (at.0 - dx, at.1, at.2 - dz) }
     let there = w.block(other.0, other.1, other.2) ?? 0
-    let fits = w.data.states[there.to_u64()].block == w.data.states[state.to_u64()].block
+    let fits = (w.data.states[there.to_u64()].block == w.data.states[state.to_u64()].block || (w.copper_chest(there) && w.copper_chest(state)))
         && property(w.data, there, "facing") == facing
         && property(w.data, there, "type") == (if half == "left" { "right" } else { "left" })
     if !fits { return [at] }

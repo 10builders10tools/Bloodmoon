@@ -239,8 +239,8 @@ fn save(clients: Map<i32, Client>, mut world: World, requests: std.sync.Channel<
             if client.conn.state == .Play && !client.conn.left { world.keep(client.conn) }
         }
     }
+    // Even an empty one lets the storage thread try again what failed.
     let batch = world.take_changes()
-    if batch.chunks.is_empty() && batch.players.is_empty() { return }
     let _ = requests.try_send(Job.Save { batch })
 }
 
@@ -342,6 +342,7 @@ fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Po
         fail Bad { why: "another server is using the world in ${args.world}" }
     }
     defer std.sys.Fs.Lock.release(move lock)
+    recover(args.world)?
     let seed = world_seed(args.world, args.seed)?
     log("Preparing the world with seed ${seed.value}")
     let (generator, world) = load_terrain(args.assets, args.data, seed, assets.biomes, args.world)?
@@ -366,9 +367,11 @@ fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Po
     defer std.sync.Channel.release(move made)
     scope {
         let builder = fork { generate(generator, args.world, names, requests, made) }
-        defer std.tasks.Task.join_ok(move builder)
-        defer std.sync.Channel.close(requests)
-        serve(assets, listener, mut poll, signals, requests, made, mut world)?
+        let served = try serve(assets, listener, mut poll, signals, requests, made, mut world)
+        std.sync.Channel.close(requests)
+        let saved = std.tasks.Task.join_ok(move builder)
+        served?
+        if !saved { fail Bad { why: "not everything could be saved, see above" } }
     }
 }
 
