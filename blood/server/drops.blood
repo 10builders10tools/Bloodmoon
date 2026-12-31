@@ -60,13 +60,14 @@ pub struct Item {
 pub struct Ground {
     items: Vec<Item>,
     falling: Vec<Falling>,
+    orbs: Vec<Orb>,
     next: i64,
     random: u64,
     /// Items that a player took this tick, with the packet that shows it.
     taken: Vec<(i64, std.bytes.Bytes)>,
 }
 
-pub fn Ground.new() -> Ground { Ground { items: [], falling: [], next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
+pub fn Ground.new() -> Ground { Ground { items: [], falling: [], orbs: [], next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
 
 /// From 0 up to 1. How items scatter is not a secret, so a xorshift will do.
 fn Ground.chance(mut g: Ground) -> f64 {
@@ -462,6 +463,7 @@ fn World.sweep(mut w: World) {
 pub fn World.collect(mut w: World, mut c: Conn) {
     if c.vitals.dead() { return }
     w.collect_arrows(mut c)
+    w.collect_orbs(mut c)
     let height = if c.pose.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
     let reach = HALF_WIDTH + 1.0 + ITEM_SIZE / 2.0
     let any = false
@@ -497,6 +499,7 @@ pub fn World.collect(mut w: World, mut c: Conn) {
 pub fn show_items(mut c: Conn, w: World) {
     if c.closing || c.state != .Play { return }
     show_furnace(mut c, w)
+    tell_experience(mut c)
     for one in w.ground.taken {
         if c.items_shown.contains(one.0) { send(mut c, one.1) }
     }
@@ -517,6 +520,16 @@ pub fn show_items(mut c: Conn, w: World) {
         let _ = present.insert(one.entity)
         if c.items_shown.insert(one.entity) {
             send(mut c, one.appear(w.falling_kind))
+        } else {
+            for body in one.news { send(mut c, body) }
+        }
+    }
+    for one in w.ground.orbs {
+        if !near((chunk_of(one.x), chunk_of(one.z)), here) { continue }
+        let _ = present.insert(one.entity)
+        if c.items_shown.insert(one.entity) {
+            send(mut c, w.orb_appear(one))
+            send(mut c, one.content())
         } else {
             for body in one.news { send(mut c, body) }
         }
@@ -560,6 +573,7 @@ fn World.fill_ground(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
     for tag in tags {
         let .Compound(fields) = tag else { continue }
         if marrow.find_field(fields, "id") is .Some(_) {
+            if w.fill_orb(at, fields) { continue }
             if !w.fill_arrow(at, fields) { w.fill_mob(at, fields) }
             continue
         }

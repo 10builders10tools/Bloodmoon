@@ -121,6 +121,16 @@ pub struct Vitals {
     /// Health, food and whether saturation is gone, as the client knows them.
     told: Option<(f32, i32, bool)>,
     told_air: (i32, bool),
+    xp_level: i32,
+    /// The way to the next level, from 0 to 1.
+    xp_progress: f32,
+    xp_total: i32,
+    /// Ticks until the next orb may be taken.
+    xp_delay: u8,
+    /// The tick the next level up may be heard at.
+    level_sound: u64,
+    /// The bar as the client knows it.
+    xp_told: Option<(i32, i32, u32)>,
 }
 
 pub fn Vitals.new() -> Vitals {
@@ -129,6 +139,7 @@ pub fn Vitals.new() -> Vitals {
         fall: 0.0, at: .None, ground: true, sprinting: false, gliding: false, grace: LOAD_GRACE, cooldown: 0, last_hurt: 0.0, dead_ticks: 0,
         digging: Digging { active: false, at: (0, 0, 0), start: 0, delayed: false, delayed_at: (0, 0, 0), delayed_start: 0, stage: -1, face: 0 },
         using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, false),
+        xp_level: 0, xp_progress: 0.0, xp_total: 0, xp_delay: 0, level_sound: 0, xp_told: .None,
     }
 }
 
@@ -685,6 +696,7 @@ fn die(mut c: Conn, mut w: World, cause: Cause, by: Option<Killer>) {
     event(mut c, mut w, DEATH_EVENT)
     stop_digging(mut c, mut w)
     drop_everything(mut c, mut w)
+    drop_experience(mut c, mut w)
     c.vitals.using = .None
     c.vitals.fire = -FIRE_GRACE
     c.vitals.fall = 0.0
@@ -1065,7 +1077,10 @@ pub fn destroy(mut c: Conn, mut w: World, at: (i32, i32, i32)) {
     let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
     if !w.pulse.break_block(seen, placing.Pos { x: at.0, y: at.1, z: at.2 }) { return correct(mut c, w, at) }
     // Before the world shows the break, as tall plants look at their other half.
-    if survival && right { w.drop_loot(at, state, tool) }
+    if survival && right {
+        w.drop_loot(at, state, tool)
+        w.mined_experience(at, block.to_u64(), tool)
+    }
     // The other half of a door or plant drops only when the tool was right.
     let half = !property(w.data, state, "half").is_empty() || !property(w.data, state, "part").is_empty()
     if half && !(survival && right) { w.withheld = .Some(block) }
@@ -1096,6 +1111,7 @@ pub fn Vitals.fields(v: Vitals) -> Vec<marrow.Field> {
         field("foodSaturationLevel", .Float(v.saturation)), field("foodExhaustionLevel", .Float(v.exhaustion)),
         field("foodTickTimer", .Int(v.food_timer)), field("Air", .Short(std.num.clamp(v.air, -20, MAX_AIR).to_i64().to_i16())),
         field("Fire", .Short(std.num.clamp(v.fire, -FIRE_GRACE, 32000).to_i64().to_i16())), field("fall_distance", .Double(v.fall)),
+        field("XpLevel", .Int(v.xp_level)), field("XpP", .Float(v.xp_progress)), field("XpTotal", .Int(v.xp_total)),
     ]
 }
 
@@ -1104,8 +1120,11 @@ pub fn Vitals.restore(mut v: Vitals, f: marrow.Field) {
         if f.name == "playerGameType" { v.mode = if n == 1 { .Creative } else { .Survival } }
         if f.name == "foodLevel" { v.food = std.num.clamp(n, 0, MAX_FOOD) }
         if f.name == "foodTickTimer" { v.food_timer = std.num.clamp(n, 0, 80) }
+        if f.name == "XpLevel" { v.xp_level = std.num.clamp(n, 0, MAX_LEVEL) }
+        if f.name == "XpTotal" { v.xp_total = std.num.max(n, 0) }
     } else if f.tag is .Float(n) {
         if !n.is_finite() { return }
+        if f.name == "XpP" { v.xp_progress = std.f32.clamp(n, 0.0, 1.0) }
         if f.name == "Health" { v.health = std.f32.clamp(n, 0.0, MAX_HEALTH) }
         if f.name == "foodSaturationLevel" { v.saturation = std.f32.clamp(n, 0.0, 20.0) }
         if f.name == "foodExhaustionLevel" { v.exhaustion = std.f32.clamp(n, 0.0, 40.0) }
