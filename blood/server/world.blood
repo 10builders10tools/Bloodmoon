@@ -51,6 +51,8 @@ pub struct World {
     items: ItemRules,
     boxes: Boxes,
     ground: Ground,
+    /// What everyone hears this tick.
+    talk: Vec<Talk>,
     /// By block id.
     opens: Vec<Opens>,
     changed: Vec<solar.Change>,
@@ -70,7 +72,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     let boxes = Boxes { items: Map.new(), viewers: Map.new(), changed: Set.new() }
     let rules = placing.Rules.new(data)
     World {
-        rules, pressed: [], ticks: 0, light, kinds, data, items, boxes, ground: Ground.new(), opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        rules, pressed: [], ticks: 0, light, kinds, data, items, boxes, ground: Ground.new(), talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }

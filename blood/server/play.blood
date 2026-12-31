@@ -36,6 +36,8 @@ pub enum Action {
     Pick { position: i64 },
     Click { click: vascular.ContainerClick },
     Close { window: i32 },
+    Say { text: str },
+    Command,
 }
 
 /// Turns a play packet into an action. `false` when it is none.
@@ -65,6 +67,13 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             Action.Click { click: vascular.ContainerClick.get(mut r)? }
         } else if id == vascular.ID_IN_PLAY_CONTAINER_CLOSE {
             Action.Close { window: vascular.get_var(mut r)? }
+        } else if id == vascular.ID_IN_PLAY_CHAT {
+            let text = vascular.ChatMessage.get(mut r)?.message.clone()
+            check_talk(mut c, text)?
+            Action.Say { text: move text }
+        } else if id == vascular.ID_IN_PLAY_CHAT_COMMAND || id == vascular.ID_IN_PLAY_CHAT_COMMAND_SIGNED {
+            check_talk(mut c, vascular.get_str(mut r, 32767)?)?
+            Action.Command
         } else if id == vascular.ID_IN_PLAY_PUNCH {
             c.swung = .Some(0)
             return true
@@ -240,6 +249,7 @@ fn pick(mut c: Conn, w: World, at: (i32, i32, i32)) {
 /// blocks.
 pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
     c.throws = c.throws.saturating_sub(1)
+    c.chatter = c.chatter.saturating_sub(1)
     for action in std.mem.take(mut c.actions) {
         match action {
             .Dig { status, position } => dig(mut c, mut w, status, unpack_position(position)),
@@ -267,6 +277,8 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 c.bag.click(mut w.boxes, click, w.items)
             },
             .Close { window } => if window == c.bag.window { close_window(mut c, mut w, false) },
+            .Say { text } => w.say(c.name, text),
+            .Command => refuse_command(mut c),
         }
     }
     check_window(mut c, mut w)

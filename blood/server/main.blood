@@ -359,12 +359,17 @@ fn serve(
             }
             crowd = gather(mut clients, crowd, world.items)
             let news = world.take_news(mut view)
+            let talk = std.mem.replace(mut world.talk, [])
+            for one in talk { log(one.line) }
             world.serve(mut view, requests)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
                 tell(mut client.conn, news)
                 show_crowd(mut client.conn, crowd, world.items)
                 show_items(mut client.conn, world)
+                if client.conn.state == .Play && !client.conn.closing {
+                    for one in talk { send(mut client.conn, one.body) }
+                }
                 tick(mut client.conn, assets, mut view, now)
                 clients.insert(fd, move client)
             }

@@ -186,12 +186,14 @@ pub fn World.welcome(mut w: World, mut c: Conn, assets: Assets, now: u64) needs 
         return
     }
     join(mut c, assets, now)
+    w.announce("multiplayer.player.joined", c.name, "${c.name} joined the game")
 }
 
 /// Keeps what a player has, once, when they go.
 pub fn World.leave(mut w: World, mut c: Conn) {
     if c.state != .Play || c.left { return }
     c.left = true
+    w.announce("multiplayer.player.left", c.name, "${c.name} left the game")
     close_window(mut c, mut w, false)
     w.throw(mut c)
     w.keep(c)

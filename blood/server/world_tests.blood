@@ -132,3 +132,13 @@ test "far chunks are dropped, edited ones stay" {
     assert w.columns.len() == 1
     assert w.block(3, 1, 2) == .Some(1)
 }
+
+test "chat refuses what vanilla refuses, and its brake lets go again" {
+    let c = Conn.new(0)
+    check_talk(mut c, "hello äöü 🌙")?
+    let bad = try { check_talk(mut c, "§4red")?; false } catch { Bad { .. } => true }
+    assert bad
+    for _ in 0..8 { check_talk(mut c, "spam")? }
+    let spam = try { check_talk(mut c, "spam")?; false } catch { Bad { .. } => true }
+    assert spam
+}

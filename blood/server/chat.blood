@@ -1,0 +1,58 @@
+/// Chat, and what everyone is told about who comes and goes.
+namespace server
+
+/// `minecraft:chat` is the first in its registry, and 0 on the wire would mean a type sent along.
+const CHAT_TYPE: i32 = 1
+/// Vanilla's brake on spam: every message costs this much, a tick gives one back.
+const CHAT_COST: u64 = 20
+const CHAT_LIMIT: u64 = 200
+const DELETE: u32 = 127
+const SECTION_SIGN: u32 = 167
+
+/// A packet for every player, and the same as text for the log.
+pub struct Talk {
+    body: std.bytes.Bytes,
+    line: str,
+}
+
+/// Takes a message or a command from a client, which vanilla throws out for the same reasons.
+fn check_talk(mut c: Conn, text: str) fails { Bad } {
+    for u in text.chars() {
+        if u < ' ' || u == DELETE || u == SECTION_SIGN { fail Bad { why: "Illegal characters in chat" } }
+    }
+    c.chatter += CHAT_COST
+    if c.chatter >= CHAT_LIMIT { fail Bad { why: "Kicked for spamming" } }
+}
+
+// shortcut: signatures are not passed on, so clients show messages as not secure.
+fn World.say(mut w: World, name: str, text: str) {
+    let body = std.bytes.Bytes.new()
+    let chat = vascular.DisguisedChat {
+        message: vascular.Text.plain(text).to_nbt(), chat_type: CHAT_TYPE, sender: vascular.Text.plain(name).to_nbt(), target: .None,
+    }
+    chat.encode_out_play_disguised_chat(mut body)
+    w.talk.push(Talk { body: move body, line: "<$name> $text" })
+}
+
+fn system_message(text: vascular.Text) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.SystemChat { content: text.to_nbt(), overlay: false }.encode_out_play_system_chat(mut body)
+    body
+}
+
+/// Tells everyone something about a player. `key` is the translation, `line` the same in English.
+pub fn World.announce(mut w: World, key: str, name: str, line: str) {
+    let text = vascular.Text.plain("")
+    text.translate = key.clone()
+    text.color = "yellow"
+    text.with.push(vascular.Text.plain(name))
+    w.talk.push(Talk { body: system_message(text), line: line.clone() })
+}
+
+// shortcut: no commands yet, so every one is unknown.
+fn refuse_command(mut c: Conn) {
+    let text = vascular.Text.plain("")
+    text.translate = "command.unknown.command"
+    text.color = "red"
+    send(mut c, system_message(text))
+}

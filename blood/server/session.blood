@@ -107,6 +107,8 @@ pub struct Conn {
     items_shown: Set<i64>,
     /// Grows with every item thrown out of the creative menu.
     throws: u64,
+    /// Grows with every chat message.
+    chatter: u64,
     actions: Vec<Action>,
     /// The highest click the client wants an answer to, and the last one answered.
     acknowledged: i32,
@@ -153,6 +155,7 @@ pub fn Conn.new(now: u64) -> Conn {
         shown: Set.new(),
         items_shown: Set.new(),
         throws: 0,
+        chatter: 0,
         actions: [],
         acknowledged: -1,
         answered: -1,
