@@ -50,6 +50,20 @@ fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
     out
 }
 
+/// The players orbs fly to.
+fn drawn(clients: Map<i32, Client>) -> Vec<Drawn> {
+    let out: Vec<Drawn> = []
+    for fd in clients.keys_view() {
+        if clients.get_view(fd) is .Some(client) {
+            let c = client.conn
+            if c.state == .Play && !c.closing && !c.vitals.dead() {
+                out.push(Drawn { x: c.pose.x, y: c.pose.y, z: c.pose.z, eyes: if c.pose.sneaking { SNEAKING_EYES } else { EYES } })
+            }
+        }
+    }
+    out
+}
+
 struct Args {
     assets: str,
     data: str,
@@ -369,6 +383,7 @@ fn serve(
             world.advance(poses(clients))
             dress(mut clients, mut world)
             world.tick_items(centers(clients))
+            world.tick_orbs(drawn(clients))
             loop {
                 let .Ok(verdict) = verdicts.try_recv() else { break }
                 let Verdict { fd, entity, outcome } = move verdict

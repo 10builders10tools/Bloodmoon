@@ -1,0 +1,137 @@
+namespace server
+
+fn worth(w: World) -> i64 {
+    let n: i64 = 0
+    for one in w.ground.orbs { n += one.value.to_i64() * one.count.to_i64() }
+    n
+}
+
+fn orbs_saved(batch: Batch, at: (i64, i64)) -> Vec<marrow.Tag> {
+    for c in batch.chunks { if c.at.0 == at.0 && c.at.1 == at.1 { return c.ground.clone() } }
+    []
+}
+
+test "points and levels follow vanilla's steps" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let client = joined(w, 3, "Ann", 1)
+        assert points_needed(0) == 7 && points_needed(15) == 37 && points_needed(30) == 112
+        // Thirty levels are 1395 points.
+        give_points(mut client.conn, mut w, 1395)
+        assert client.conn.vitals.xp_level == 30 && client.conn.vitals.xp_progress < 0.001 && client.conn.vitals.xp_total == 1395
+        give_points(mut client.conn, mut w, -1395)
+        assert client.conn.vitals.xp_level == 0 && client.conn.vitals.xp_progress < 0.001
+        give_points(mut client.conn, mut w, 2147483647)
+        assert client.conn.vitals.xp_level > 20000 && client.conn.vitals.xp_progress >= 0.0 && client.conn.vitals.xp_progress <= 1.0
+        give_levels(mut client.conn, mut w, -2147483648)
+        assert client.conn.vitals.xp_level == 0 && client.conn.vitals.xp_total == 0
+    }
+}
+
+test "orbs are saved once, loaded once and taken once" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        assert w.entity_type("experience_orb") is .Some(_)
+        w.award((0.5, 0.0, 0.5), 100)
+        assert worth(w) == 100
+        let tags = orbs_saved(w.take_changes(), (0, 0))
+        assert tags.len() == w.ground.orbs.len() && w.take_changes().chunks.is_empty()
+        let again = survival_world()?
+        again.fill_ground((0, 0), tags)
+        assert worth(again) == 100 && again.ground.items.is_empty() && again.herd.mobs.is_empty()
+        let client = joined(again, 3, "Ann", 1)
+        client.conn.pose.x = 0.5
+        client.conn.pose.y = 0.0
+        client.conn.pose.z = 0.5
+        for _ in 0..200 {
+            again.collect_orbs(mut client.conn)
+            again.tick_orbs([Drawn { x: 0.5, y: 0.0, z: 0.5, eyes: 1.62 }])
+        }
+        assert again.ground.orbs.is_empty() && client.conn.vitals.xp_total == 100
+        // The chunk is written again, without them.
+        let after = again.take_changes()
+        assert orbs_saved(after, (0, 0)).is_empty() && after.chunks.len() == 1
+    }
+}
+
+test "only a player's kill leaves orbs" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let id = w.spawn_mob(.Zombie, 0.5, 0.0, 0.5) ?? -1
+        let .Some(zombie) = w.herd.mobs.remove(id) else { return }
+        w.kill_mob(mut zombie)
+        assert w.ground.orbs.is_empty()
+        zombie.credit = 10
+        w.kill_mob(mut zombie)
+        assert worth(w) == 5
+    }
+}
+
+test "a furnace keeps what it owes over a save and pays it once" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let at: (i32, i32, i32) = (1, 0, 1)
+        w.boxes.items.insert(box_key(at), Vec.filled(FURNACE_SLOTS, inventory.Stack.empty()))
+        w.add_furnace(at)
+        let recipe: u64 = 0
+        for r in 0..w.items.menus.recipes.cooking.len() {
+            if w.items.menus.recipes.cooking[r].name == "iron_ingot_from_smelting_iron_ore" { recipe = r }
+        }
+        // 0.7 each.
+        w.furnaces.used.insert(box_key(at), [(recipe, 100u64)])
+        let fields: Vec<marrow.Field> = []
+        w.furnace_tag(at, mut fields)
+        let _ = w.furnaces.used.remove(box_key(at))
+        w.fill_furnace(at, fields)
+        w.pay_out(at, (0.5, 0.0, 0.5))
+        w.pay_out(at, (0.5, 0.0, 0.5))
+        assert worth(w) == 70
+    }
+}
+
+test "taking from a furnace pays, and breaking one pays what is left" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let at: (i32, i32, i32) = (1, 0, 1)
+        set_with(mut w, at, "furnace", [("facing", "north"), ("lit", "false")])
+        let client = joined(w, 3, "Ann", 1)
+        client.conn.pose.x = 1.5
+        client.conn.pose.y = 0.0
+        client.conn.pose.z = 3.0
+        assert open_block(mut client.conn, mut w, at)
+        let ingot = w.items.menus.items.find("iron_ingot") ?? 0
+        let stacks = w.boxes.items.remove(box_key(at)) ?? []
+        stacks[OUTPUT] = inventory.Stack.of(ingot, 10)
+        w.boxes.items.insert(box_key(at), move stacks)
+        let recipe: u64 = 0
+        for r in 0..w.items.menus.recipes.cooking.len() {
+            if w.items.menus.recipes.cooking[r].name == "iron_ingot_from_smelting_iron_ore" { recipe = r }
+        }
+        w.furnaces.used.insert(box_key(at), [(recipe, 10u64)])
+        // A shift click on the output.
+        let taken = vascular.ContainerClick { window: client.conn.bag.window.to_u64().to_u32().to_i32(), revision: 0, slot: 2, button: 0, mode: 1, changed: [], carried: .None }
+        client.conn.actions.push(Action.Click { click: move taken })
+        act(mut client.conn, mut w, [])
+        // The orb may have been taken in the same tick.
+        assert w.cooked(at) == 0 && worth(w) + client.conn.vitals.xp_total.to_i64() == 7 && !w.furnaces.used.contains(box_key(at))
+        w.furnaces.used.insert(box_key(at), [(recipe, 10u64)])
+        put(mut w, at, 0)
+        assert worth(w) + client.conn.vitals.xp_total.to_i64() == 14
+    }
+}
+
+test "an ore leaves experience to the right tool only" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let at: (i32, i32, i32) = (1, 0, 1)
+        let client = joined(w, 3, "Ann", 1)
+        client.conn.vitals.mode = .Survival
+        set_with(mut w, at, "diamond_ore", [])
+        destroy(mut client.conn, mut w, at)
+        assert w.ground.orbs.is_empty()
+        set_with(mut w, at, "diamond_ore", [])
+        client.conn.bag.menus[0].stacks[0] = item(w, "diamond_pickaxe", 1)
+        destroy(mut client.conn, mut w, at)
+        assert worth(w) >= 3 && worth(w) <= 7
+    }
+}

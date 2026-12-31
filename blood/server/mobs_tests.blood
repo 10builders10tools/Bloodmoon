@@ -82,7 +82,9 @@ test "a mob that dies leaves its loot once and is not saved" {
         assert lying_named(w, "cooked_porkchop") >= 1 && lying_named(w, "porkchop") == 0
         assert lying_named(w, "cooked_mutton") >= 1 && lying_named(w, "red_wool") == 1
         let batch = w.take_changes()
-        for tag in saved(batch, (0, 0)) { assert tag is .Compound(fields) && marrow.find_field(fields, "id") is .None }
+        for tag in saved(batch, (0, 0)) { assert tag is .Compound(fields) && (marrow.find_field(fields, "id") is .None || text_field(fields, "id") == ORB_ID) }
+        // Killed by a player, so both left experience.
+        assert worth(w) >= 2
         let drops = w.ground.items.len()
         settle(mut w, 25)
         assert w.herd.mobs.is_empty() && w.ground.items.len() == drops

@@ -161,3 +161,18 @@ test "the console takes whole lines only" {
         assert pending.len() == 0 && w.commands.len() == 2
     }
 }
+
+test "xp adds, sets and refuses more points than a level holds" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let clients: Map<i32, Client> = Map.new()
+        clients.insert(3, joined(w, 3, "Ann", 1))
+        typed(mut clients, mut w, -1, "xp add Ann 5 levels")
+        typed(mut clients, mut w, -1, "experience add Ann 3")
+        typed(mut clients, mut w, -1, "xp set Ann 1000 points")
+        typed(mut clients, mut w, -1, "xp set Ann -1 levels")
+        assert clients.get_view(3) is .Some(c) && c.conn.vitals.xp_level == 5 && c.conn.vitals.xp_total == 3 && c.conn.vitals.xp_progress > 0.17
+        typed(mut clients, mut w, -1, "xp set Ann 2 levels")
+        assert clients.get_view(3) is .Some(c2) && c2.conn.vitals.xp_level == 2
+    }
+}

@@ -30,6 +30,7 @@ fn command_list() -> Vec<(str, u8, str)> {
         ("setworldspawn", GAMEMASTER, "[<pos>]"), ("say", GAMEMASTER, "<message>"), ("seed", GAMEMASTER, ""),
         ("list", 0, ""), ("help", 0, "[<command>]"), ("op", ADMIN, "<targets>"), ("deop", ADMIN, "<targets>"),
         ("save-all", OWNER, ""), ("stop", OWNER, ""),
+        ("experience", GAMEMASTER, "(add|set|query) <target> [<amount>] [points|levels]"), ("xp", GAMEMASTER, "-> experience"),
     ]
 }
 
@@ -767,6 +768,59 @@ fn op(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, m
     }
 }
 
+fn experience(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) fails { Refused } {
+    let what = words[1].clone()
+    let targets = w.select_players(s, words[2])?
+    if what == "query" {
+        let kind = words[3].clone()
+        if targets.len() != 1 { fail turned_down("argument.player.toomany", [], "Only one player is allowed") }
+        if words.len() != 4 || (kind != "points" && kind != "levels") { fail turned_down("command.unknown.argument", [], "Incorrect argument for command") }
+        let fd = s.players[targets[0]].fd
+        let value: i32 = 0
+        if clients.get_view(fd) is .Some(client) {
+            let v = client.conn.vitals
+            value = if kind == "levels" { v.xp_level } else { (v.xp_progress * points_needed(v.xp_level).to_f32()).floor().to_i32() }
+        }
+        let name = s.players[targets[0]].name.clone()
+        out.push(told("commands.experience.query.$kind", [plain(name), plain("$value")], "$name has $value experience $kind"))
+        return
+    }
+    let adding = what == "add"
+    if !adding && what != "set" { fail turned_down("command.unknown.argument", [], "Incorrect argument for command") }
+    let amount = whole(words[3])?
+    let kind = if words.len() == 5 { words[4].clone() } else { "points" }
+    if kind != "points" && kind != "levels" { fail turned_down("command.unknown.argument", [], "Incorrect argument for command") }
+    if !adding && amount < 0 { fail turned_down("argument.integer.low", [plain("0"), plain("$amount")], "The amount must not be negative") }
+    let changed: Vec<str> = []
+    for i in targets {
+        let fd = s.players[i].fd
+        let .Some(client) = clients.remove(fd) else { continue }
+        let fits = true
+        if adding && kind == "points" {
+            give_points(mut client.conn, mut w, amount)
+        } else if adding {
+            give_levels(mut client.conn, mut w, amount)
+        } else if kind == "levels" {
+            client.conn.vitals.xp_level = std.num.min(amount, MAX_LEVEL.to_i64()).to_i32()
+        } else {
+            let needed = points_needed(client.conn.vitals.xp_level)
+            fits = amount < needed.to_i64()
+            if fits { client.conn.vitals.xp_progress = amount.to_f64().to_f32() / needed.to_f32() }
+        }
+        if fits {
+            w.keep(client.conn)
+            changed.push(s.players[i].name.clone())
+        }
+        clients.insert(fd, move client)
+    }
+    if changed.is_empty() { fail turned_down("commands.experience.set.points.invalid", [], "Cannot set more points than the level holds") }
+    w.save_soon = true
+    let n = changed.len()
+    let many = if n == 1 { "single" } else { "multiple" }
+    let who = if n == 1 { changed[0].clone() } else { "$n" }
+    out.push(done("commands.experience.$what.$kind.success.$many", [plain("$amount"), plain(who)], "$what $amount experience $kind: $who"))
+}
+
 /// Runs one command line. What it says goes to `out`.
 fn execute(mut clients: Map<i32, Client>, mut w: World, s: Source, input: str, mut out: Vec<Reply>) needs { std.sys.Fs } fails { Refused } {
     let words: Vec<str> = []
@@ -810,6 +864,9 @@ fn execute(mut clients: Map<i32, Client>, mut w: World, s: Source, input: str, m
     } else if name == "op" || name == "deop" {
         if n != 2 { fail incomplete }
         op(mut clients, mut w, s, words, mut out)?
+    } else if name == "xp" || name == "experience" {
+        if n < 4 || n > 5 { fail incomplete }
+        experience(mut clients, mut w, s, words, mut out)?
     } else if name == "say" {
         if n < 2 { fail incomplete }
         let message = std.text.join(words[1..n].to_vec(), " ")
@@ -1033,6 +1090,24 @@ fn Tree.command(mut t: Tree, name: str, before: Vec<u64>) -> u64 {
         let at = t.arg("destination", ARG_ENTITY, [SINGLE], true, [])
         let targets = t.arg("targets", ARG_ENTITY, [ONLY_PLAYERS], false, [to, at])
         return t.word(name, false, [location, destination, targets])
+    }
+    if name == "experience" {
+        let points = t.word("points", true, [])
+        let levels = t.word("levels", true, [])
+        let added = t.arg("amount", ARG_INTEGER, [0], true, [points, levels])
+        let add_to = t.arg("target", ARG_ENTITY, [ONLY_PLAYERS], false, [added])
+        let add = t.word("add", false, [add_to])
+        // There is a least value, which is 0.
+        let exact = t.arg("amount", ARG_INTEGER, [1, 0, 0, 0, 0], true, [points, levels])
+        let set_to = t.arg("target", ARG_ENTITY, [ONLY_PLAYERS], false, [exact])
+        let set = t.word("set", false, [set_to])
+        let asked = t.arg("target", ARG_ENTITY, [ONLY_PLAYERS | SINGLE], false, [points, levels])
+        let query = t.word("query", false, [asked])
+        return t.word(name, false, [add, set, query])
+    }
+    if name == "xp" {
+        // Another name for `experience`, the node made just before.
+        return t.put(NODE_LITERAL | NODE_REDIRECT, [], .Some(before[before.len() - 1]), name, std.bytes.Bytes.new())
     }
     if name == "kill" {
         let targets = t.arg("targets", ARG_ENTITY, [0], true, [])
