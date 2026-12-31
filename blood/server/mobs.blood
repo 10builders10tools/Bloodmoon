@@ -325,6 +325,14 @@ fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
 
 // ---- damage and death
 
+/// Ticks vanilla remembers what hurt a mob.
+const PANIC_TICKS: i32 = 40
+
+/// Vanilla's `panic_causes`, of those there are.
+fn panics(cause: Cause) -> bool {
+    cause == .Player || cause == .Mob || cause == .Cactus || cause == .HotFloor || cause == .InFire || cause == .Lava || cause == .OnFire
+}
+
 /// Vanilla's immunity after a hit: what of `amount` counts, and whether it is a whole hit.
 pub fn soak(mut cooldown: i32, mut last: f32, amount: f32) -> Option<(f32, bool)> {
     let full = cooldown <= 10
@@ -353,6 +361,7 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
         damage = damage * (1.0 - share / 25.0)
     }
     m.health = std.f32.max(m.health - damage, 0.0)
+    if panics(cause) { m.brain.panic = PANIC_TICKS }
     m.kept = false
     m.idle = 0
     if by is .Some(k) {
@@ -489,6 +498,7 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
         return false
     }
     if m.cooldown > 0 { m.cooldown -= 1 }
+    if m.brain.panic > 0 { m.brain.panic -= 1 }
     if m.credit > 0 { m.credit -= 1 }
     m.idle += 1
     if w.despawns(mut m, players) { return false }
@@ -516,9 +526,7 @@ pub fn World.tick_mobs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey
     for id in ids {
         let .Some(m) = w.herd.mobs.remove(id) else { continue }
         let here = (chunk_of(m.x), chunk_of(m.z))
-        let active = false
-        for c in centers { active = active || near(here, c) }
-        if !active {
+        if !near_any(here, centers) {
             w.herd.mobs.insert(id, move m)
             continue
         }
@@ -540,6 +548,13 @@ pub fn World.tick_mobs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey
         }
         w.herd.mobs.insert(id, move m)
     }
+    w.push_mobs(centers, players)
+}
+
+/// Whether a chunk is near some player.
+fn near_any(chunk: (i64, i64), centers: Vec<(i64, i64)>) -> bool {
+    for c in centers { if near(chunk, c) { return true } }
+    false
 }
 
 // ---- what players see

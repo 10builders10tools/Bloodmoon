@@ -45,7 +45,7 @@ pub enum GameMode { Survival, Creative }
 pub fn GameMode.id(m: GameMode) -> i32 { if m == .Survival { 0 } else { 1 } }
 
 @derive(Copy, Eq)
-pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob }
+pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming }
 
 /// Who did it, for the damage packet and the death message.
 pub struct Killer {
@@ -487,7 +487,7 @@ fn type_name(cause: Cause) -> str {
     match cause {
         .Fall => "fall", .Drown => "drown", .Starve => "starve", .Lava => "lava", .InFire => "in_fire", .OnFire => "on_fire",
         .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world", .Player => "player_attack",
-        .Mob => "mob_attack",
+        .Mob => "mob_attack", .Cramming => "cramming",
     }
 }
 
@@ -506,12 +506,13 @@ fn message_of(cause: Cause, fell: f64) -> (str, str) {
         .Void => ("death.attack.outOfWorld", "fell out of the world"),
         .Player => ("death.attack.player", "was slain"),
         .Mob => ("death.attack.mob", "was slain"),
+        .Cramming => ("death.attack.cramming", "was squished too much"),
     }
 }
 
 /// The damage types vanilla's `bypasses_armor` tag lists.
 fn ignores_armor(cause: Cause) -> bool {
-    cause == .Fall || cause == .Drown || cause == .Starve || cause == .OnFire || cause == .InWall || cause == .Void
+    cause == .Fall || cause == .Drown || cause == .Starve || cause == .OnFire || cause == .InWall || cause == .Void || cause == .Cramming
 }
 
 /// Armor points and protection enchantments take their share, as vanilla's `CombatRules`.

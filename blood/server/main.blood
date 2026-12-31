@@ -31,7 +31,7 @@ struct Client {
 }
 
 /// The players mobs can see.
-fn prey(clients: Map<i32, Client>) -> Vec<Prey> {
+fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
     let out: Vec<Prey> = []
     for fd in clients.keys_view() {
         if clients.get_view(fd) is .Some(client) {
@@ -40,6 +40,7 @@ fn prey(clients: Map<i32, Client>) -> Vec<Prey> {
                 entity: c.entity, x: c.pose.x, y: c.pose.y, z: c.pose.z, eye: c.pose.y + (if c.pose.sneaking { SNEAKING_EYES } else { EYES }),
                 sneaking: c.pose.sneaking, // The dead still keep monsters from despawning.
                 attackable: c.vitals.mode == .Survival && !c.vitals.dead(),
+                tempts: tempting(w.data, w.items.menus.items, c.bag.held(0), c.bag.held(1)),
             }) }
         }
     }
@@ -374,7 +375,7 @@ fn serve(
             }
             fight(mut clients, mut world)
             // After the hits, so a mob that dies and what it drops are saved together.
-            world.tick_mobs(centers(clients), prey(clients))
+            world.tick_mobs(centers(clients), prey(clients, world))
             maul(mut clients, mut world)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
