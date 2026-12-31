@@ -182,7 +182,6 @@ fn use_block(c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
 fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i32, cursor: [f32; 3], players: Vec<Pose>) {
     if face < 0 || face > 5 || !reaches(c.pose, clicked, c.vitals.mode) { return }
     let next = beside(clicked, face)
-    if use_egg(mut c, mut w, hand, clicked, next) { return }
     let item = c.bag.held(hand).item
     // Sneaking with something in a hand places it instead of using the block.
     let busy = c.pose.sneaking && !(c.bag.held(0).is_empty() && c.bag.held(1).is_empty())
@@ -190,6 +189,8 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
         c.swung = .Some(hand)
         return
     }
+    // After the block's own use, so an egg in hand still opens a chest.
+    if use_egg(mut c, mut w, hand, clicked, next) { return }
     let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
     if block != bloodmoon_data.NONE && block != 0 {
         let context = placing.Context {
