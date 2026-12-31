@@ -394,6 +394,8 @@ fn World.merge_items(mut w: World, due: Vec<u64>) {
 pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     w.ground.taken.clear()
     for i in 0..w.ground.tnt.len() { w.ground.tnt[i].news.clear() }
+    // here and not in their own tick, which comes after a piston's push
+    for i in 0..w.ground.orbs.len() { w.ground.orbs[i].news.clear() }
     let due: Vec<u64> = []
     for i in 0..w.ground.items.len() {
         w.ground.items[i].news.clear()
@@ -433,7 +435,7 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     w.sweep()
     w.tick_falling(centers)
     // pistons moved in this tick, so their shove comes before the hoppers look
-    w.push_items()
+    w.shove_entities()
     w.tick_hoppers(centers)
     w.tick_furnaces(centers)
 }

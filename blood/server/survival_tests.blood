@@ -1107,3 +1107,59 @@ test "what a blast keeps about its surroundings changes nothing of what a box se
         assert shadowed > 20 && shadowed < 780
     }
 }
+
+/// A piston at (3, 1, 3) with `block` before it, and the redstone that sets it off.
+fn push_with(mut w: World, facing: str, block: str) {
+    put(mut w, (3, 1, 3), state_of(w, "piston", [("facing", facing.clone()), ("extended", "false")]))
+    let front = beside_named((3, 1, 3), facing)
+    put(mut w, front, state_of(w, block, []))
+}
+
+fn power_piston(mut w: World) {
+    let power = state_of(w, "redstone_block", [])
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    let _ = w.pulse.set(seen, placing.Pos { x: 2, y: 1, z: 3 }, power, pulse.UPDATE_ALL)
+    w.settle()
+}
+
+test "a piston pushes mobs, items and TNT before the block it moves" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        push_with(mut w, "east", "stone")
+        let .Some(pig) = w.spawn_mob(.Pig, 5.46, 1.0, 3.5) else { assert false
+            return }
+        w.drop(item(w, "diamond", 1), (5.13, 1.0, 3.5), (0.0, 0.0, 0.0), 100)
+        w.add_tnt(5.5, 1.0, 3.5, (0.0, 0.0, 0.0), 80)
+        power_piston(mut w)
+        pass_ticks(mut w, 4)
+        assert name_of(w, (5, 1, 3)) == "stone"
+        let .Some(m) = w.herd.mobs.remove(pig) else { assert false
+            return }
+        // past the block, which ends at 6
+        assert m.x >= 6.0 + m.width / 2.0
+        assert w.ground.items[0].x >= 6.0 && w.ground.tnt[0].x >= 6.0 + 0.49
+    }
+}
+
+test "slime launches what it pushes and honey carries what rides it" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        push_with(mut w, "up", "slime_block")
+        w.drop(item(w, "diamond", 1), (3.5, 3.0, 3.5), (0.0, 0.0, 0.0), 100)
+        power_piston(mut w)
+        let most = 0.0
+        for _ in 0..8 {
+            pass_ticks(mut w, 1)
+            most = std.num.max(most, w.ground.items[0].y)
+        }
+        assert most > 5.0
+        let w = survival_world()?
+        push_with(mut w, "east", "honey_block")
+        w.drop(item(w, "diamond", 1), (4.5, 1.9375, 3.5), (0.0, 0.0, 0.0), 100)
+        pass_ticks(mut w, 2)
+        power_piston(mut w)
+        pass_ticks(mut w, 5)
+        assert name_of(w, (5, 1, 3)) == "honey_block"
+        assert w.ground.items[0].x >= 5.0 && w.ground.items[0].x <= 6.0 && w.ground.items[0].y >= 1.8
+    }
+}
