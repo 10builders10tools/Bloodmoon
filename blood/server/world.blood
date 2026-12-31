@@ -25,6 +25,8 @@ struct Column {
     dirty: u64,
     /// Has changes that are not saved yet.
     edited: bool,
+    /// Blocks in each section that random ticks can grow, to leave the others alone.
+    growing: Vec<u16>,
 }
 
 /// A packet for the players who have the chunk `at`.
@@ -143,6 +145,9 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         let .Some(column) = w.columns.remove(key) else { continue }
         column.dirty = column.dirty | (1u64 << ((c.y - MIN_Y) >> 4).to_u64())
         column.edited = true
+        let section = ((c.y - MIN_Y) >> 4).to_u64()
+        if w.pulse.grows(old) { column.growing[section] -= 1 }
+        if w.pulse.grows(c.state) { column.growing[section] += 1 }
         w.columns.insert(key, move column)
         if w.data.states[old.to_u64()].block != w.data.states[c.state.to_u64()].block {
             let at = (c.x, c.y, c.z)
@@ -255,7 +260,8 @@ pub fn World.insert(mut w: World, move one: Made) {
     let _ = w.asked.remove(key)
     if w.columns.contains(key) { return }
     if w.light.add_chunk(at.0.to_i32(), at.1.to_i32(), blocks.view_of()) {
-        w.columns.insert(key, Column { at, parts, climate, biomes, dirty: 0, edited: false })
+        let growing = w.count_growing(blocks)
+        w.columns.insert(key, Column { at, parts, climate, biomes, dirty: 0, edited: false, growing })
         w.fill_boxes(at, boxes)
         w.fill_ground(at, ground)
         w.fill_ticks(at, ticks)
@@ -387,6 +393,7 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
         }
         w.ground.falling = move still
         w.unload_mobs()
+        w.unload_arrows()
         let unloaded: Set<(i32, i32)> = Set.new()
         for at in drop { let _ = unloaded.insert((at.0.to_i32(), at.1.to_i32())) }
         w.pulse.unload(unloaded)

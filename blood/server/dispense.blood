@@ -1,5 +1,5 @@
 /// What a dispenser does with an item: the behaviour the item names in the data.
-// shortcut: nothing is shot, boats, minecarts, TNT,
+// shortcut: only arrows are shot, boats, minecarts, TNT,
 // bottles, shears, fish buckets and the rest are thrown out as items. Add each with what it needs.
 namespace server
 
@@ -183,8 +183,8 @@ fn World.use_item_of(mut w: World, at: (i32, i32, i32), slot: u64, facing: str) 
         },
         "equipment" => w.equip(front, item),
         "spawn_egg" => w.hatch(front, name),
-        // shortcut: nothing shot can be picked up, so arrows are thrown out until they can
-        "default_projectile" => .Spit,
+        // eggs, potions and the rest of what vanilla shoots are thrown out
+        "default_projectile" => if w.is_arrow(item) && w.shoot_arrow(at, toward(facing), item) { .One } else { .Spit },
         _ => .Spit,
     }
 }

@@ -333,6 +333,7 @@ fn start_using(mut c: Conn, w: World, hand: i32) {
     if s.is_empty() || s.item >= w.data.items.len() { return }
     let ticks: u64 = 0
     if w.survival.traits.get_view(s.item) is .Some(t) { ticks = t.eat }
+    if w.data.items[s.item].name == "bow" && (c.vitals.mode == .Creative || w.arrow_slot(c) is .Some(_)) { ticks = BOW_DRAW }
     if ticks == 0 { return }
     if c.vitals.mode == .Survival && w.data.items[s.item].food && c.vitals.food >= MAX_FOOD && !w.data.items[s.item].can_always_eat { return }
     c.vitals.using = .Some(Using { hand, slot: c.bag.hand_slot(hand), item: s.item, left: ticks })
@@ -346,7 +347,7 @@ fn finish_using(mut c: Conn, mut w: World, using: Using) {
     }
     send(mut c, entity_event(c.entity, USED_EVENT))
     gulp(c, mut w, item)
-    if w.data.items[item].food { w.burp((c.pose.x, c.pose.y, c.pose.z)) }
+    if w.data.items[item].food { w.burp((c.pose.x, c.pose.y, c.pose.z), c.entity) }
     if c.vitals.mode != .Survival { return }
     let menu = c.bag.top()
     c.bag.menus[menu].stacks[using.slot].shrink(1)
@@ -390,12 +391,21 @@ fn tick_using(mut c: Conn, mut w: World) {
     }
     chew(c, mut w, using)
     let left = using.left.saturating_sub(1)
-    if left > 0 {
+    // a bow that was held for an hour stays drawn
+    if left > 0 || w.data.items[using.item].name == "bow" {
         c.vitals.using = .Some(Using { hand: using.hand, slot: using.slot, item: using.item, left })
         return
     }
     c.vitals.using = .None
     finish_using(mut c, mut w, using)
+}
+
+/// Letting go of a drawn bow shoots.
+fn release_bow(mut c: Conn, mut w: World, status: i32) {
+    let .Some(using) = c.vitals.using else { return }
+    let held = c.bag.held(using.hand)
+    if status != RELEASE_USE || held.is_empty() || held.item != using.item || w.data.items[held.item].name != "bow" { return }
+    w.loose(mut c, using.hand, using.left)
 }
 
 /// Releasing, cancelling and swapping hands end eating.
@@ -620,7 +630,7 @@ fn death_text(name: str, cause: Cause, fell: f64, killer: str) -> vascular.Text 
     text.with.push(vascular.Text.plain(name))
     if !killer.is_empty() {
         // A mob is named by the key of its kind, a player by their name.
-        let mob = cause == .Mob || cause == .Arrow || cause == .Explosion
+        let mob = (cause == .Mob || cause == .Arrow || cause == .Explosion) && killer.starts_with("entity.")
         let who = vascular.Text.plain(if mob { "" } else { killer })
         if mob { who.translate = killer.clone() }
         text.with.push(move who)

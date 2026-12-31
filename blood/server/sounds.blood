@@ -134,7 +134,7 @@ fn World.eat_noise(mut w: World, id: i32, drink: bool, at: (f64, f64, f64), exce
     w.noise(id, at, EAT_SOUNDS, volume, pitch, except)
 }
 
-fn World.burp(mut w: World, at: (f64, f64, f64)) {
+fn World.burp(mut w: World, at: (f64, f64, f64), except: i64) {
     let pitch = w.roll() * 0.1 + 0.9
-    w.noise(w.noises.burp, at, EAT_SOUNDS, 0.5, pitch, -1)
+    w.noise(w.noises.burp, at, EAT_SOUNDS, 0.5, pitch, except)
 }
