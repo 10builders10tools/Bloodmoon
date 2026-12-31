@@ -9,9 +9,7 @@ const KEEP: i64 = 3
 /// Chunk packets built in one tick.
 const FRAMES_PER_TICK: u64 = 32
 /// Time one tick may spend on taking in new chunks.
-// shortcut: their light is worked out here, about 5 ms for land with caves and trees, so this limits how
-// fast new land appears; move it to the generator's thread when many players explore at once.
-const LOAD_TIME: u64 = 25000000
+const LOAD_TIME: u64 = 15000000
 const MIN_Y: i32 = -64
 const MAX_Y: i32 = 319
 const BREAK_EVENT: i32 = 2001
