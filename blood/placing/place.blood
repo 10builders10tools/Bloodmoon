@@ -1,0 +1,444 @@
+/// Placement: where the block goes and which state it gets.
+namespace placing
+
+/// One right click with a block in hand.
+@derive(Copy)
+pub struct Context {
+    /// Block id of the item (`Item.block`); standing and wall forms are chosen here.
+    pub block: u16
+    /// The clicked block.
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    /// Protocol face: 0 down, 1 up, 2 north, 3 south, 4 west, 5 east.
+    pub face: u8
+    pub cursor_x: f32
+    pub cursor_y: f32
+    pub cursor_z: f32
+    pub yaw: f32
+    pub pitch: f32
+    pub sneaking: bool
+}
+
+/// What the placed block takes the place of.
+@derive(Copy, Eq)
+enum Replacing {
+    Itself,
+    /// A water block; true for a source.
+    Water(bool),
+    /// The clicked block, replaceable.
+    Clicked,
+    /// The neighbour of the clicked face.
+    Beside,
+}
+
+/// Everything `on_place` looks at.
+@derive(Copy)
+struct Target {
+    at: Pos
+    /// Towards the block clicked against (the clicked face reversed).
+    dir: u8
+    replacing: Replacing
+    /// The state being replaced.
+    old: u16
+}
+
+fn finite(v: f32) -> f32 {
+    if v >= -10000000.0 && v <= 10000000.0 { v } else { 0.0 }
+}
+
+/// The places a block can go: the states to write, empty when it cannot be placed.
+pub fn Rules.place<W: Blocks>(rules: Rules, world: W, context: Context) -> Vec<Set> {
+    let c = context
+    c.cursor_x = finite(c.cursor_x)
+    c.cursor_y = finite(c.cursor_y)
+    c.cursor_z = finite(c.cursor_z)
+    c.yaw = finite(c.yaw)
+    c.pitch = finite(c.pitch)
+    let clicked = Pos { x: c.x, y: c.y, z: c.z }
+    if c.face > EAST || c.block.to_u64() >= rules.blocks.len() || !rules.usable(clicked) {
+        return []
+    }
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    let block = c.block.to_u64()
+    if rules.is_air(rules.default_state(block)) {
+        return []
+    }
+    let .Some(target) = run.target(c, block) else {
+        return []
+    }
+    if !run.can_place(c, target, block) {
+        return []
+    }
+    let state = run.placement_state(c, target, block)
+    if rules.is_air(state) || state == target.old {
+        return []
+    }
+    // doors and tall plants need room above
+    let kind = rules.kind(state)
+    if (kind == .Door || kind == .TallPlant) && !rules.inside(target.at.to(UP)) {
+        return []
+    }
+    run.set(target.at, state, UPDATE_LIMIT)
+    run.settle()
+    run.sets.clone()
+}
+
+fn Run.can_replace<W: Blocks>(run: Run<W>, state: u16) -> bool {
+    let rules = run.rules
+    // a single snow layer gives way, sculk veins always
+    if rules.kind(state) == .Snow {
+        rules.get(state, P_LAYERS) == 1
+    } else {
+        rules.replaceable(state)
+    }
+}
+
+/// Vanilla `BlockPlaceContext`: the clicked block when it can be added to or replaced, else its neighbour.
+fn Run.target<W: Blocks>(run: Run<W>, c: Context, block: u64) -> Option<Target> {
+    let rules = run.rules
+    let clicked = Pos { x: c.x, y: c.y, z: c.z }
+    let back = opposite(c.face)
+    if rules.inside(clicked) {
+        let old = run.get(clicked)
+        if rules.block(old) == block {
+            if run.can_add(c, old, c.face, true) {
+                return .Some(Target { at: clicked, dir: back, replacing: .Itself, old })
+            }
+        } else if run.can_replace(old) {
+            return .Some(Target { at: clicked, dir: back, replacing: run.replacing(old, .Clicked), old })
+        }
+    }
+    let at = clicked.to(c.face)
+    if !rules.inside(at) {
+        return .None
+    }
+    let old = run.get(at)
+    if rules.block(old) == block {
+        if run.can_add(c, old, back, false) {
+            return .Some(Target { at, dir: back, replacing: .Itself, old })
+        }
+    } else if run.can_replace(old) {
+        return .Some(Target { at, dir: back, replacing: run.replacing(old, .Beside), old })
+    }
+    .None
+}
+
+fn Run.replacing<W: Blocks>(run: Run<W>, old: u16, other: Replacing) -> Replacing {
+    if run.rules.tagged(old, T_WATER) {
+        .Water(old == run.rules.water)
+    } else {
+        other
+    }
+}
+
+/// Whether another of the same block can be added to `old` (`canBeReplaced`).
+fn Run.can_add<W: Blocks>(run: Run<W>, c: Context, old: u16, dir: u8, at_clicked: bool) -> bool {
+    let rules = run.rules
+    match rules.kind(old) {
+        .Slab => {
+            let wanted = if dir == UP {
+                V_BOTTOM
+            } else if dir == DOWN {
+                V_TOP
+            } else if c.cursor_y >= 0.0 && c.cursor_y <= 0.5 {
+                V_TOP
+            } else {
+                V_BOTTOM
+            }
+            rules.get(old, P_TYPE) == wanted
+        }
+        .Candle => !c.sneaking && rules.get(old, P_CANDLES) < 4,
+        .Pickle => !c.sneaking && rules.get(old, P_PICKLES) < 4,
+        .TurtleEgg => !c.sneaking && rules.get(old, P_EGGS) < 4,
+        .Segmented => !c.sneaking && run.segments(old) < 4,
+        .Snow => rules.get(old, P_LAYERS) < 8 && (!at_clicked || dir == UP),
+        .Vine => vine_faces(rules, old) < 5,
+        _ => false,
+    }
+}
+
+fn Run.segments<W: Blocks>(run: Run<W>, state: u16) -> u8 {
+    let flowers = run.rules.get(state, P_FLOWERS)
+    if flowers == MISSING { run.rules.get(state, P_SEGMENTS) } else { flowers }
+}
+
+/// `canSurvive` of the default state at the target, for the blocks that check it before placing.
+fn Run.can_place<W: Blocks>(run: Run<W>, c: Context, t: Target, block: u64) -> bool {
+    let rules = run.rules
+    let state = rules.default_state(block)
+    let at = t.at
+    let below = run.get(at.to(DOWN))
+    match rules.blocks[block].kind {
+        .Torch | .WallTorch => rules.center(below, UP) || run.any_wall(at),
+        .Ladder => {
+            let behind = run.get(at.to(t.dir))
+            !(rules.kind(behind) == .Ladder && rules.facing(behind) == opposite(t.dir)) && run.any_wall(at)
+        }
+        .Bed => {
+            let head = at.to(horizontal_facing(c.yaw))
+            rules.replaceable(run.get(at)) && rules.replaceable(run.get(head))
+        }
+        .Lantern => run.lantern_holds(at, false) || run.lantern_holds(at, true),
+        .Mounted => {
+            let any = false
+            for d in 0..6u8 {
+                if rules.sturdy(run.get(at.to(d)), opposite(d)) {
+                    any = true
+                }
+            }
+            any
+        }
+        .Cluster => rules.sturdy(run.get(at.to(t.dir)), opposite(t.dir)),
+        .Hook => t.dir >= NORTH && rules.sturdy(run.get(at.to(t.dir)), opposite(t.dir)),
+        .Door => rules.sturdy(below, UP) && rules.replaceable(run.get(at.to(UP))),
+        .TallPlant => rules.replaceable(run.get(at.to(UP))) && run.plant_holds(at, state),
+        .Plant | .Segmented | .Pickle | .Mushroom | .CactusFlower | .Carpet | .Plate | .Candle | .Snow
+        | .Rail | .Wire | .Diode | .Cane | .Cactus | .Farmland | .Path => run.survives(at, state),
+        _ => true,
+    }
+}
+
+/// The floor direction the player looks at: south at yaw 0.
+fn horizontal_facing(yaw: f32) -> u8 {
+    let quarter = std.f32.floor(yaw / 90.0 + 0.5).to_i64() & 3
+    if quarter == 0 { SOUTH } else if quarter == 1 { WEST } else if quarter == 2 { NORTH } else { EAST }
+}
+
+/// The 16 step rotation of standing signs, banners and heads.
+fn segment(yaw: f32) -> u8 {
+    let turns: f32 = yaw * (16.0 / 360.0)
+    (std.f64.floor(turns.to_f64() + 0.5).to_i64() & 15).to_u8()
+}
+
+/// Vanilla's sine table, so that exact cardinal angles sort the same way.
+fn table(value: f64, offset: f64) -> f32 {
+    let index = (value * 10430.378350470453 + offset + 0.5).to_i64() & 65535
+    std.f64.sin(index.to_f64() * 6.283185307179586 / 65536.0).to_f32()
+}
+
+fn radians(degrees: f32) -> f32 {
+    degrees * 0.017453292
+}
+
+/// `Direction.orderedByNearest`: all six directions, the most looked at first.
+fn looking_order(yaw: f32, pitch: f32) -> [u8; 6] {
+    let p = radians(pitch).to_f64()
+    let y = radians(0.0 - yaw).to_f64()
+    let ap = std.f64.abs(p)
+    let ay = std.f64.abs(y)
+    let sin_p = if p >= 0.0 { table(ap, 0.0) } else { 0.0 - table(ap, 0.0) }
+    let sin_y = if y >= 0.0 { table(ay, 0.0) } else { 0.0 - table(ay, 0.0) }
+    let cos_p = table(ap, 16384.0)
+    let cos_y = table(ay, 16384.0)
+    let east_west = if sin_y > 0.0 { EAST } else { WEST }
+    let up_down = if sin_p < 0.0 { UP } else { DOWN }
+    let south_north = if cos_y > 0.0 { SOUTH } else { NORTH }
+    let x_axis = std.f32.abs(sin_y)
+    let y_axis = std.f32.abs(sin_p)
+    let z_axis = std.f32.abs(cos_y)
+    let x_weight = x_axis * cos_p
+    let z_weight = z_axis * cos_p
+    let (a, b, c) = if x_axis > z_axis {
+        if y_axis > x_weight {
+            (up_down, east_west, south_north)
+        } else if z_weight > y_axis {
+            (east_west, south_north, up_down)
+        } else {
+            (east_west, up_down, south_north)
+        }
+    } else if y_axis > z_weight {
+        (up_down, south_north, east_west)
+    } else if x_weight > y_axis {
+        (south_north, east_west, up_down)
+    } else {
+        (south_north, up_down, east_west)
+    }
+    [a, b, c, opposite(c), opposite(b), opposite(a)]
+}
+
+/// `getNearestLookingDirection`, reversed by the callers that face the player.
+fn nearest(yaw: f32, pitch: f32) -> u8 {
+    let (sin_p, cos_p) = std.f32.sin_cos(radians(pitch))
+    let (sin_y, cos_y) = std.f32.sin_cos(radians(0.0 - yaw))
+    let x = sin_y * cos_p
+    let y = 0.0 - sin_p
+    let z = cos_y * cos_p
+    let ax = std.f32.abs(x)
+    let ay = std.f32.abs(y)
+    let az = std.f32.abs(z)
+    if ax > ay && ax > az {
+        if x > 0.0 { EAST } else { WEST }
+    } else if ay > ax && ay > az {
+        if y > 0.0 { UP } else { DOWN }
+    } else if z > 0.0 {
+        SOUTH
+    } else {
+        NORTH
+    }
+}
+
+/// `order` with `first` moved to the front.
+fn to_front(order: [u8; 6], first: u8) -> [u8; 6] {
+    let out = order
+    let i: u64 = 0
+    while i < 6 && out[i] != first {
+        i += 1
+    }
+    if i < 6 {
+        while i > 0 {
+            out[i] = out[i - 1]
+            i -= 1
+        }
+        out[0] = first
+    }
+    out
+}
+
+fn Run.placement_state<W: Blocks>(run: Run<W>, c: Context, t: Target, block: u64) -> u16 {
+    let rules = run.rules
+    let info = rules.blocks[block]
+    if t.replacing == .Itself {
+        return run.added(c, t)
+    }
+    let source = t.replacing is .Water(true)
+    let water = t.replacing is .Water(_)
+    let state = rules.with_bool(info.default_state, P_WATER, source)
+    let at = t.at
+    let dir = t.dir
+    let look = horizontal_facing(c.yaw)
+    let order = looking_order(c.yaw, c.pitch)
+    let below = run.get(at.to(DOWN))
+    let low = c.cursor_y >= 0.0 && c.cursor_y <= 0.5
+    let upper = dir == UP || (dir != DOWN && !low)
+    match info.kind {
+        .Pillar => {
+            let a = axis(dir)
+            rules.with(state, P_AXIS, if a == 0 { V_Y } else if a == 1 { V_Z } else { V_X })
+        }
+        .Slab => rules.with(state, P_TYPE, if upper { V_TOP } else { V_BOTTOM }),
+        .Stairs => {
+            let s = rules.with(rules.face_to(state, look), P_HALF, if upper { V_TOP } else { V_BOTTOM })
+            run.stair_shape(at, s)
+        }
+        .Door => {
+            let s = rules.with(rules.face_to(state, look), P_HALF, V_LOWER)
+            rules.with(s, P_HINGE, if run.hinge(c, at, look) { V_LEFT } else { V_RIGHT })
+        }
+        .Trapdoor => {
+            let replaces_clicked = at.x == c.x && at.y == c.y && at.z == c.z
+            if dir >= NORTH && !replaces_clicked {
+                // `dir` points into the wall, so the trapdoor faces the clicked side
+                rules.with(rules.face_to(state, opposite(dir)), P_HALF, if c.cursor_y > 0.5 { V_TOP } else { V_BOTTOM })
+            } else {
+                rules.with(rules.face_to(state, opposite(look)), P_HALF, if dir == DOWN { V_BOTTOM } else { V_TOP })
+            }
+        }
+        .Gate => run.in_wall(at, rules.face_to(state, look)),
+        .Fence => run.fence_state(at, state),
+        .Pane => run.pane_state(at, state),
+        .Wall => run.wall_state(at, state),
+        .Torch => run.torch_state(c, t, block, order, state),
+        .CoralFan => run.coral_state(t, block, order, state, source),
+        .Ladder => {
+            let behind = run.get(at.to(dir))
+            if (t.replacing == .Beside || water) && rules.kind(behind) == .Ladder && rules.facing(behind) == opposite(dir) {
+                return rules.air
+            }
+            let tries = if t.replacing == .Beside || water { to_front(order, dir) } else { order }
+            for d in tries {
+                if d >= NORTH && rules.sturdy(run.get(at.to(d)), opposite(d)) {
+                    return rules.face_to(state, opposite(d))
+                }
+            }
+            rules.air
+        }
+        // the Rust code hands the reversed face to the vine, unlike signs and banners
+        .Vine => run.vine_state(at, state, to_front(order, opposite(dir))),
+        .Sign => run.sign_state(c, t, block, state),
+        .Banner => run.banner_state(c, t, block, state),
+        .Skull => run.skull_state(c, t, block),
+        .Bed => rules.with(rules.face_to(state, look), P_PART, V_FOOT),
+        .Chest => run.chest_state(c, t, state, opposite(look)),
+        .FaceAway | .Diode => rules.face_to(state, opposite(look)),
+        .FaceWith => rules.face_to(state, look),
+        .Campfire => {
+            let s = rules.with_bool(rules.face_to(state, look), P_WATER, water)
+            let s = rules.with_bool(s, P_SIGNAL_FIRE, rules.tagged(below, T_HAY))
+            rules.with_bool(s, P_LIT, !water)
+        }
+        .Anvil => rules.face_to(state, clockwise(look)),
+        .LookAway => rules.face_to(state, opposite(nearest(c.yaw, c.pitch))),
+        .Command => rules.face_to(state, opposite(order[0])),
+        .Observer => rules.face_to(state, order[0]),
+        .Rod => rules.face_to(state, opposite(dir)),
+        .Cluster => rules.face_to(state, opposite(dir)),
+        .EndRod => {
+            let behind = run.get(at.to(dir))
+            let same = rules.block(behind) == block && rules.facing(behind) == opposite(dir)
+            rules.face_to(state, if same { dir } else { opposite(dir) })
+        }
+        .Hopper => rules.face_to(state, if dir == UP { DOWN } else { dir }),
+        .Lantern => {
+            let tries = if t.replacing == .Beside { to_front(order, dir) } else { order }
+            for d in tries {
+                if d <= UP && run.lantern_holds(at, d == UP) {
+                    return rules.with_bool(state, P_HANGING, d == UP)
+                }
+            }
+            rules.air
+        }
+        .Mounted | .Grindstone => run.mounted_state(t, info.kind, state, order, look),
+        .Rail => run.rail_placed(at, state, look),
+        .Wire => run.wire_connections(at, run.wire_cross(state)),
+        .Hook => {
+            // facing is the clicked face, away from the wall
+            if dir >= NORTH && rules.sturdy(run.get(at.to(dir)), opposite(dir)) {
+                rules.face_to(state, opposite(dir))
+            } else {
+                state
+            }
+        }
+        .Leaves => rules.with_bool(state, P_PERSISTENT, true),
+        .Segmented => rules.face_to(state, segment_facing(look)),
+        .Snowy => rules.with_bool(state, P_SNOWY, rules.tagged(run.get(at.to(UP)), T_SNOW)),
+        _ => state,
+    }
+}
+
+/// The state after adding to a block of the same kind.
+fn Run.added<W: Blocks>(run: Run<W>, c: Context, t: Target) -> u16 {
+    let rules = run.rules
+    let old = t.old
+    match rules.kind(old) {
+        .Slab => rules.with_bool(rules.with(old, P_TYPE, V_DOUBLE), P_WATER, false),
+        .Candle => one_more(rules, old, P_CANDLES),
+        .Pickle => one_more(rules, old, P_PICKLES),
+        .TurtleEgg => one_more(rules, old, P_EGGS),
+        .Segmented => {
+            if rules.get(old, P_FLOWERS) == MISSING { one_more(rules, old, P_SEGMENTS) } else { one_more(rules, old, P_FLOWERS) }
+        }
+        .Snow => one_more(rules, old, P_LAYERS),
+        .Vine => run.vine_state(t.at, old, looking_order(c.yaw, c.pitch)),
+        _ => old,
+    }
+}
+
+fn one_more(rules: Rules, state: u16, key: u64) -> u16 {
+    rules.with(state, key, rules.get(state, key) + 1)
+}
+
+/// Petals and leaf litter start turned by the player's facing.
+fn segment_facing(look: u8) -> u8 {
+    if look == NORTH {
+        SOUTH
+    } else if look == EAST {
+        WEST
+    } else if look == SOUTH {
+        NORTH
+    } else {
+        EAST
+    }
+}

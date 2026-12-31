@@ -1,0 +1,97 @@
+/// Clicks that change a block without an item or redstone.
+namespace placing
+
+fn flip(rules: Rules, state: u16, key: u64) -> u16 {
+    rules.with_bool(state, key, !rules.is(state, key))
+}
+
+/// Opens, pulls or cycles the block at the position. `yaw` is the player's.
+/// Empty when the click was not used; a pressed button answers with its unchanged state.
+/// After a button press, call `release_button` in `button_delay` ticks.
+pub fn Rules.use_block<W: Blocks>(rules: Rules, world: W, x: i32, y: i32, z: i32, yaw: f32) -> Vec<Set> {
+    let p = Pos { x, y, z }
+    if !rules.usable(p) || !rules.inside(p) {
+        return []
+    }
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    let state = run.get(p)
+    let new = match rules.kind(state) {
+        // iron doors and trapdoors need power
+        .Door | .Trapdoor => {
+            if rules.blocks[rules.block(state)].item == rules.iron_items.0 || rules.blocks[rules.block(state)].item == rules.iron_items.1 {
+                return []
+            }
+            flip(rules, state, P_OPEN)
+        }
+        .Gate => {
+            let look = horizontal_facing(finite(yaw))
+            let turned = if !rules.is(state, P_OPEN) && rules.facing(state) == opposite(look) { rules.face_to(state, look) } else { state }
+            rules.with_bool(turned, P_OPEN, !rules.is(state, P_OPEN))
+        }
+        .Mounted => {
+            if rules.button_delay(state) == 0 {
+                flip(rules, state, P_POWERED)
+            } else if rules.is(state, P_POWERED) {
+                return [Set { x, y, z, state }]
+            } else {
+                rules.with_bool(state, P_POWERED, true)
+            }
+        }
+        .Diode => {
+            if rules.get(state, P_DELAY) != MISSING {
+                let delay = rules.get(state, P_DELAY)
+                rules.with(state, P_DELAY, if delay >= 4 { 1 } else { delay + 1 })
+            } else {
+                rules.with(state, P_MODE, if rules.get(state, P_MODE) == V_COMPARE { V_SUBTRACT } else { V_COMPARE })
+            }
+        }
+        _ => {
+            if rules.get(state, P_INVERTED) == MISSING {
+                return []
+            }
+            flip(rules, state, P_INVERTED)
+        }
+    }
+    run.set(p, new, UPDATE_LIMIT)
+    // the other half of a door follows even where no shape update reaches it
+    if rules.kind(state) == .Door {
+        let other = p.to(if rules.get(state, P_HALF) == V_LOWER { UP } else { DOWN })
+        let half = run.get(other)
+        if rules.block(half) == rules.block(state) {
+            run.set(other, rules.with_bool(half, P_OPEN, rules.is(new, P_OPEN)), UPDATE_LIMIT)
+        }
+    }
+    run.settle()
+    run.sets.clone()
+}
+
+/// Ticks until a pressed button lets go; 0 for anything that is not a button.
+pub fn Rules.button_delay(r: Rules, state: u16) -> u32 {
+    if r.kind(state) != .Mounted || !r.tagged(state, T_BUTTONS) {
+        0
+    } else if r.tagged(state, T_STONE_BUTTONS) {
+        20
+    } else {
+        30
+    }
+}
+
+/// The timer of a pressed button ran out.
+pub fn Rules.release_button<W: Blocks>(rules: Rules, world: W, x: i32, y: i32, z: i32) -> Vec<Set> {
+    let p = Pos { x, y, z }
+    if !rules.usable(p) || !rules.inside(p) {
+        return []
+    }
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    let state = run.get(p)
+    if rules.button_delay(state) == 0 || !rules.is(state, P_POWERED) {
+        return []
+    }
+    run.set(p, rules.with_bool(state, P_POWERED, false), UPDATE_LIMIT)
+    run.settle()
+    run.sets.clone()
+}

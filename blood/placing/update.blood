@@ -1,0 +1,253 @@
+/// What a block needs to stay, and how it answers a change next to it.
+namespace placing
+
+fn Run.lantern_holds<W: Blocks>(run: Run<W>, at: Pos, hanging: bool) -> bool {
+    run.center_support(at.to(if hanging { UP } else { DOWN }), if hanging { DOWN } else { UP })
+}
+
+/// `canSupportCenter` of the block at `p` for the face `face`.
+fn Run.center_support<W: Blocks>(run: Run<W>, p: Pos, face: u8) -> bool {
+    let s = run.get(p)
+    !(face == DOWN && run.rules.tagged(s, T_UNSTABLE_BOTTOM)) && run.rules.center(s, face)
+}
+
+/// Whether the plant `state` can stand on what is below `at`.
+fn Run.plant_holds<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> bool {
+    let rules = run.rules
+    let soil = rules.blocks[rules.block(state)].soil
+    rules.soils[soil][rules.block(run.get(at.to(DOWN)))]
+}
+
+/// `canSurvive` of `state` at `at`; true for blocks without a rule.
+fn Run.survives<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> bool {
+    let rules = run.rules
+    let below = run.get(at.to(DOWN))
+    match rules.kind(state) {
+        .Plant => run.plant_holds(at, state),
+        .TallPlant => {
+            if rules.get(state, P_HALF) == V_UPPER {
+                rules.block(below) == rules.block(state) && rules.get(below, P_HALF) == V_LOWER
+            } else {
+                run.plant_holds(at, state)
+            }
+        }
+        .Segmented => {
+            if rules.get(state, P_SEGMENTS) == MISSING { run.plant_holds(at, state) } else { rules.sturdy(below, UP) }
+        }
+        .Pickle | .Candle => rules.center(below, UP),
+        .Mushroom => run.center_support(at.to(DOWN), UP),
+        .CactusFlower => rules.tagged(below, T_FLOWER_SOIL) || rules.center(below, UP),
+        .Carpet => !rules.is_air(below),
+        .Plate => rules.sturdy(below, UP) || run.center_support(at.to(DOWN), UP),
+        .Snow => {
+            !rules.tagged(below, T_NO_SNOW)
+                && (rules.tagged(below, T_SNOW_OVERRIDE) || rules.shape_bit(below, X_HOLDS_SNOW) || (rules.kind(below) == .Snow && rules.get(below, P_LAYERS) == 8))
+        }
+        .Rail | .Diode => rules.sturdy(below, UP),
+        .Wire => rules.sturdy(below, UP) || rules.kind(below) == .Hopper,
+        .Cane => {
+            if rules.block(below) == rules.block(state) {
+                true
+            } else if !rules.tagged(below, T_CANE_SOIL) {
+                false
+            } else {
+                let wet = false
+                for d in NORTH..=EAST {
+                    let next = run.get(at.to(DOWN).to(d))
+                    if rules.tagged(next, T_CANE_ADJACENT) || rules.tagged(next, T_WATER) || rules.flag(next, bloodmoon_data.FLAG_WATERLOGGED) {
+                        wet = true
+                    }
+                }
+                wet
+            }
+        }
+        .Cactus => {
+            let free = true
+            for d in NORTH..=EAST {
+                let next = run.get(at.to(d))
+                if rules.flag(next, bloodmoon_data.FLAG_SOLID) || rules.tagged(next, T_LAVA) {
+                    free = false
+                }
+            }
+            free && (rules.block(below) == rules.block(state) || rules.tagged(below, T_CACTUS_SOIL)) && !rules.flag(run.get(at.to(UP)), bloodmoon_data.FLAG_LIQUID)
+        }
+        // under a solid block only a fence gate or (farmland) a piston may stay
+        .Farmland | .Path => {
+            let above = run.get(at.to(UP))
+            !rules.flag(above, bloodmoon_data.FLAG_SOLID) || rules.tagged(above, T_GATES)
+        }
+        _ => true,
+    }
+}
+
+/// `getStateForNeighborUpdate`: the block at `at` after its neighbour in direction `d` changed.
+fn Run.update<W: Blocks>(mut run: Run<W>, at: Pos, state: u16, d: u8, neighbor: u16) -> u16 {
+    let rules = run.rules
+    let air = rules.air
+    let kind = rules.kind(state)
+    match kind {
+        .Stairs => {
+            if d >= NORTH { run.stair_shape(at, state) } else { state }
+        }
+        .Door => {
+            let lower = rules.get(state, P_HALF) == V_LOWER
+            if d <= UP && lower == (d == UP) {
+                if rules.block(neighbor) == rules.block(state) && rules.get(neighbor, P_HALF) != rules.get(state, P_HALF) {
+                    rules.with(neighbor, P_HALF, rules.get(state, P_HALF))
+                } else {
+                    air
+                }
+            } else if lower && d == DOWN && !rules.sturdy(run.get(at.to(DOWN)), UP) {
+                air
+            } else {
+                state
+            }
+        }
+        .Gate => {
+            if axis(d) == axis(clockwise(rules.facing(state))) { run.in_wall(at, state) } else { state }
+        }
+        .Fence => run.fence_state(at, state),
+        .Pane => run.pane_state(at, state),
+        .Wall => run.wall_state(at, state),
+        .Torch => {
+            if d == DOWN && !run.center_support(at.to(DOWN), UP) { air } else { state }
+        }
+        .WallTorch | .Ladder | .WallCoralFan => {
+            let back = opposite(rules.facing(state))
+            if d == back && !rules.sturdy(run.get(at.to(back)), rules.facing(state)) { air } else { state }
+        }
+        .CoralFan => {
+            if d == DOWN && !rules.sturdy(run.get(at.to(DOWN)), UP) { air } else { state }
+        }
+        .Vine => run.vine_update(at, state, d),
+        .Sign => {
+            let holder = if rules.tagged(state, T_STANDING_SIGNS) {
+                DOWN
+            } else if rules.tagged(state, T_CEILING_SIGNS) {
+                UP
+            } else if rules.tagged(state, T_WALL_SIGNS) {
+                opposite(rules.facing(state))
+            } else {
+                MISSING
+            }
+            if holder == d && !run.sign_holds(at, d) { air } else { state }
+        }
+        .Banner => {
+            let holder = if rules.get(state, P_FACING) == MISSING { DOWN } else { opposite(rules.facing(state)) }
+            if holder == d && !rules.flag(run.get(at.to(d)), bloodmoon_data.FLAG_SOLID) { air } else { state }
+        }
+        .Bed => {
+            let other = if rules.get(state, P_PART) == V_FOOT { rules.facing(state) } else { opposite(rules.facing(state)) }
+            if d != other {
+                state
+            } else if rules.block(neighbor) == rules.block(state) && rules.get(neighbor, P_PART) != rules.get(state, P_PART) {
+                rules.with(state, P_OCCUPIED, rules.get(neighbor, P_OCCUPIED))
+            } else {
+                air
+            }
+        }
+        .Lantern => {
+            let hanging = rules.is(state, P_HANGING)
+            if d == (if hanging { UP } else { DOWN }) && !run.lantern_holds(at, hanging) { air } else { state }
+        }
+        .Mounted | .Cluster => {
+            // the side the block grows from
+            let out = if kind == .Cluster {
+                rules.facing(state)
+            } else if rules.get(state, P_FACE) == V_FLOOR {
+                UP
+            } else if rules.get(state, P_FACE) == V_CEILING {
+                DOWN
+            } else {
+                rules.facing(state)
+            }
+            if d == opposite(out) && !rules.sturdy(run.get(at.to(d)), out) { air } else { state }
+        }
+        .Hook => {
+            let facing = rules.facing(state)
+            if d == opposite(facing) && !rules.sturdy(run.get(at.to(d)), facing) { air } else { state }
+        }
+        .Snowy => {
+            if d == UP { rules.with_bool(state, P_SNOWY, rules.tagged(neighbor, T_SNOW)) } else { state }
+        }
+        .Plant | .Mushroom | .CactusFlower | .Carpet | .Snow | .Pickle | .Cane | .Cactus => {
+            if run.survives(at, state) { state } else { air }
+        }
+        .TallPlant => {
+            let upper = rules.get(state, P_HALF) == V_UPPER
+            let base = if upper { at.to(DOWN) } else { at }
+            let other = run.get(at.to(if upper { DOWN } else { UP }))
+            if run.plant_holds(base, state) && rules.block(other) == rules.block(state) && rules.get(other, P_HALF) != rules.get(state, P_HALF) {
+                state
+            } else {
+                air
+            }
+        }
+        .Segmented => {
+            let litter = rules.get(state, P_FLOWERS) == MISSING
+            if (!litter || d == DOWN) && !run.survives(at, state) { air } else { state }
+        }
+        .Plate | .Diode => {
+            if d == DOWN && !run.survives(at, state) { air } else { state }
+        }
+        // the Rust code turns these to dirt one tick later
+        .Farmland => {
+            if d == UP && !run.survives(at, state) { rules.dirt } else { state }
+        }
+        .Path => {
+            if d == UP && !run.survives(at, state) { rules.dirt } else { state }
+        }
+        .Rail => run.rail_update(at, state),
+        .Wire => run.wire_update(at, state, d, neighbor),
+        _ => state,
+    }
+}
+
+fn Run.vine_update<W: Blocks>(run: Run<W>, at: Pos, state: u16, d: u8) -> u16 {
+    let rules = run.rules
+    if d == DOWN {
+        return state
+    }
+    let out = state
+    if rules.is(out, P_UP) {
+        let above = run.get(at.to(UP))
+        out = rules.with_bool(out, P_UP, rules.sturdy(above, DOWN) || rules.tagged(above, T_LEAVES))
+    }
+    for side in NORTH..=EAST {
+        if rules.is(out, side.to_u64()) {
+            let above = run.get(at.to(UP))
+            let holds = run.vine_holds(at, side) || (rules.kind(above) == .Vine && rules.is(above, side.to_u64()))
+            out = rules.with_bool(out, side.to_u64(), holds)
+        }
+    }
+    if vine_faces(rules, out) == 0 { rules.air } else { out }
+}
+
+/// The second half of doors, beds and tall plants, and what else follows a new block.
+fn Run.placed<W: Blocks>(mut run: Run<W>, at: Pos, state: u16, limit: u16) {
+    let rules = run.rules
+    match rules.kind(state) {
+        .Door | .TallPlant => {
+            if rules.get(state, P_HALF) == V_LOWER {
+                run.set(at.to(UP), rules.with(state, P_HALF, V_UPPER), limit)
+            }
+        }
+        .Bed => {
+            if rules.get(state, P_PART) == V_FOOT {
+                run.set(at.to(rules.facing(state)), rules.with(state, P_PART, V_HEAD), limit)
+            }
+        }
+        .Chest => {
+            let kind = rules.get(state, P_TYPE)
+            if kind == V_LEFT || kind == V_RIGHT {
+                let facing = rules.facing(state)
+                let side = chest_side(facing, kind)
+                if run.chest_beside(state, at, facing, side, V_SINGLE) is .Some(other) {
+                    run.set(at.to(side), rules.with(other, P_TYPE, other_chest_type(kind)), limit)
+                }
+            }
+        }
+        .Rail => run.flank_rails(at, state, limit),
+        _ => {}
+    }
+}

@@ -1,0 +1,602 @@
+/// What happens to block states when a player places, breaks or clicks a block.
+namespace placing
+
+// Directions are numbered like the protocol faces and the `sides` bits of the data.
+pub const DOWN: u8 = 0
+pub const UP: u8 = 1
+pub const NORTH: u8 = 2
+pub const SOUTH: u8 = 3
+pub const WEST: u8 = 4
+pub const EAST: u8 = 5
+
+const DX: [i32; 6] = [0, 0, 0, 0, -1, 1]
+const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0]
+const DZ: [i32; 6] = [0, 0, -1, 1, 0, 0]
+const CW: [u8; 6] = [0, 1, 5, 4, 2, 3]
+const CCW: [u8; 6] = [0, 1, 4, 5, 3, 2]
+
+// Property value codes. Numbers are their own code; words start at 64, in `WORDS` order.
+const WORDS: [str; 49] = ["down", "up", "north", "south", "west", "east", "true", "false", "top", "bottom", "upper", "lower", "x", "y", "z", "straight", "inner_left", "inner_right", "outer_left", "outer_right", "double", "single", "left", "right", "foot", "head", "floor", "wall", "ceiling", "none", "low", "tall", "side", "north_south", "east_west", "ascending_east", "ascending_west", "ascending_north", "ascending_south", "south_east", "south_west", "north_west", "north_east", "compare", "subtract", "sticky", "normal", "base", "tip"]
+const V_DOWN: u8 = 64
+const V_TRUE: u8 = 70
+const V_FALSE: u8 = 71
+const V_TOP: u8 = 72
+const V_BOTTOM: u8 = 73
+const V_UPPER: u8 = 74
+const V_LOWER: u8 = 75
+const V_X: u8 = 76
+const V_Y: u8 = 77
+const V_Z: u8 = 78
+const V_STRAIGHT: u8 = 79
+const V_INNER_LEFT: u8 = 80
+const V_INNER_RIGHT: u8 = 81
+const V_OUTER_LEFT: u8 = 82
+const V_OUTER_RIGHT: u8 = 83
+const V_DOUBLE: u8 = 84
+const V_SINGLE: u8 = 85
+const V_LEFT: u8 = 86
+const V_RIGHT: u8 = 87
+const V_FOOT: u8 = 88
+const V_HEAD: u8 = 89
+const V_FLOOR: u8 = 90
+const V_WALL: u8 = 91
+const V_CEILING: u8 = 92
+const V_NONE: u8 = 93
+const V_LOW: u8 = 94
+const V_TALL: u8 = 95
+const V_SIDE: u8 = 96
+const V_UP_WORD: u8 = 65
+const V_NORTH_SOUTH: u8 = 97
+const V_EAST_WEST: u8 = 98
+const V_ASC_EAST: u8 = 99
+const V_ASC_WEST: u8 = 100
+const V_ASC_NORTH: u8 = 101
+const V_ASC_SOUTH: u8 = 102
+const V_SOUTH_EAST: u8 = 103
+const V_SOUTH_WEST: u8 = 104
+const V_NORTH_WEST: u8 = 105
+const V_NORTH_EAST: u8 = 106
+const V_COMPARE: u8 = 107
+const V_SUBTRACT: u8 = 108
+const MISSING: u8 = 255
+
+// Property keys, in `KEYS` order. North, south, west and east follow the direction numbers.
+const KEYS: [str; 32] = ["down", "up", "north", "south", "west", "east", "facing", "half", "type", "shape", "axis", "waterlogged", "open", "hinge", "powered", "in_wall", "part", "face", "hanging", "attached", "rotation", "layers", "candles", "pickles", "eggs", "persistent", "snowy", "lit", "delay", "mode", "inverted", "occupied"]
+const P_UP: u64 = 1
+const P_FACING: u64 = 6
+const P_HALF: u64 = 7
+const P_TYPE: u64 = 8
+const P_SHAPE: u64 = 9
+const P_AXIS: u64 = 10
+const P_WATER: u64 = 11
+const P_OPEN: u64 = 12
+const P_HINGE: u64 = 13
+const P_POWERED: u64 = 14
+const P_IN_WALL: u64 = 15
+const P_PART: u64 = 16
+const P_FACE: u64 = 17
+const P_HANGING: u64 = 18
+const P_ATTACHED: u64 = 19
+const P_ROTATION: u64 = 20
+const P_LAYERS: u64 = 21
+const P_CANDLES: u64 = 22
+const P_PICKLES: u64 = 23
+const P_EGGS: u64 = 24
+const P_PERSISTENT: u64 = 25
+const P_SNOWY: u64 = 26
+const P_LIT: u64 = 27
+const P_DELAY: u64 = 28
+const P_MODE: u64 = 29
+const P_INVERTED: u64 = 30
+const P_OCCUPIED: u64 = 31
+const P_SIGNAL_FIRE: u64 = 32
+const P_BOTTOM: u64 = 33
+const P_FLOWERS: u64 = 34
+const P_SEGMENTS: u64 = 35
+const NKEYS: u64 = 36
+const LATE_KEYS: [str; 4] = ["signal_fire", "bottom", "flower_amount", "segment_amount"]
+
+// Block tag bits, in `TAGS` order.
+const TAGS: [str; 30] = ["slabs", "stairs", "logs", "fences", "wooden_fences", "fence_gates", "walls", "doors", "trapdoors", "leaves", "c:glass_panes", "bars", "copper_chests", "standing_signs", "wall_signs", "ceiling_hanging_signs", "wall_hanging_signs", "rails", "snow", "wall_post_override", "wall_side_shape_override", "unstable_bottom_center", "cannot_support_snow_layer", "support_override_snow_layer", "supports_sugar_cane", "supports_sugar_cane_adjacently", "supports_cactus", "support_override_cactus_flower", "buttons", "stone_buttons"]
+const T_STAIRS: u64 = 1
+const T_FENCES: u64 = 3
+const T_WOODEN_FENCES: u64 = 4
+const T_GATES: u64 = 5
+const T_WALLS: u64 = 6
+const T_DOORS: u64 = 7
+const T_TRAPDOORS: u64 = 8
+const T_LEAVES: u64 = 9
+const T_PANES: u64 = 10
+const T_BARS: u64 = 11
+const T_COPPER_CHESTS: u64 = 12
+const T_STANDING_SIGNS: u64 = 13
+const T_WALL_SIGNS: u64 = 14
+const T_CEILING_SIGNS: u64 = 15
+const T_WALL_HANGING: u64 = 16
+const T_RAILS: u64 = 17
+const T_SNOW: u64 = 18
+const T_POST_OVERRIDE: u64 = 19
+const T_SIDE_OVERRIDE: u64 = 20
+const T_UNSTABLE_BOTTOM: u64 = 21
+const T_NO_SNOW: u64 = 22
+const T_SNOW_OVERRIDE: u64 = 23
+const T_CANE_SOIL: u64 = 24
+const T_CANE_ADJACENT: u64 = 25
+const T_CACTUS_SOIL: u64 = 26
+const T_FLOWER_SOIL: u64 = 27
+const T_BUTTONS: u64 = 28
+const T_STONE_BUTTONS: u64 = 29
+// Bits filled from names rather than tags.
+const T_EXCEPTION: u64 = 30
+const T_SIGNAL: u64 = 31
+const T_HAY: u64 = 32
+const T_WATER: u64 = 33
+const T_LAVA: u64 = 34
+
+// Per state bits computed from the shapes.
+const X_OUTLINE_FULL: u8 = 1
+const X_HOLDS_SNOW: u8 = 2
+const X_FULL_DOWN: u8 = 4
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Default, Pillar, Slab, Stairs, Door, Trapdoor, Gate, Fence, Pane, Wall, Torch, WallTorch, Ladder, Vine,
+    Sign, Banner, Skull, Bed, Chest, FaceAway, FaceWith, Anvil, LookAway, Observer, Rod, EndRod, Cluster,
+    Hopper, Command, Lantern, Mounted, Grindstone, Rail, Wire, Diode, Hook, Carpet, Plate, Leaves, Candle, Pickle,
+    Snow, Segmented, TurtleEgg, Plant, TallPlant, Mushroom, CactusFlower, Cane, Cactus, Farmland, Path,
+    Snowy, CoralFan, WallCoralFan, Campfire,
+}
+
+@derive(Copy)
+struct Info {
+    first: u16
+    count: u16
+    default_state: u16
+    item: u16
+    kind: Kind
+    /// Wall form of a standing block, `NONE` for the rest.
+    wall: u16
+    /// Index into `Rules.soils` of what a plant stands on.
+    soil: u64
+    tags: u64
+}
+
+@derive(Copy)
+struct Slot {
+    stride: u16
+    count: u16
+    start: u64
+}
+
+pub struct Rules {
+    priv states: Vec<bloodmoon_data.State>
+    priv extra: Vec<u8>
+    priv blocks: Vec<Info>
+    priv slots: Vec<Slot>
+    priv codes: Vec<u8>
+    /// Per soil rule, one flag per block.
+    priv soils: Vec<Vec<bool>>
+    priv air: u16
+    priv water: u16
+    priv dirt: u16
+    /// Items of the iron door and trapdoor.
+    priv iron_items: (u16, u16)
+    /// Lowest and highest block layer of the dimension, both included.
+    pub min_y: i32
+    pub max_y: i32
+}
+
+/// One block state to write.
+@derive(Copy)
+pub struct Set {
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    pub state: u16
+}
+
+priv fn kind_of_name(name: str, tags: u64) -> Kind {
+    match name {
+        "ladder" => .Ladder,
+        "vine" => .Vine,
+        "torch" | "soul_torch" | "copper_torch" | "redstone_torch" => .Torch,
+        "wall_torch" | "soul_wall_torch" | "copper_wall_torch" | "redstone_wall_torch" => .WallTorch,
+        "trapped_chest" => .Chest,
+        "furnace" | "blast_furnace" | "smoker" | "stonecutter" | "loom" | "lectern" | "carved_pumpkin" | "jack_o_lantern" | "ender_chest" | "beehive" | "bee_nest" | "chiseled_bookshelf" => .FaceAway,
+        "decorated_pot" => .FaceWith,
+        "campfire" | "soul_campfire" => .Campfire,
+        "anvil" | "chipped_anvil" | "damaged_anvil" => .Anvil,
+        "barrel" | "piston" | "sticky_piston" | "dropper" | "dispenser" => .LookAway,
+        "command_block" | "chain_command_block" | "repeating_command_block" => .Command,
+        "observer" => .Observer,
+        "end_rod" => .EndRod,
+        "amethyst_cluster" | "large_amethyst_bud" | "medium_amethyst_bud" | "small_amethyst_bud" => .Cluster,
+        "hopper" => .Hopper,
+        "lever" => .Mounted,
+        "grindstone" => .Grindstone,
+        "redstone_wire" => .Wire,
+        "repeater" | "comparator" => .Diode,
+        "tripwire_hook" => .Hook,
+        "moss_carpet" => .Carpet,
+        "snow" => .Snow,
+        "pink_petals" | "wildflowers" | "leaf_litter" => .Segmented,
+        "turtle_egg" => .TurtleEgg,
+        "sea_pickle" => .Pickle,
+        "tall_grass" | "large_fern" | "pitcher_plant" | "sunflower" | "lilac" | "peony" | "rose_bush" => .TallPlant,
+        "brown_mushroom" | "red_mushroom" => .Mushroom,
+        "cactus_flower" => .CactusFlower,
+        "sugar_cane" => .Cane,
+        "cactus" => .Cactus,
+        "farmland" => .Farmland,
+        "dirt_path" => .Path,
+        "grass_block" | "podzol" | "mycelium" => .Snowy,
+        "basalt" | "polished_basalt" | "quartz_pillar" | "purpur_pillar" | "bone_block" | "deepslate" | "ochre_froglight" | "verdant_froglight" | "pearlescent_froglight" | "muddy_mangrove_roots" | "bamboo_block" | "stripped_bamboo_block" | "hay_block" => .Pillar,
+        _ => {
+            if (tags & (1u64 << T_GATES)) != 0 { .Gate } else { .Default }
+        }
+    }
+}
+
+/// Block tag to kind, checked when the name says nothing.
+priv fn tag_kinds() -> Vec<(str, Kind)> {
+    [
+        ("slabs", .Slab), ("stairs", .Stairs), ("doors", .Door), ("trapdoors", .Trapdoor), ("fences", .Fence),
+        ("c:glass_panes", .Pane), ("bars", .Pane), ("walls", .Wall), ("all_signs", .Sign), ("banners", .Banner),
+        ("beds", .Bed), ("c:chests/wooden", .Chest), ("copper_chests", .Chest), ("lanterns", .Lantern),
+        ("buttons", .Mounted), ("rails", .Rail), ("wool_carpets", .Carpet), ("pressure_plates", .Plate),
+        ("leaves", .Leaves), ("candles", .Candle), ("glazed_terracotta", .FaceAway), ("lightning_rods", .Rod),
+        ("shulker_boxes", .Rod), ("logs", .Pillar), ("chains", .Pillar), ("saplings", .Plant),
+        ("small_flowers", .Plant),
+    ]
+}
+
+/// Plants and what they stand on: a block tag, or the block names with that rule.
+priv fn plant_rules() -> Vec<(str, Vec<str>)> {
+    [
+        ("supports_vegetation", ["short_grass", "fern", "bush", "firefly_bush", "red_shrub", "sweet_berry_bush"]),
+        ("supports_dry_vegetation", ["dead_bush", "short_dry_grass", "tall_dry_grass"]),
+        ("supports_warped_roots", ["warped_roots"]),
+        ("supports_crimson_roots", ["crimson_roots"]),
+        ("supports_warped_fungus", ["warped_fungus"]),
+        ("supports_crimson_fungus", ["crimson_fungus"]),
+        ("supports_nether_sprouts", ["nether_sprouts"]),
+        ("supports_wither_rose", ["wither_rose"]),
+        ("supports_nether_wart", ["nether_wart"]),
+        ("supports_crops", ["wheat", "carrots", "potatoes", "beetroots", "torchflower_crop"]),
+        ("supports_melon_stem", ["melon_stem"]),
+        ("supports_pumpkin_stem", ["pumpkin_stem"]),
+    ]
+}
+
+priv fn parse_code(value: str, words: Map<str, u8>) -> u8 {
+    if words.lookup(value) is .Some(c) {
+        return c
+    }
+    try {
+        let n = std.num.parse_u64(value)?
+        if n < 64 { n.to_u8() } else { MISSING }
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => MISSING,
+    }
+}
+
+priv fn full_box(data: bloodmoon_data.Data, list: u16, bit: u8) -> u8 {
+    let l = list.to_u64()
+    if l >= data.shape_lists.len() {
+        return 0
+    }
+    for j in 0..data.shape_lists[l].len() {
+        let i = data.shape_lists[l][j].to_u64()
+        if i >= data.shapes.len() {
+            continue
+        }
+        let b = data.shapes[i]
+        let wide = b.min_x <= 0.0 && b.max_x >= 1.0 && b.min_z <= 0.0 && b.max_z >= 1.0
+        if bit == X_OUTLINE_FULL && wide && data.shape_lists[l].len() == 1 && b.min_x == 0.0 && b.min_y == 0.0 && b.min_z == 0.0 && b.max_x == 1.0 && b.max_y == 1.0 && b.max_z == 1.0 {
+            return bit
+        }
+        if bit == X_HOLDS_SNOW && wide && b.max_y >= 1.0 {
+            return bit
+        }
+        if bit == X_FULL_DOWN && wide && b.min_y <= 0.0 {
+            return bit
+        }
+    }
+    0
+}
+
+/// Builds the tables once. Every lookup by name happens here.
+pub fn Rules.new(data: bloodmoon_data.Data) -> Rules {
+    let n = data.blocks.len()
+    let ids: Map<str, u64> = Map.new()
+    for i in 0..n {
+        ids.insert(data.blocks[i].name.clone(), i)
+    }
+    let tag_ids: Map<str, u64> = Map.new()
+    for i in 0..data.tags.len() {
+        if data.tags[i].registry == "block" {
+            tag_ids.insert(data.tags[i].name.clone(), i)
+        }
+    }
+    let words: Map<str, u8> = Map.new()
+    for i in 0..WORDS.len() {
+        words.insert(WORDS[i].clone(), (i + 64).to_u8())
+    }
+    let keys: Map<str, u64> = Map.new()
+    for i in 0..KEYS.len() {
+        keys.insert(KEYS[i].clone(), i)
+    }
+    for i in 0..LATE_KEYS.len() {
+        keys.insert(LATE_KEYS[i].clone(), KEYS.len() + i)
+    }
+
+    let tags: Vec<u64> = Vec.filled(n, 0)
+    for t in 0..TAGS.len() {
+        mark_tag(data, tag_ids, TAGS[t], t, mut tags)
+    }
+    for i in 0..n {
+        let name = data.blocks[i].name
+        let bit: u64 = match name {
+            "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin" => T_EXCEPTION,
+            "hay_block" => T_HAY,
+            "water" => T_WATER,
+            "lava" => T_LAVA,
+            "jukebox" | "lectern" | "observer" | "trapped_chest" | "test_block" | "test_instance_block" | "redstone_block" | "redstone_torch" | "redstone_wall_torch" | "detector_rail" | "comparator" | "daylight_detector" | "sculk_sensor" | "calibrated_sculk_sensor" | "tripwire_hook" | "target" | "lever" => T_SIGNAL,
+            _ => 64,
+        }
+        if bit < 64 {
+            tags[i] = tags[i] | (1u64 << bit)
+        }
+    }
+    for t in ["buttons", "pressure_plates", "lightning_rods"] {
+        mark_tag(data, tag_ids, t, T_SIGNAL, mut tags)
+    }
+    mark_tag(data, tag_ids, "leaves", T_EXCEPTION, mut tags)
+    mark_tag(data, tag_ids, "shulker_boxes", T_EXCEPTION, mut tags)
+
+    let kinds: Vec<Kind> = []
+    for i in 0..n {
+        kinds.push(kind_of_name(data.blocks[i].name, tags[i]))
+    }
+    for (tag, kind) in tag_kinds() {
+        if tag_ids.lookup(minecraft(tag)) is .Some(t) {
+            for id in data.tags[t].ids {
+                let b = id.to_u64()
+                if b < n && kinds[b] == .Default {
+                    kinds[b] = kind
+                }
+            }
+        }
+    }
+
+    // soil rule 0 is supports_vegetation, used by tall plants, saplings, flowers and petals
+    let soils: Vec<Vec<bool>> = []
+    let soil: Vec<u64> = Vec.filled(n, 0)
+    for (tag, names) in plant_rules() {
+        let flags: Vec<bool> = Vec.filled(n, false)
+        if tag_ids.lookup(minecraft(tag)) is .Some(t) {
+            for id in data.tags[t].ids {
+                if id.to_u64() < n {
+                    flags[id.to_u64()] = true
+                }
+            }
+        }
+        for name in names {
+            if ids.lookup(name) is .Some(b) {
+                soil[b] = soils.len()
+                kinds[b] = .Plant
+            }
+        }
+        soils.push(move flags)
+    }
+
+    let wall: Vec<u16> = Vec.filled(n, bloodmoon_data.NONE)
+    for i in 0..n {
+        let name = data.blocks[i].name
+        if name.ends_with("_coral_fan") {
+            let other = "${name[..name.len() - 4]}_wall_fan"
+            if ids.lookup(other) is .Some(w) {
+                kinds[i] = .CoralFan
+                kinds[w] = .WallCoralFan
+                wall[i] = w.to_u16()
+            }
+        }
+        for (suffix, to) in [("_skull", "_wall_skull"), ("_head", "_wall_head")] {
+            if name.ends_with(suffix) && !name.ends_with(to) {
+                let other = "${name[..name.len() - suffix.len()]}$to"
+                if ids.lookup(other) is .Some(w) {
+                    kinds[i] = .Skull
+                    wall[i] = w.to_u16()
+                }
+            }
+        }
+    }
+    for (standing, to) in [("torch", "wall_torch"), ("soul_torch", "soul_wall_torch"), ("copper_torch", "copper_wall_torch"), ("redstone_torch", "redstone_wall_torch")] {
+        if ids.lookup(standing) is .Some(s) && ids.lookup(to) is .Some(w) {
+            wall[s] = w.to_u16()
+        }
+    }
+    // signs and banners: the wall form shares the item
+    for tag in ["wall_signs", "wall_hanging_signs", "banners"] {
+        if tag_ids.lookup(minecraft(tag)) is .Some(t) {
+            let by_item: Map<u16, u64> = Map.new()
+            for id in data.tags[t].ids {
+                let w = id.to_u64()
+                if w < n && data.blocks[w].name.contains("wall_") {
+                    by_item.insert(data.blocks[w].item_id, w)
+                }
+            }
+            for i in 0..n {
+                if (kinds[i] == .Sign || kinds[i] == .Banner) && !data.blocks[i].name.contains("wall_") && by_item.lookup(data.blocks[i].item_id) is .Some(w) {
+                    // hanging and standing signs have their own items
+                    wall[i] = w.to_u16()
+                }
+            }
+        }
+    }
+
+    let blocks: Vec<Info> = []
+    let slots: Vec<Slot> = Vec.filled(n * NKEYS, Slot { stride: 0, count: 0, start: 0 })
+    let codes: Vec<u8> = []
+    let starts: Vec<u64> = []
+    for p in 0..data.properties.len() {
+        starts.push(codes.len())
+        for v in 0..data.properties[p].values.len() {
+            codes.push(parse_code(data.properties[p].values[v], words))
+        }
+    }
+    for i in 0..n {
+        let stride: u16 = 1
+        let at = data.blocks[i].properties.len()
+        while at > 0 {
+            at -= 1
+            let p = data.blocks[i].properties[at].to_u64()
+            let count = data.properties[p].values.len().to_u16()
+            if keys.lookup(data.properties[p].name) is .Some(k) {
+                slots[i * NKEYS + k] = Slot { stride, count, start: starts[p] }
+            }
+            stride = stride * count
+        }
+        blocks.push(Info { first: data.blocks[i].first_state, count: data.blocks[i].state_count, default_state: data.blocks[i].default_state, item: data.blocks[i].item_id, kind: kinds[i], wall: wall[i], soil: soil[i], tags: tags[i] })
+    }
+
+    let extra: Vec<u8> = []
+    for i in 0..data.states.len() {
+        let s = data.states[i]
+        extra.push(full_box(data, s.outline, X_OUTLINE_FULL) | full_box(data, s.collision, X_HOLDS_SNOW) | full_box(data, s.collision, X_FULL_DOWN))
+    }
+    let air = default_of(data, ids, "air")
+    let water = default_of(data, ids, "water")
+    let dirt = default_of(data, ids, "dirt")
+    let iron_door = if ids.lookup("iron_door") is .Some(b) { data.blocks[b].item_id } else { bloodmoon_data.NONE }
+    let iron_trapdoor = if ids.lookup("iron_trapdoor") is .Some(b) { data.blocks[b].item_id } else { bloodmoon_data.NONE }
+    Rules { iron_items: (iron_door, iron_trapdoor), states: data.states.clone(), extra, blocks, slots, codes, soils, air, water, dirt, min_y: -64, max_y: 319 }
+}
+
+priv fn default_of(data: bloodmoon_data.Data, ids: Map<str, u64>, name: str) -> u16 {
+    if ids.lookup(name) is .Some(b) { data.blocks[b].default_state } else { 0 }
+}
+
+priv fn minecraft(tag: str) -> str {
+    if tag.contains(":") { tag.clone() } else { "minecraft:$tag" }
+}
+
+priv fn mark_tag(data: bloodmoon_data.Data, tag_ids: Map<str, u64>, tag: str, bit: u64, mut tags: Vec<u64>) {
+    if tag_ids.lookup(minecraft(tag)) is .Some(t) {
+        for id in data.tags[t].ids {
+            let b = id.to_u64()
+            if b < tags.len() {
+                tags[b] = tags[b] | (1u64 << bit)
+            }
+        }
+    }
+}
+
+// State queries. A state outside the table reads as air.
+
+fn Rules.known(r: Rules, s: u16) -> u16 {
+    if s.to_u64() < r.states.len() { s } else { r.air }
+}
+
+fn Rules.block(r: Rules, s: u16) -> u64 {
+    r.states[r.known(s).to_u64()].block.to_u64()
+}
+
+fn Rules.kind(r: Rules, s: u16) -> Kind {
+    r.blocks[r.block(s)].kind
+}
+
+fn Rules.tagged(r: Rules, s: u16, tag: u64) -> bool {
+    (r.blocks[r.block(s)].tags & (1u64 << tag)) != 0
+}
+
+fn Rules.flag(r: Rules, s: u16, flag: u16) -> bool {
+    (r.states[r.known(s).to_u64()].flags & flag) != 0
+}
+
+fn Rules.is_air(r: Rules, s: u16) -> bool {
+    r.flag(s, bloodmoon_data.FLAG_AIR)
+}
+
+fn Rules.replaceable(r: Rules, s: u16) -> bool {
+    r.flag(s, bloodmoon_data.FLAG_REPLACEABLE)
+}
+
+fn Rules.sturdy(r: Rules, s: u16, face: u8) -> bool {
+    r.states[r.known(s).to_u64()].side_solid(face)
+}
+
+/// `isCenterSolid` of the top or bottom face.
+fn Rules.center(r: Rules, s: u16, face: u8) -> bool {
+    let bit = if face == UP { bloodmoon_data.SIDE_UP_CENTER } else { bloodmoon_data.SIDE_DOWN_CENTER }
+    (r.states[r.known(s).to_u64()].sides & bit) != 0
+}
+
+fn Rules.shape_bit(r: Rules, s: u16, bit: u8) -> bool {
+    (r.extra[r.known(s).to_u64()] & bit) != 0
+}
+
+/// Value code of property `key`, `MISSING` when the block has no such property.
+fn Rules.get(r: Rules, s: u16, key: u64) -> u8 {
+    let b = r.block(s)
+    let slot = r.slots[b * NKEYS + key]
+    if slot.count == 0 {
+        return MISSING
+    }
+    r.codes[slot.start + ((r.known(s) - r.blocks[b].first) / slot.stride % slot.count).to_u64()]
+}
+
+/// `s` with property `key` set; unchanged when the block has no such property or value.
+fn Rules.with(r: Rules, s: u16, key: u64, code: u8) -> u16 {
+    let b = r.block(s)
+    let slot = r.slots[b * NKEYS + key]
+    if slot.count == 0 {
+        return s
+    }
+    let old = (r.known(s) - r.blocks[b].first) / slot.stride % slot.count
+    for i in 0..slot.count {
+        if r.codes[slot.start + i.to_u64()] == code {
+            return s - old * slot.stride + i * slot.stride
+        }
+    }
+    s
+}
+
+fn Rules.is(r: Rules, s: u16, key: u64) -> bool {
+    r.get(s, key) == V_TRUE
+}
+
+fn Rules.with_bool(r: Rules, s: u16, key: u64, on: bool) -> u16 {
+    r.with(s, key, if on { V_TRUE } else { V_FALSE })
+}
+
+/// The `facing` property as a direction.
+fn Rules.facing(r: Rules, s: u16) -> u8 {
+    let c = r.get(s, P_FACING)
+    if c >= V_DOWN && c < V_DOWN + 6 { c - V_DOWN } else { NORTH }
+}
+
+fn Rules.face_to(r: Rules, s: u16, dir: u8) -> u16 {
+    r.with(s, P_FACING, V_DOWN + dir)
+}
+
+fn Rules.default_state(r: Rules, block: u64) -> u16 {
+    r.blocks[block].default_state
+}
+
+fn opposite(d: u8) -> u8 {
+    d ^ 1
+}
+
+fn clockwise(d: u8) -> u8 {
+    CW[d.to_u64()]
+}
+
+fn counter_clockwise(d: u8) -> u8 {
+    CCW[d.to_u64()]
+}
+
+/// 0 is y, 1 is z, 2 is x.
+fn axis(d: u8) -> u8 {
+    d >> 1
+}

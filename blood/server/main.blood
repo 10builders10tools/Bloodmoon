@@ -269,6 +269,7 @@ fn serve(
             next = if now > next + MAX_BEHIND { now + TICK } else { next + TICK }
             ticks += 1
             world.load(made, now)
+            world.advance()
             enter(mut clients, mut world, assets, now)
             let players = poses(clients)
             for fd in fds(clients) {

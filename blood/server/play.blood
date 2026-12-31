@@ -129,34 +129,42 @@ fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
     // Creative players break on the first hit.
     if status != 0 || !in_reach(c.pose, at) { return }
     if w.block(at.0, at.1, at.2) is .Some(state) {
-        if !w.has_flag(state, bloodmoon_data.FLAG_AIR) {
-            w.set([solar.Change { x: at.0, y: at.1, z: at.2, state: 0 }])
+        let sets = w.rules.break_block(w, at.0, at.1, at.2)
+        if !sets.is_empty() {
+            w.apply(sets)
             w.show_break(at.0, at.1, at.2, state, c.entity)
         }
     }
     correct(mut c, w, at)
 }
 
-fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i32, players: Vec<Pose>) {
+/// Doors, levers, buttons and the like. `false` when the block does nothing.
+fn use_block(c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
+    let sets = w.rules.use_block(w, at.0, at.1, at.2, c.pose.yaw)
+    if sets.is_empty() { return false }
+    let before = w.block(at.0, at.1, at.2) ?? 0
+    let delay = w.rules.button_delay(before)
+    if delay > 0 && sets[0].state != before { w.pressed.push((w.ticks + delay.to_u64(), at)) }
+    w.apply(sets)
+    true
+}
+
+fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i32, cursor: [f32; 3], players: Vec<Pose>) {
     if face < 0 || face > 5 || !in_reach(c.pose, clicked) { return }
     let next = beside(clicked, face)
     let item = c.bag.held(hand).item
     // Sneaking with something in a hand places it instead of using the block.
     let busy = c.pose.sneaking && !(c.bag.held(0).is_empty() && c.bag.held(1).is_empty())
-    if !busy && open_block(mut c, mut w, clicked) { return }
-    if w.block(clicked.0, clicked.1, clicked.2) is .Some(there) {
-        let at = if w.has_flag(there, bloodmoon_data.FLAG_REPLACEABLE) { clicked } else { next }
-        let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
-        if block != bloodmoon_data.NONE && block != 0 {
-            if w.block(at.0, at.1, at.2) is .Some(old) {
-                let state = w.data.blocks[block.to_u64()].default_state
-                let blocked = false
-                for p in players { blocked = blocked || w.hits(state, at, p) }
-                if !blocked && w.has_flag(old, bloodmoon_data.FLAG_REPLACEABLE) {
-                    w.set([solar.Change { x: at.0, y: at.1, z: at.2, state }])
-                }
-            }
-        }
+    if !busy && (open_block(mut c, mut w, clicked) || use_block(c, mut w, clicked)) { return }
+    let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
+    if block != bloodmoon_data.NONE && block != 0 {
+        let sets = w.rules.place(w, placing.Context {
+            block, x: clicked.0, y: clicked.1, z: clicked.2, face: face.to_u8(), cursor_x: cursor[0], cursor_y: cursor[1], cursor_z: cursor[2],
+            yaw: c.pose.yaw, pitch: c.pose.pitch, sneaking: c.pose.sneaking,
+        })
+        let blocked = sets.is_empty()
+        for p in players { blocked = blocked || w.hits(sets[0].state, (sets[0].x, sets[0].y, sets[0].z), p) }
+        if !blocked { w.apply(sets) }
     }
     correct(mut c, w, clicked)
     correct(mut c, w, next)
@@ -192,11 +200,11 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
     for action in std.mem.take(mut c.actions) {
         match action {
             .Dig { status, position } => dig(mut c, mut w, status, unpack_position(position)),
-            .Place { hand, position, face, pose, .. } => {
+            .Place { hand, position, face, cursor, pose } => {
                 // As the player stood when clicking.
                 let now = c.pose.clone()
                 c.pose = pose.clone()
-                place(mut c, mut w, hand, unpack_position(position), face, players)
+                place(mut c, mut w, hand, unpack_position(position), face, cursor, players)
                 c.pose = now
             },
             .Hold { slot } => c.bag.select(slot),

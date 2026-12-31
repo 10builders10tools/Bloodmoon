@@ -6,6 +6,7 @@ Package {
         Dep { name: "bloodmoon_data", caps: [.Env, .Fs, .Stdio] }
         Dep { name: "inventory", caps: [] }
         Dep { name: "marrow", caps: [] }
+        Dep { name: "placing", caps: [.Env, .Fs, .Stdio] }
         Dep { name: "solar", caps: [.Env, .Fs, .Stdio] }
         Dep { name: "vascular", caps: [] }
         Dep { name: "worldgen", caps: [] }

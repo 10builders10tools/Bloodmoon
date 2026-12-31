@@ -39,6 +39,10 @@ pub struct World {
     light: solar.Solar,
     kinds: Vec<u8>,
     data: bloodmoon_data.Data,
+    rules: placing.Rules,
+    /// Pressed buttons and the tick they come back out.
+    pressed: Vec<(u64, (i32, i32, i32))>,
+    ticks: u64,
     columns: Map<u64, Column>,
     /// Asked for and not back from the generator yet.
     asked: Set<u64>,
@@ -63,8 +67,9 @@ pub struct World {
 pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodmoon_data.Data, move items: ItemRules, move dir: str) -> World {
     let opens = opening_blocks(data)
     let boxes = Boxes { items: Map.new(), viewers: Map.new(), changed: Set.new() }
+    let rules = placing.Rules.new(data)
     World {
-        light, kinds, data, items, boxes, opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        rules, pressed: [], ticks: 0, light, kinds, data, items, boxes, opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -91,6 +96,31 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         w.changed.push(c)
     }
     let _ = w.light.set_blocks(real.view_of())
+}
+
+impl placing.Blocks for World {
+    fn state(world: World, x: i32, y: i32, z: i32) -> u16 { world.block(x, y, z) ?? 0 }
+}
+
+fn World.apply(mut w: World, sets: Vec<placing.Set>) {
+    let changes: Vec<solar.Change> = []
+    for s in sets { changes.push(solar.Change { x: s.x, y: s.y, z: s.z, state: s.state }) }
+    w.set(changes)
+}
+
+/// Counts a tick and lets the buttons out that are due.
+pub fn World.advance(mut w: World) {
+    w.ticks += 1
+    let later: Vec<(u64, (i32, i32, i32))> = []
+    let due: Vec<(i32, i32, i32)> = []
+    for one in w.pressed {
+        if one.0 <= w.ticks { due.push(one.1) } else { later.push(one) }
+    }
+    w.pressed = move later
+    for at in due {
+        let sets = w.rules.release_button(w, at.0, at.1, at.2)
+        w.apply(sets)
+    }
 }
 
 /// Takes in a generated chunk.
