@@ -106,12 +106,19 @@ fn World.fertilize(mut w: World, at: (i32, i32, i32)) -> bool {
     true
 }
 
-/// A player's flint and steel, fire charge or bone meal on a block. `true` when the hand held one.
+/// What a player holds used on a block. `true` when it did something there, or was meant only for that.
 fn use_on_block(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), next: (i32, i32, i32)) -> bool {
     let held = c.bag.held(hand)
     if held.is_empty() { return false }
     let name = w.items.menus.items.list[held.item].name.clone()
-    if name == "bone_meal" {
+    let tool = if name.ends_with("_axe") { "axe" } else if name.ends_with("_hoe") { "hoe" } else if name.ends_with("_shovel") { "shovel" }
+        else if name == "honeycomb" { "honeycomb" } else { "" }
+    if tool != "" {
+        let done = w.transform(mut c, hand, clicked, next, tool) || (tool == "shovel" && w.douse(mut c, hand, clicked))
+        if !done { return false }
+    } else if name == "shears" {
+        if !w.carve(mut c, hand, clicked, next) { return false }
+    } else if name == "bone_meal" {
         if !w.fertilize(clicked) { return true }
         use_up(mut c, mut w, hand)
     } else if name == "flint_and_steel" || name == "fire_charge" {

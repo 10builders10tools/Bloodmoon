@@ -737,6 +737,8 @@ fn land(mut c: Conn, mut w: World, p: Pose) {
         else if (name == "slime_block" && !p.sneaking) || name == "powder_snow" { 0.0 }
         else { 1.0 }
     let damage = ((distance + 0.000001 - SAFE_FALL) * share).floor()
+    // shortcut: only survival players trample, as only they reach here; creative ones also do in vanilla.
+    w.trample(p.x, p.y, p.z, c.vitals.fall, 2.0 * HALF_WIDTH, HEIGHT_STANDING)
     if damage > 0.0 { hurt(mut c, mut w, .Fall, damage.to_f32()) }
 }
 

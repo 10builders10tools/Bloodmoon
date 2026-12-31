@@ -54,10 +54,13 @@ pub struct SurvivalData {
     /// Bare names by registry id.
     enchantments: Vec<str>,
     damage_types: Map<str, u64>,
+    transforms: Vec<Transform>,
+    /// What carving a pumpkin gives.
+    seeds: Vec<(str, u64)>,
 }
 
 pub fn SurvivalData.new() -> SurvivalData {
-    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), enchantments: [], damage_types: Map.new() }
+    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), enchantments: [], damage_types: Map.new(), transforms: [], seeds: [] }
 }
 
 /// A name, or a list of names.
@@ -168,6 +171,8 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
     for color in WOOL { out.loot.insert("entities/sheep/$color", read_file("$datapack/loot_table/entities/sheep/$color.json")?) }
     // Registry ids follow the sorted names, as sent to the client.
     out.enchantments = json_names("$datapack/enchantment", false)?
+    out.transforms = load_transforms(datapack, data)?
+    out.seeds = read_loot("$datapack/loot_table/carve/pumpkin.json")?
     let kinds = json_names("$datapack/damage_type", false)?
     for i in 0..kinds.len() { out.damage_types.insert(kinds[i].clone(), i) }
     out
