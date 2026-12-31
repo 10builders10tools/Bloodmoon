@@ -131,10 +131,10 @@ test "decorating is deterministic, stays in reach and only replaces what it may"
     }
 }
 
-// Nine chunks of stone up to a grass floor at y 63, all of one biome.
-fn flat(p: Palette, biome: u8) -> (Vec<Vec<u16>>, Vec<Vec<u8>>) fails { DataError } {
+// Nine chunks of stone up to a floor block at y 63, all of one biome.
+fn flat(p: Palette, biome: u8, floor: str) -> (Vec<Vec<u16>>, Vec<Vec<u8>>) fails { DataError } {
     let stone = p.state("stone")?
-    let grass = p.state("grass_block")?
+    let top = p.state(floor)?
     let blocks: Vec<Vec<u16>> = []
     let biomes: Vec<Vec<u8>> = []
     for _ in 0..9u64 {
@@ -143,7 +143,7 @@ fn flat(p: Palette, biome: u8) -> (Vec<Vec<u16>>, Vec<Vec<u8>>) fails { DataErro
             for y in 0..127u64 {
                 chunk[y + column * 384] = stone
             }
-            chunk[127 + column * 384] = grass
+            chunk[127 + column * 384] = top
         }
         blocks.push(move chunk)
         biomes.push(Vec.filled<u8>(1536, biome))
@@ -161,7 +161,7 @@ test "trees grow on the ground, with leaves near their logs" {
             while biome < tree.names.len() && tree.names[biome] != name {
                 biome += 1
             }
-            let input = flat(p, biome.to_u8())?
+            let input = flat(p, biome.to_u8(), "grass_block")?
             let logs: u64 = 0
             let leaves: u64 = 0
             for chunk in [0i32, 1, 2, 3] {
@@ -191,5 +191,36 @@ test "trees grow on the ground, with leaves near their logs" {
             dbg("$name: $logs logs, $leaves leaves")
             assert logs > 20 && leaves > 100
         }
+    }
+}
+
+test "grass, flowers and cactus stand on their soil" {
+    provide { std.sys.Host } {
+        let tree = overworld_tree()?
+        let f = load_features(tree, 3)?
+        let p = f.palette
+        let grass: u64 = 0
+        let cactus: u64 = 0
+        for name in ["plains", "desert"] {
+            let biome: u64 = 0
+            while biome < tree.names.len() && tree.names[biome] != name {
+                biome += 1
+            }
+            let input = flat(p, biome.to_u8(), if name == "desert" { "sand" } else { "grass_block" })?
+            for chunk in 0..12i32 {
+                for write in f.decorate(chunk, 0, input.0, input.1)? {
+                    let state = write.state
+                    if p.is(state, "short_grass") {
+                        grass += 1
+                        assert write.y == 64
+                    }
+                    if p.is(state, "cactus") {
+                        cactus += 1
+                        assert write.y >= 64
+                    }
+                }
+            }
+        }
+        assert grass > 100 && cactus > 0
     }
 }
