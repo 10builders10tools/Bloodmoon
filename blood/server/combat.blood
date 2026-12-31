@@ -217,7 +217,7 @@ pub fn fight(mut clients: Map<i32, Client>, mut w: World) {
             for near in fds(clients) {
                 if near == other { continue }
                 let .Some(one) = clients.remove(near) else { continue }
-                if one.conn.state == .Play && !held.is_empty() { sweep(mut attacker.conn, mut one.conn, mut w, blow, at) }
+                if one.conn.state == .Play && !one.conn.closing && !held.is_empty() { sweep(mut attacker.conn, mut one.conn, mut w, blow, at) }
                 clients.insert(near, move one)
             }
         }
