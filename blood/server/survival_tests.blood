@@ -394,3 +394,61 @@ test "a survival bucket changes in the hand, a creative one is only added" {
         assert lava == 1 && c.bag.held(0).count == 1
     }
 }
+
+fn stand(mut w: World, at: (i32, i32, i32), name: str) { put(mut w, at, state_of(w, name, [])) }
+
+fn name_of(w: World, at: (i32, i32, i32)) -> str { w.name_at(at.0, at.1, at.2).clone() }
+
+fn pass_ticks(mut w: World, ticks: u64) {
+    for _ in 0..ticks {
+        w.advance([])
+        w.tick_items([(0, 0)])
+    }
+}
+
+/// Has the engine notice a block that was put there, as a player's placement would.
+fn nudge(mut w: World, at: (i32, i32, i32)) {
+    w.pulse.restore_tick(pulse.SavedTick {
+        pos: placing.Pos { x: at.0, y: at.1, z: at.2 }, fluid: false,
+        block: w.data.states[(w.block(at.0, at.1, at.2) ?? 0).to_u64()].block.to_u64(), delay: 1, priority: 0,
+    })
+}
+
+test "sand falls, lands, survives a save halfway and is one block after it" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        stand(mut w, (2, 20, 2), "sand")
+        stand(mut w, (2, 21, 2), "gravel")
+        stand(mut w, (4, 10, 4), "white_concrete_powder")
+        stand(mut w, (4, 0, 4), "water")
+        nudge(mut w, (2, 20, 2))
+        nudge(mut w, (4, 10, 4))
+        pass_ticks(mut w, 8)
+        assert name_of(w, (2, 20, 2)) == "air" && w.ground.falling.len() == 3
+        let batch = w.take_changes()
+        let saved: Vec<marrow.Tag> = []
+        for c in batch.chunks {
+            if c.at == (0, 0) { saved = c.ground.clone() }
+        }
+        assert saved.len() == 3
+        w.ground.falling.clear()
+        w.fill_ground((0, 0), saved)
+        assert w.ground.falling.len() == 3
+        pass_ticks(mut w, 60)
+        assert w.ground.falling.is_empty() && w.ground.items.is_empty()
+        assert name_of(w, (2, 0, 2)) == "sand" && name_of(w, (2, 1, 2)) == "gravel" && name_of(w, (2, 2, 2)) == "air"
+        assert name_of(w, (4, 0, 4)) == "white_concrete"
+    }
+}
+
+test "sand that lands on a torch drops as one item" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        stand(mut w, (2, 0, 2), "torch")
+        stand(mut w, (2, 6, 2), "sand")
+        nudge(mut w, (2, 6, 2))
+        pass_ticks(mut w, 60)
+        assert name_of(w, (2, 0, 2)) == "torch" && w.ground.falling.is_empty()
+        assert w.ground.items.len() == 1 && w.ground.items[0].stack.count == 1
+    }
+}

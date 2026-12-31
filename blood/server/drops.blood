@@ -50,16 +50,17 @@ pub struct Item {
     news: Vec<std.bytes.Bytes>,
 }
 
-/// Every item on the ground.
+/// Every item on the ground and every block falling to it.
 pub struct Ground {
     items: Vec<Item>,
+    falling: Vec<Falling>,
     next: i64,
     random: u64,
     /// Items that a player took this tick, with the packet that shows it.
     taken: Vec<(i64, std.bytes.Bytes)>,
 }
 
-pub fn Ground.new() -> Ground { Ground { items: [], next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
+pub fn Ground.new() -> Ground { Ground { items: [], falling: [], next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
 
 /// From 0 up to 1. How items scatter is not a secret, so a xorshift will do.
 fn Ground.chance(mut g: Ground) -> f64 {
@@ -229,21 +230,25 @@ fn World.move_item(w: World, mut one: Item) {
     one.vz = one.vz * drag
 }
 
-fn Item.moved(one: Item) -> std.bytes.Bytes {
+fn Item.moved(one: Item) -> std.bytes.Bytes { position_sync(one.entity, (one.x, one.y, one.z), one.ground) }
+
+fn position_sync(entity: i64, at: (f64, f64, f64), ground: bool) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_ENTITY_POSITION_SYNC)
-    vascular.put_var(mut body, one.entity.to_i32())
+    vascular.put_var(mut body, entity.to_i32())
     // A straight path.
     vascular.put_var(mut body, 0)
-    for v in [one.x, one.y, one.z] { put_f64(mut body, v) }
+    for v in [at.0, at.1, at.2] { put_f64(mut body, v) }
     for _ in 0..3 { body.push_u32_be(0) }
-    body.push_byte(if one.ground { 1 } else { 0 })
+    body.push_byte(if ground { 1 } else { 0 })
     body
 }
 
-fn Item.speed(one: Item) -> std.bytes.Bytes {
+fn Item.speed(one: Item) -> std.bytes.Bytes { motion(one.entity, (one.vx, one.vy, one.vz)) }
+
+fn motion(entity: i64, speed: (f64, f64, f64)) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
-    let v = vascular.EntityVelocity { entity_id: one.entity.to_i32(), velocity: vascular.Vec3 { x: one.vx, y: one.vy, z: one.vz } }
+    let v = vascular.EntityVelocity { entity_id: entity.to_i32(), velocity: vascular.Vec3 { x: speed.0, y: speed.1, z: speed.2 } }
     v.encode_out_play_set_entity_motion(mut body)
     body
 }
@@ -346,6 +351,7 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     }
     w.merge_items(due)
     w.sweep()
+    w.tick_falling(centers)
 }
 
 // shortcut: vanilla burns an item over some ticks and spares netherite, do so with damage.
@@ -423,6 +429,15 @@ pub fn show_items(mut c: Conn, w: World) {
             for body in one.news { send(mut c, body) }
         }
     }
+    for one in w.ground.falling {
+        if !near((chunk_of(one.x), chunk_of(one.z)), here) { continue }
+        let _ = present.insert(one.entity)
+        if c.items_shown.insert(one.entity) {
+            send(mut c, one.appear(w.falling_kind))
+        } else {
+            for body in one.news { send(mut c, body) }
+        }
+    }
     let gone: Vec<i64> = []
     for entity in c.items_shown.items_view() {
         if !present.contains(entity) { gone.push(entity) }
@@ -463,6 +478,24 @@ fn World.fill_ground(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         let .Compound(fields) = tag else { continue }
         let .Some(place) = doubles(fields, "Pos") else { continue }
         if (chunk_of(place.0), chunk_of(place.2)) != at { continue }
+        if marrow.find_field(fields, "BlockState") is .Some(k) {
+            let state = w.names.from_tag(fields[k].tag) catch { _ => continue }
+            let speed = doubles(fields, "Motion") ?? (0.0, 0.0, 0.0)
+            w.fall((place.0.floor().to_i32(), place.1.floor().to_i32(), place.2.floor().to_i32()), state)
+            let last = w.ground.falling.len() - 1
+            w.ground.falling[last].x = place.0
+            w.ground.falling[last].y = place.1
+            w.ground.falling[last].z = place.2
+            w.ground.falling[last].vx = speed.0
+            w.ground.falling[last].vy = speed.1
+            w.ground.falling[last].vz = speed.2
+            w.ground.falling[last].time = marrow.int_field(fields, "Time") ?? 0
+            if marrow.find_field(fields, "FallDistance") is .Some(d) {
+                if fields[d].tag is .Double(far) && inside(far) { w.ground.falling[last].fallen = far }
+            }
+            w.ground.falling[last].kept = true
+            continue
+        }
         let .Some(i) = marrow.find_field(fields, "Item") else { continue }
         let .Compound(item) = fields[i].tag else { continue }
         let stack = w.items.item_from(item) catch { _ => continue }

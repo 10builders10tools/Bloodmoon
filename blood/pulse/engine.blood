@@ -53,6 +53,8 @@ pub enum Out {
     Dropped { x: i32, y: i32, z: i32, state: u16 },
     Burnout { x: i32, y: i32, z: i32 },
     Fizz { x: i32, y: i32, z: i32 },
+    /// The block left its place to fall.
+    Fall { x: i32, y: i32, z: i32, state: u16 },
 }
 
 @derive(Copy)
@@ -110,6 +112,11 @@ pub struct Engine {
     brittle_ice: u64
     ice: u64
     stone: u64
+    fire: u64
+    soul_fire: u64
+    dragon_egg: u64
+    /// From new to nearly broken.
+    anvils: [u64; 3]
     cobblestone: u64
     obsidian: u64
     basalt: u64
@@ -146,10 +153,11 @@ pub fn Engine.new(data: bloodmoon_data.Data) -> Engine {
     }
     Engine {
         shapes, collision, sides, random: 0x2545F4914F6CDD1D, blocks: Queue.new(), fluids: Queue.new(),
-        // a small test world may lack them, and air must not pass for water then
-        water_block: liquid_named(data, "water"), lava_block: liquid_named(data, "lava"),
+        water_block: maybe_named(data, "water"), lava_block: maybe_named(data, "lava"),
         soul_soil: block_named(data, "soul_soil"), blue_ice: block_named(data, "blue_ice"),
         brittle_ice: block_named(data, "brittle_ice"), ice: block_named(data, "ice"), stone: block_named(data, "stone"),
+        fire: maybe_named(data, "fire"), soul_fire: maybe_named(data, "soul_fire"), dragon_egg: maybe_named(data, "dragon_egg"),
+        anvils: [maybe_named(data, "anvil"), maybe_named(data, "chipped_anvil"), maybe_named(data, "damaged_anvil")],
         cobblestone: block_named(data, "cobblestone"), obsidian: block_named(data, "obsidian"), basalt: block_named(data, "basalt"),
         rules, info: block_table(data), piston_head: block_named(data, "piston_head"),
         moving_piston: block_named(data, "moving_piston"), wire: block_named(data, "redstone_wire"), water,

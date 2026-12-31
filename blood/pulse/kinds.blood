@@ -6,7 +6,7 @@ pub enum What {
     Other, Wire, Repeater, Comparator, Torch, WallTorch, RedstoneBlock, Lever, Button, Plate, WeightedPlate,
     DetectorRail, Rail, PoweredRail, Tripwire, Hook, Piston, PistonHead, MovingPiston, Observer, Lamp,
     CopperBulb, Door, Trapdoor, Gate, Hopper, Dispenser, Crafter, NoteBlock, Target, Daylight, Sculk,
-    TrappedChest,
+    TrappedChest, Falling,
 }
 
 /// Everything about a block that redstone asks, looked up once.
@@ -25,6 +25,8 @@ struct Info {
     holds: u8
     /// Keeps a fluid from looking past it for the way it runs.
     stops: bool
+    /// The concrete block a powder turns into in water, 0 for every other block.
+    hardens: u64
 }
 
 fn what_of(name: str) -> What {
@@ -55,6 +57,7 @@ fn what_of(name: str) -> What {
         "daylight_detector" => .Daylight,
         "sculk_sensor" | "calibrated_sculk_sensor" => .Sculk,
         "trapped_chest" => .TrappedChest,
+        "sand" | "red_sand" | "gravel" | "dragon_egg" | "anvil" | "chipped_anvil" | "damaged_anvil" => .Falling,
         _ => {
             if name.ends_with("copper_bulb") {
                 .CopperBulb
@@ -68,6 +71,8 @@ fn what_of(name: str) -> What {
                 .Door
             } else if name.ends_with("_fence_gate") {
                 .Gate
+            } else if name.ends_with("_concrete_powder") {
+                .Falling
             } else {
                 .Other
             }
@@ -106,6 +111,7 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
         }
         out.push(Info {
             holds, stops: stops.contains(block.name),
+            hardens: if block.name.ends_with("_concrete_powder") { block_named(data, block.name.replace("_powder", "")) } else { 0 },
             what: what_of(block.name),
             reaction: block.piston,
             unbreakable: block.hardness < 0.0,
@@ -117,7 +123,8 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
     out
 }
 
-fn liquid_named(data: bloodmoon_data.Data, name: str) -> u64 {
+/// Like `block_named`, but a small test world that lacks it must not take air for it.
+fn maybe_named(data: bloodmoon_data.Data, name: str) -> u64 {
     let found = block_named(data, name)
     if found == 0 { std.u64.MAX } else { found }
 }

@@ -57,6 +57,8 @@ pub struct World {
     items: ItemRules,
     boxes: Boxes,
     ground: Ground,
+    /// The entity type of a falling block.
+    falling_kind: i32,
     survival: SurvivalData,
     /// A block whose other half goes without a drop, while its player breaks it.
     withheld: Option<u16>,
@@ -83,8 +85,12 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     let names = state_names(data)
     let block_ids: Map<str, u16> = Map.new()
     for i in 0..data.blocks.len() { block_ids.insert(data.blocks[i].name.clone(), i.to_u16()) }
+    let falling_kind: i32 = 0
+    for i in 0..data.entities.len() {
+        if data.entities[i].name == "falling_block" { falling_kind = i.to_u32().to_i32() }
+    }
     World {
-        pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -159,6 +165,7 @@ fn World.settle(mut w: World) {
             .Dropped { x, y, z, state } => w.drop_broken((x, y, z), state),
             .Burnout { x, y, z } => w.level_event(x, y, z, BURNOUT_EVENT, 0, -1),
             .Fizz { x, y, z } => w.level_event(x, y, z, FIZZ_EVENT, 0, -1),
+            .Fall { x, y, z, state } => w.fall((x, y, z), state),
         }
     }
 }
@@ -308,6 +315,12 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
             if w.columns.contains(chunk_key((chunk_of(one.x), chunk_of(one.z)))) { left.push(move one) }
         }
         w.ground.items = move left
+        let still: Vec<Falling> = []
+        let falling = std.mem.replace(mut w.ground.falling, [])
+        for one in move falling {
+            if w.columns.contains(chunk_key((chunk_of(one.x), chunk_of(one.z)))) { still.push(move one) }
+        }
+        w.ground.falling = move still
         let unloaded: Set<(i32, i32)> = Set.new()
         for at in drop { let _ = unloaded.insert((at.0.to_i32(), at.1.to_i32())) }
         w.pulse.unload(unloaded)

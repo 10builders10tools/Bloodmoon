@@ -32,6 +32,11 @@ fn Engine.shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16
     e.fluid_shape(p, state, neighbor)
     if e.is_liquid(state) { return state }
     match e.what(state) {
+        .Falling => {
+            if e.concrete_of(state) is .Some(hard) && e.water_touches(l, p) { return hard }
+            e.fall_later(p, state)
+            e.rules.shape(e.look(l), p, state, dir, neighbor)
+        },
         // rails follow their neighbours in neighbour updates, not shape updates
         .Rail | .PoweredRail | .DetectorRail => state,
         .Repeater => e.repeater_shape(l, p, state, dir),
@@ -50,6 +55,13 @@ fn Engine.on_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state:
         return
     }
     match e.what(state) {
+        .Falling => {
+            if e.concrete_of(state) is .Some(hard) && (e.fluid(old).is(WATER) || e.water_touches(l, p)) {
+                let _ = e.set(l, p, hard, UPDATE_ALL)
+            } else {
+                e.fall_later(p, state)
+            }
+        },
         .Wire => e.wire_placed(l, p, state, old),
         .Repeater | .Comparator => e.gate_front(l, p, state),
         .Torch | .WallTorch => e.torch_updates(l, p, e.rules.block(state)),
@@ -93,6 +105,7 @@ fn Engine.on_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: 
 
 fn Engine.on_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
     match e.what(state) {
+        .Falling => e.fall_tick(l, p, state),
         .Repeater => e.repeater_tick(l, p, state),
         .Comparator => e.comparator_refresh(l, p, state),
         .Torch | .WallTorch => e.torch_tick(l, p, state),

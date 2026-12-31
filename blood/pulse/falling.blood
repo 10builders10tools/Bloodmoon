@@ -1,0 +1,71 @@
+/// Vanilla `FallingBlock`: the block's side of it. The falling entity lives in the server.
+namespace pulse
+
+const FALL_DELAY: u64 = 2
+const EGG_DELAY: u64 = 5
+
+fn Engine.fall_later(mut e: Engine, p: placing.Pos, state: u16) {
+    let block = e.rules.block(state)
+    e.schedule(p, block, if block == e.dragon_egg { EGG_DELAY } else { FALL_DELAY }, NORMAL)
+}
+
+/// Vanilla `FallingBlock.isFree`.
+pub fn Engine.free_for_fall(e: Engine, state: u16) -> bool {
+    e.rules.is_air(state) || e.rules.flag(state, bloodmoon_data.FLAG_REPLACEABLE | bloodmoon_data.FLAG_LIQUID)
+        || e.rules.block(state) == e.fire || e.rules.block(state) == e.soul_fire
+}
+
+fn Engine.fall_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if !e.free_for_fall(e.get(l, p.to(placing.DOWN))) { return }
+    let dry = if e.rules.flag(state, bloodmoon_data.FLAG_WATERLOGGED) { e.rules.with_bool(state, placing.P_WATER, false) } else { state }
+    e.out.push(Out.Fall { x: p.x, y: p.y, z: p.z, state: dry })
+    let _ = e.set(l, p, e.fluid_of(state), UPDATE_ALL)
+}
+
+/// Whether concrete powder at `p` touches water that reaches it.
+fn Engine.water_touches<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    for d in [placing.UP, placing.NORTH, placing.SOUTH, placing.WEST, placing.EAST] {
+        let near = e.get(l, p.to(d))
+        if e.fluid(near).is(WATER) && (e.sides[near.to_u64()] & (1u8 << placing.opposite(d).to_u32().to_u8())) == 0 { return true }
+    }
+    false
+}
+
+/// Whether the water at `p` hardens concrete powder that passes through.
+pub fn Engine.water_at<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    e.fluid(e.get(l, p)).is(WATER)
+}
+
+/// The concrete a powder turns into, when `state` is a powder.
+pub fn Engine.concrete_of(e: Engine, state: u16) -> Option<u16> {
+    let block = e.info[e.rules.block(state)].hardens
+    if block == 0 { .None } else { .Some(e.rules.default_state(block)) }
+}
+
+/// A falling block comes to rest at `p`. False when it cannot stay there and drops as an item.
+pub fn Engine.land<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
+    let there = e.get(l, p)
+    let replaced = e.rules.is_air(there) || e.rules.flag(there, bloodmoon_data.FLAG_REPLACEABLE)
+    let below = e.get(l, p.to(placing.DOWN))
+    // powder stays where water holds it up
+    let free = e.free_for_fall(below) && !(e.concrete_of(state) is .Some(_) && e.fluid(below).is(WATER))
+    if !replaced || free { return false }
+    let placed = state
+    if e.info[e.rules.block(state)].holds == WATERLOGGABLE && e.fluid(there).is(WATER) && e.fluid(there).source {
+        placed = e.rules.with_bool(state, placing.P_WATER, true)
+    }
+    if e.fluid(there).is(WATER) && e.concrete_of(state) is .Some(hard) { placed = hard }
+    e.set(l, p, placed, UPDATE_ALL)
+}
+
+/// The next worse anvil with the same facing, or `.None` when this one breaks.
+pub fn Engine.worn_anvil(e: Engine, state: u16) -> Option<u16> {
+    let block = e.rules.block(state)
+    let next = if block == e.anvils[0] { e.anvils[1] } else if block == e.anvils[1] { e.anvils[2] } else { return .None }
+    .Some(state - e.rules.default_state(block) + e.rules.default_state(next))
+}
+
+pub fn Engine.is_anvil(e: Engine, state: u16) -> bool {
+    let block = e.rules.block(state)
+    block == e.anvils[0] || block == e.anvils[1] || block == e.anvils[2]
+}

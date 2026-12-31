@@ -381,6 +381,7 @@ test "a piston does not move what cannot move or push into an unloaded chunk" {
         for block in ["obsidian", "anvil", "chest", "lodestone", "bedrock"] {
             let b = bed()?
             b.facing(at(0, 2, 0), "piston", placing.EAST)
+            b.lay(at(1, 1, 0), "stone")
             b.lay(at(1, 2, 0), block)
             b.lay(at(0, 2, -1), "redstone_block")
             b.run(3)

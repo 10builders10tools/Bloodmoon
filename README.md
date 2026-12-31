@@ -23,6 +23,7 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - A render distance of 8 chunks
 - Redstone as in the official game: dust, torches, repeaters, comparators, pistons, rails, tripwire, doors and the other parts, saved with the world
 - Water and lava flow as in the official game, fill and empty with buckets, wash plants and dust away and carry items
+- Sand, gravel, concrete powder, anvils and the dragon egg fall
 - Day and night
 - Chat, and messages when players join and leave
 - Survival: mining with tools, block drops, health, hunger, eating, damage from the world, death and respawn
