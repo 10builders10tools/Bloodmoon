@@ -59,6 +59,9 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             Action.Click { click: vascular.ContainerClick.get(mut r)? }
         } else if id == vascular.ID_IN_PLAY_CONTAINER_CLOSE {
             Action.Close { window: vascular.get_var(mut r)? }
+        } else if id == vascular.ID_IN_PLAY_PUNCH {
+            c.swung = .Some(0)
+            return true
         } else if id == vascular.ID_IN_PLAY_PLAYER_INPUT {
             c.pose.sneaking = (vascular.PlayerInput.get(mut r)?.flags & SNEAK_FLAG) != 0
             return true
@@ -155,7 +158,10 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
     let item = c.bag.held(hand).item
     // Sneaking with something in a hand places it instead of using the block.
     let busy = c.pose.sneaking && !(c.bag.held(0).is_empty() && c.bag.held(1).is_empty())
-    if !busy && (open_block(mut c, mut w, clicked) || use_block(c, mut w, clicked)) { return }
+    if !busy && (open_block(mut c, mut w, clicked) || use_block(c, mut w, clicked)) {
+        c.swung = .Some(hand)
+        return
+    }
     let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
     if block != bloodmoon_data.NONE && block != 0 {
         let sets = w.rules.place(w, placing.Context {
@@ -164,7 +170,10 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
         })
         let blocked = sets.is_empty()
         for p in players { blocked = blocked || w.hits(sets[0].state, (sets[0].x, sets[0].y, sets[0].z), p) }
-        if !blocked { w.apply(sets) }
+        if !blocked {
+            w.apply(sets)
+            c.swung = .Some(hand)
+        }
     }
     correct(mut c, w, clicked)
     correct(mut c, w, next)

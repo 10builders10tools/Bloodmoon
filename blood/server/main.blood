@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.5"
+pub const VERSION: str = "0.0.6"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -196,6 +196,23 @@ fn fds(clients: Map<i32, Client>) -> Vec<i32> {
     out
 }
 
+/// How every player looks now.
+fn gather(mut clients: Map<i32, Client>, before: Vec<Look>, rules: ItemRules) -> Vec<Look> {
+    let out: Vec<Look> = []
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        if client.conn.state == .Play && !client.conn.closing {
+            let old: Option<u64> = .None
+            for i in 0..before.len() {
+                if before[i].entity == client.conn.entity { old = .Some(i) }
+            }
+            out.push(look_of(mut client.conn, if old is .Some(i) { before.get_view(i) } else { .None }, rules))
+        }
+        clients.insert(fd, move client)
+    }
+    out
+}
+
 /// Lets in who finished logging in. A second login under one name ends the first.
 fn enter(mut clients: Map<i32, Client>, mut world: World, assets: Assets, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
     for fd in fds(clients) {
@@ -242,6 +259,7 @@ fn serve(
     let ticks: u64 = 0
     let entities: i64 = 1
     let view = View.new()
+    let crowd: Vec<Look> = []
     while std.sys.Signals.try_recv(signals)? is .None {
         let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(next - std.num.min(next, std.perf.now_ns())))?
         let now = std.perf.now_ns()
@@ -282,11 +300,13 @@ fn serve(
                 if client.conn.state == .Play { client.conn.bag.sync(world.boxes, world.items, mut client.conn.outbox, client.conn.compressed) }
                 clients.insert(fd, move client)
             }
+            crowd = gather(mut clients, crowd, world.items)
             let news = world.take_news(mut view)
             world.serve(mut view, requests)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
                 tell(mut client.conn, news)
+                show_crowd(mut client.conn, crowd, world.items)
                 tick(mut client.conn, assets, mut view, now)
                 if client.conn.closing && client.closing_since is .None { client.closing_since = .Some(now) }
                 let alive = flush(fd, mut client, mut poll)

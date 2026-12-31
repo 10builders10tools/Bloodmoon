@@ -8,17 +8,20 @@
 
 # Bloodmoon
 
-Bloodmoon is a private Minecraft server written in Blood and built by Blood's own compiler. This is version 0.0.5, for Minecraft Java Edition 26.4.1.
+Bloodmoon is a private Minecraft server written in Blood and built by Blood's own compiler. This is version 0.0.6, for Minecraft Java Edition 26.4.1.
 
 The goal is to keep anarchy gameplay unrestricted apart from flight and speed hacks.
 
 ## What works
 
-- Joining and flying around
-- Overworld terrain with water, biomes and light
+- Flying around and building together in one creative world
+- Inventories, crafting, chests and other containers
+- Overworld terrain with caves, ores, trees, water, biomes and light
+- Saving the world and its players in `world/`
+- Protection against seed crackers: every world has its own secret, so the same seed gives other land than in the official game. Keep `world/level.dat` private.
 - A render distance of 8 chunks
 
-Breaking and placing blocks, inventories, saving, mobs, trees, caves, commands and the other dimensions are not in this version. Players are not checked against Mojang's login servers and traffic is not encrypted, so keep it on your own machine or network.
+Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Redstone, flowing water, dropped items, mobs, survival, commands and the other dimensions are not in this version. Players are not checked against Mojang's login servers and traffic is not encrypted, so keep it on your own machine or network.
 
 ## Build and start
 
@@ -27,14 +30,17 @@ You need Linux, [Blood](https://github.com/anomalyco/blood) 0.0.25, Clang 16 or 
     ./build.sh
     ./start.sh
 
-The first build downloads the Minecraft server from Mojang to get its data. The server listens on `127.0.0.1:25565`. Use `SEED=5 ./start.sh 25566` for another seed and port.
+The first build downloads the Minecraft server from Mojang to get its data. The server listens on `127.0.0.1:25565`. Use `SEED=5 ./start.sh 25566` for another port and, in a new world, another seed.
 
 ## Layout
 
 | Folder | What it holds |
 |---|---|
 | `blood/server` | Connections, players and sending the world |
-| `blood/worldgen` | Terrain, biomes and surfaces |
+| `blood/worldgen` | Terrain, caves, ores and trees |
+| `blood/placing` | How blocks face and connect |
+| `blood/inventory` | Items, windows and recipes |
+| `blood/marrow` | World files |
 | `blood/solar` | Light |
 | `blood/vascular` | Network packets |
 | `blood/data` | Blocks, items and other game data |

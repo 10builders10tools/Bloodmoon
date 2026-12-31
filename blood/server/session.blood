@@ -90,6 +90,11 @@ pub struct Conn {
     flying: bool,
     /// What the player has is with the world already.
     left: bool,
+    /// The hand they swung since the last tick.
+    swung: Option<i32>,
+    /// Whom the client has in its player list, and whom it sees.
+    listed: Map<i64, vascular.Uuid>,
+    shown: Set<i64>,
     actions: Vec<Action>,
     /// The highest click the client wants an answer to, and the last one answered.
     acknowledged: i32,
@@ -119,6 +124,9 @@ pub fn Conn.new(now: u64) -> Conn {
         pose: Pose { x: 0.5, y: 64.0, z: 0.5, yaw: 0.0, pitch: 0.0, sneaking: false },
         flying: false,
         left: false,
+        swung: .None,
+        listed: Map.new(),
+        shown: Set.new(),
         actions: [],
         acknowledged: -1,
         answered: -1,

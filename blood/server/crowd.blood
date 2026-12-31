@@ -1,0 +1,185 @@
+/// Players as the others see them: the player list, and each one's body, gear and movements.
+namespace server
+
+const PLAYER_KIND: i32 = 161
+/// Add, game mode, listed.
+const LIST_ACTIONS: u8 = 13
+const CREATIVE: i32 = 1
+/// Entity data: index and type of the shared flags, the pose and the skin's outer parts.
+const DATA_FLAGS: u8 = 0
+const DATA_POSE: u8 = 6
+const DATA_SKIN: u8 = 16
+const TYPE_BYTE: u64 = 0
+const TYPE_POSE: u64 = 20
+const DATA_END: u8 = 255
+const FLAG_SNEAKING: u8 = 2
+const POSE_STANDING: u64 = 0
+const POSE_SNEAKING: u64 = 5
+const ALL_SKIN_PARTS: u8 = 127
+/// Main hand, offhand, feet, legs, chest, head.
+const GEAR: u64 = 6
+/// The default swing: a whack of 6 ticks.
+const WHACK: i32 = 1
+const WHACK_TICKS: i32 = 6
+
+/// One player at the end of a tick.
+pub struct Look {
+    entity: i64,
+    uuid: vascular.Uuid,
+    name: str,
+    pose: Pose,
+    flying: bool,
+    gear: Vec<inventory.Stack>,
+    /// What the players who already see them have to hear.
+    news: Vec<std.bytes.Bytes>,
+}
+
+fn uuid_of(id: [u8; 16]) -> vascular.Uuid { vascular.Uuid { hi: std.bytes.load_u64_be(id, 0), lo: std.bytes.load_u64_be(id, 8) } }
+
+/// Degrees as the 256th parts of a turn some packets use.
+fn turn_byte(degrees: f32) -> u8 {
+    let turns = degrees.to_f64() / 360.0
+    ((turns - turns.floor()) * 256.0).to_i64().to_u8()
+}
+
+fn Look.appear(l: Look) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let one = vascular.AddEntity {
+        entity_id: l.entity.to_i32(), uuid: l.uuid, kind: PLAYER_KIND, x: l.pose.x, y: l.pose.y, z: l.pose.z,
+        velocity: vascular.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pitch: turn_byte(l.pose.pitch), yaw: turn_byte(l.pose.yaw),
+        head_yaw: turn_byte(l.pose.yaw), data: 0,
+    }
+    one.encode_out_play_add_entity(mut body)
+    body
+}
+
+fn Look.moved(l: Look) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_ENTITY_POSITION_SYNC)
+    vascular.put_var(mut body, l.entity.to_i32())
+    // A straight path.
+    vascular.put_var(mut body, 0)
+    for v in [l.pose.x, l.pose.y, l.pose.z] { put_f64(mut body, v) }
+    for v in [l.pose.yaw, l.pose.pitch, l.pose.yaw] { body.push_u32_be(v.to_bits()) }
+    body.push_byte(if l.flying { 0 } else { 1 })
+    body
+}
+
+fn Look.state(l: Look) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
+    vascular.put_var(mut body, l.entity.to_i32())
+    body.push_byte(DATA_FLAGS)
+    put_varint(mut body, TYPE_BYTE)
+    body.push_byte(if l.pose.sneaking { FLAG_SNEAKING } else { 0 })
+    body.push_byte(DATA_POSE)
+    put_varint(mut body, TYPE_POSE)
+    put_varint(mut body, if l.pose.sneaking { POSE_SNEAKING } else { POSE_STANDING })
+    body.push_byte(DATA_SKIN)
+    put_varint(mut body, TYPE_BYTE)
+    body.push_byte(ALL_SKIN_PARTS)
+    body.push_byte(DATA_END)
+    body
+}
+
+/// Everything the player holds and wears, empty slots too.
+fn Look.equipment(l: Look, rules: ItemRules) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_EQUIPMENT)
+    vascular.put_var(mut body, l.entity.to_i32())
+    for i in 0..GEAR {
+        // The high bit says that another one follows.
+        body.push_byte(if i + 1 < GEAR { 128 + i.to_u8() } else { i.to_u8() })
+        rules.to_wire(l.gear[i]).put(mut body)
+    }
+    body
+}
+
+fn swing(entity: i64, hand: i32) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let one = vascular.Swing { entity_id: entity.to_i32(), hand, kind: WHACK, duration: WHACK_TICKS }
+    one.encode_out_play_swing_animation(mut body)
+    body
+}
+
+/// The player now. `before` is their look a tick ago.
+pub fn look_of(mut c: Conn, before: Option<view Look>, rules: ItemRules) -> Look {
+    let top = c.bag.top()
+    let gear: Vec<inventory.Stack> = [c.bag.held(0), c.bag.held(1)]
+    for i in 0..4u64 { gear.push(c.bag.menus[top].stacks[FIRST_ARMOR + i].dup()) }
+    let l = Look { entity: c.entity, uuid: uuid_of(c.uuid), name: c.name.clone(), pose: c.pose.clone(), flying: c.flying, gear, news: [] }
+    let swung = std.mem.replace(mut c.swung, .None)
+    let .Some(old) = before else { return l }
+    let p = old.pose
+    if p.x != l.pose.x || p.y != l.pose.y || p.z != l.pose.z || p.yaw != l.pose.yaw || p.pitch != l.pose.pitch { l.news.push(l.moved()) }
+    if p.sneaking != l.pose.sneaking { l.news.push(l.state()) }
+    let same = true
+    for i in 0..GEAR { same = same && l.gear[i].count == old.gear[i].count && l.gear[i].same(old.gear[i]) }
+    if !same { l.news.push(l.equipment(rules)) }
+    if swung is .Some(hand) { l.news.push(swing(l.entity, hand)) }
+    l
+}
+
+/// Tells one client about everyone else.
+pub fn show_crowd(mut c: Conn, crowd: Vec<Look>, rules: ItemRules) {
+    if c.closing || c.state != .Play { return }
+    let here: Set<i64> = Set.new()
+    let near_by: Set<i64> = Set.new()
+    for l in crowd {
+        let _ = here.insert(l.entity)
+        if !c.listed.contains(l.entity) {
+            c.listed.insert(l.entity, l.uuid)
+            let body = std.bytes.Bytes.new()
+            vascular.put_var(mut body, vascular.ID_OUT_PLAY_PLAYER_INFO_UPDATE)
+            body.push_byte(LIST_ACTIONS)
+            put_varint(mut body, 1)
+            vascular.put_uuid(mut body, l.uuid)
+            put_string(mut body, l.name)
+            // No skin without Mojang's servers.
+            put_varint(mut body, 0)
+            vascular.put_var(mut body, CREATIVE)
+            body.push_byte(1)
+            send(mut c, body)
+        }
+        let at = (chunk_of(l.pose.x), chunk_of(l.pose.z))
+        if l.entity == c.entity || !near(at, c.center ?? (chunk_of(c.pose.x), chunk_of(c.pose.z))) { continue }
+        let _ = near_by.insert(l.entity)
+        if c.shown.insert(l.entity) {
+            send(mut c, l.appear())
+            send(mut c, l.state())
+            send(mut c, l.equipment(rules))
+        } else {
+            for body in l.news { send(mut c, body) }
+        }
+    }
+    let gone: Vec<i64> = []
+    for entity in c.shown.items_view() {
+        if !near_by.contains(entity) { gone.push(entity) }
+    }
+    if !gone.is_empty() {
+        let body = std.bytes.Bytes.new()
+        vascular.put_var(mut body, vascular.ID_OUT_PLAY_REMOVE_ENTITIES)
+        put_varint(mut body, gone.len())
+        for entity in gone {
+            vascular.put_var(mut body, entity.to_i32())
+            let _ = c.shown.remove(entity)
+        }
+        send(mut c, body)
+    }
+    let left: Vec<i64> = []
+    for entity in c.listed.keys_view() {
+        if !here.contains(entity) { left.push(entity) }
+    }
+    for entity in left {
+        let .Some(uuid) = c.listed.remove(entity) else { continue }
+        // The same player may be back already under another entity id.
+        let back = false
+        for l in crowd { back = back || (l.uuid.hi == uuid.hi && l.uuid.lo == uuid.lo) }
+        if back { continue }
+        let body = std.bytes.Bytes.new()
+        vascular.put_var(mut body, vascular.ID_OUT_PLAY_PLAYER_INFO_REMOVE)
+        put_varint(mut body, 1)
+        vascular.put_uuid(mut body, uuid)
+        send(mut c, body)
+    }
+}

@@ -1,6 +1,6 @@
 Package {
     name: "bloodserver"
-    version: "0.0.5"
+    version: "0.0.6"
     entry: "server.main"
     deps: [
         Dep { name: "bloodmoon_data", caps: [.Env, .Fs, .Stdio] }
