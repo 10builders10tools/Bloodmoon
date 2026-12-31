@@ -311,7 +311,7 @@ fn serve(
     save(clients, mut world, requests)
 }
 
-fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Bad, std.Malformed } {
+fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Bad, std.Malformed } {
     let args = parse_args(std.os.args())?
     // Before any worker thread starts: one without this would let a stop signal kill the server unsaved.
     let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
@@ -323,7 +323,7 @@ fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Po
     }
     defer std.sys.Fs.Lock.release(move lock)
     let seed = world_seed(args.world, args.seed)?
-    log("Preparing the world with seed $seed")
+    log("Preparing the world with seed ${seed.value}")
     let (generator, world) = load_terrain(args.assets, args.data, seed, assets.biomes, args.world)?
     let names = state_names(world.data)
     assets.spawn = generator.spawn()
@@ -352,7 +352,7 @@ fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Po
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio } {
     try {
         provide { std.tasks.PoolTasks } { run()? }
         0

@@ -3,10 +3,10 @@ namespace worldgen
 // Vanilla carver dumps: caves and canyons on top of the surface stage.
 
 fn carvers_match(seed: u64, chunk_x: i32, chunk_z: i32, file: str) needs { std.sys.Fs, std.sys.Env } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
-    let router = Router.load(data_dir(), "overworld", seed)?
+    let router = Router.load(data_dir(), "overworld", Seed.vanilla(seed))?
     let tree = BiomeTree.load(data_dir(), "${assets_dir()}/multi_noise_biome_tree.json", "overworld")?
-    let surface = Surface.load(data_dir(), "overworld", "${assets_dir()}/blocks.json", tree.names, seed)?
-    let carvers = Carvers.load(data_dir(), "${assets_dir()}/blocks.json", tree, seed)?
+    let surface = Surface.load(data_dir(), "overworld", "${assets_dir()}/blocks.json", tree.names, Seed.vanilla(seed))?
+    let carvers = Carvers.load(data_dir(), "${assets_dir()}/blocks.json", tree, Seed.vanilla(seed))?
     let blocks = router.fill_chunk(chunk_x, chunk_z)
     router.build_surface(surface, tree, chunk_x, chunk_z, mut blocks)
     router.carve(surface, carvers, tree, chunk_x, chunk_z, router.fill_biomes(tree, chunk_x, chunk_z), mut blocks)

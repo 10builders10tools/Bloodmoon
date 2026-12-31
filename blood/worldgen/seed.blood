@@ -1,0 +1,43 @@
+/// What a world's randomness starts from. With a secret, every part of the terrain draws from its own
+/// keyed hash, so numbers worked out from the blocks lead neither to the seed nor to another part.
+namespace worldgen
+
+pub struct Seed {
+    pub value: u64
+    /// `.None` gives exactly vanilla's terrain, which seed crackers can read.
+    pub secret: Option<[u8; 32]> = .None
+}
+
+pub fn Seed.vanilla(value: u64) -> Seed { Seed { value } }
+
+/// The hash of `label` and `numbers` for this world, `.None` without a secret.
+fn Seed.hash(s: Seed, label: str, numbers: [i64]) -> Option<SeedPair> {
+    let .Some(secret) = s.secret else { return .None }
+    let text = std.bytes.Bytes.with_capacity(64)
+    text.push_u64_be(s.value)
+    // The numbers have a fixed length, so no two inputs look alike.
+    text.push_byte(numbers.len().to_u8())
+    for n in numbers { text.push_u64_be(n.to_u64()) }
+    text.push_str(label)
+    let digest = std.hash.blake3_keyed(secret, text.view_of())
+    .Some(SeedPair { lo: be_u64(digest[0..8]), hi: be_u64(digest[8..16]) })
+}
+
+/// Hands out the random sources of the noises and other named parts.
+pub struct Base { seed: Seed, plain: Splitter }
+
+pub fn Seed.base(s: Seed) -> Base {
+    let random = Xoroshiro.from_seed(s.value)
+    Base { seed: Seed { value: s.value, secret: s.secret }, plain: random.next_splitter() }
+}
+
+pub fn Base.named(b: Base, name: str) -> Xoroshiro {
+    if b.seed.hash("name $name", []) is .Some(p) { return Xoroshiro.new(p.lo, p.hi) }
+    b.plain.split_string(name)
+}
+
+/// Random sources by position that belong to no named part.
+fn Base.positions(b: Base) -> Splitter {
+    if b.seed.hash("positions", []) is .Some(p) { return Splitter { lo: p.lo, hi: p.hi } }
+    b.plain
+}

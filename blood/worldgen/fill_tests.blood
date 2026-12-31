@@ -29,7 +29,7 @@ pub fn matches_dump(blocks: Vec<u16>, file: str) needs { std.sys.Fs, std.sys.Env
 }
 
 fn compare(seed: u64, chunk_x: i32, chunk_z: i32, file: str) needs { std.sys.Fs, std.sys.Env } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
-    let router = Router.load(data_dir(), "overworld", seed)?
+    let router = Router.load(data_dir(), "overworld", Seed.vanilla(seed))?
     matches_dump(router.fill_chunk(chunk_x, chunk_z), file)?
 }
 

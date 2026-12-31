@@ -28,7 +28,7 @@ test "the feature random matches the reference draws" {
 }
 
 fn load_features(tree: BiomeTree, seed: u64) -> Features needs { std.sys.Fs, std.sys.Env } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
-    Features.load(data_dir(), assets_dir(), tree, seed)?
+    Features.load(data_dir(), assets_dir(), tree, Seed.vanilla(seed))?
 }
 
 fn overworld_tree() -> BiomeTree needs { std.sys.Fs, std.sys.Env } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
@@ -58,9 +58,9 @@ struct World {
 
 fn World.load(seed: u64) -> World needs { std.sys.Fs, std.sys.Env } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let tree = overworld_tree()?
-    let router = Router.load(data_dir(), "overworld", seed)?
-    let surface = Surface.load(data_dir(), "overworld", "${assets_dir()}/blocks.json", tree.names, seed)?
-    let carvers = Carvers.load(data_dir(), "${assets_dir()}/blocks.json", tree, seed)?
+    let router = Router.load(data_dir(), "overworld", Seed.vanilla(seed))?
+    let surface = Surface.load(data_dir(), "overworld", "${assets_dir()}/blocks.json", tree.names, Seed.vanilla(seed))?
+    let carvers = Carvers.load(data_dir(), "${assets_dir()}/blocks.json", tree, Seed.vanilla(seed))?
     let features = load_features(tree, seed)?
     World { router, tree: overworld_tree()?, surface, carvers, features }
 }

@@ -69,10 +69,9 @@ fn surface_root(mut t: Tree, settings: str) -> u64 needs { std.sys.Fs } fails { 
 }
 
 /// Reads `noise_settings/<name>.json` below a datapack `worldgen` directory.
-pub fn Router.load(dir: str, name: str, seed: u64) -> Router needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn Router.load(dir: str, name: str, seed: Seed) -> Router needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let settings = std.sys.Fs.read_text("$dir/noise_settings/${safe_name(name)?}.json")?
-    let random = Xoroshiro.from_seed(seed)
-    let base = random.next_splitter()
+    let base = seed.base()
 
     let t = Tree { dir: dir.clone(), nodes: [] }
     let noise = Graph {}
@@ -114,10 +113,10 @@ pub fn Router.load(dir: str, name: str, seed: u64) -> Router needs { std.sys.Fs 
         climates.push(climate.add(t, node, base)?)
     }
 
-    let named = base.split_string("minecraft:aquifer")
+    let named = base.named("minecraft:aquifer")
     let aquifer_random = named.next_splitter()
 
-    let ore_named = base.split_string("minecraft:ore")
+    let ore_named = base.named("minecraft:ore")
     let ore_random = ore_named.next_splitter()
 
     Router {

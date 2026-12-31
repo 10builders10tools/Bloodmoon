@@ -413,7 +413,7 @@ fn Generator.dry(g: Generator, block: |u64| -> u16) -> Option<u64> {
 }
 
 /// `biomes` are the registry ids by name.
-pub fn load_terrain(assets: str, data_file: str, seed: u64, biomes: Map<str, u64>, dir_world: str) -> (Generator, World) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Map<str, u64>, dir_world: str) -> (Generator, World) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
     let game = try {
         bloodmoon_data.load(data_file)?
     } catch {

@@ -54,7 +54,8 @@ pub struct Surface {
     root: u64 = 0
     noises: Vec<NormalNoise> = []
     noise_names: Map<str, u64> = []
-    base: Splitter
+    base: Base
+    positions: Splitter
     mixer: i64
     stone: u16
     water: u16
@@ -171,7 +172,7 @@ fn Surface.condition(mut s: Surface, l: Loader, c: std.json.Cursor, depth: u64) 
         return s.condition(l, std.json.Cursor.new(std.bytes.of_str(text).view_of()), depth + 1)?
     }
     let type_name = short(need(c, ["type"])?.as_str()?)
-    let out = Condition { kind: C_BIOME, random: s.base }
+    let out = Condition { kind: C_BIOME, random: s.positions }
     if type_name == "biome" {
         let which = need(c, ["biome_is"])?
         if which.kind()? is .Str {
@@ -188,8 +189,8 @@ fn Surface.condition(mut s: Surface, l: Loader, c: std.json.Cursor, depth: u64) 
         out.high = need(c, ["max_threshold"])?.as_f64()?
     } else if type_name == "vertical_gradient" {
         out.kind = C_GRADIENT
-        let key = name_seed(need(c, ["random_name"])?.as_str()?)
-        let named = s.base.from_words(key.lo, key.hi)
+        let name = need(c, ["random_name"])?.as_str()?
+        let named = s.base.named(name)
         out.random = named.next_splitter()
         out.a = anchor(need(c, ["true_at_and_below"])?)?
         out.b = anchor(need(c, ["false_at_and_above"])?)?
@@ -274,12 +275,12 @@ fn add_bands(mut random: Xoroshiro, mut bands: Vec<u16>, smallest: i32, state: u
 }
 
 /// Reads the material rule of `noise_settings/<name>.json` and everything it names.
-pub fn Surface.load(dir: str, name: str, blocks_file: str, biomes: Vec<str>, seed: u64) -> Surface needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
-    let random = Xoroshiro.from_seed(seed)
-    let base = random.next_splitter()
+pub fn Surface.load(dir: str, name: str, blocks_file: str, biomes: Vec<str>, seed: Seed) -> Surface needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let base = seed.base()
     let l = Loader { dir: dir.clone(), states: block_states(blocks_file)?, biomes: biomes.clone() }
     let mixer = biome_mixer_seed(seed)
     let s = Surface {
+        positions: base.positions(),
         base,
         mixer,
         stone: state_of(l.states, "stone")?,
@@ -302,7 +303,7 @@ pub fn Surface.load(dir: str, name: str, blocks_file: str, biomes: Vec<str>, see
     s.iceberg_pillar = s.noise(dir, "iceberg_pillar")?
     s.iceberg_roof = s.noise(dir, "iceberg_pillar_roof")?
     s.iceberg_surface = s.noise(dir, "iceberg_surface")?
-    let clay = base.split_string("minecraft:clay_bands")
+    let clay = s.base.named("minecraft:clay_bands")
     s.bands = terracotta_bands(mut clay, l.states)?
 
     s.eroded_badlands = l.biome("eroded_badlands")?
@@ -319,10 +320,11 @@ pub fn Surface.load(dir: str, name: str, blocks_file: str, biomes: Vec<str>, see
 }
 
 // The first eight bytes of the SHA-256 of the seed, both little endian.
-fn biome_mixer_seed(seed: u64) -> i64 {
+fn biome_mixer_seed(seed: Seed) -> i64 {
+    if seed.hash("biome mixer", []) is .Some(p) { return p.lo.to_i64() }
     let bytes: Vec<u8> = []
     for k in 0..8u32 {
-        bytes.push((seed >> (k * 8)).to_u8())
+        bytes.push((seed.value >> (k * 8)).to_u8())
     }
     let digest = std.crypto.sha256(bytes.view_of())
     let out: u64 = 0
@@ -755,7 +757,7 @@ fn Surface.iceberg(s: Surface, mut c: Chunk, mut blocks: Vec<u16>, biome: u8, x:
         ice_bottom = (sea_level.to_f32() - height - 7.0).to_i32()
         ice_top = height.to_i32() + sea_level
     }
-    let random = s.base.split_pos(x, 0, z)
+    let random = s.positions.split_pos(x, 0, z)
     let snow_count = 2 + random.next_bounded(4)
     let snow_bottom = sea_level + 18 + random.next_bounded(10)
     let snow: i32 = 0
@@ -780,7 +782,7 @@ fn Surface.iceberg(s: Surface, mut c: Chunk, mut blocks: Vec<u16>, biome: u8, x:
 fn Surface.start_column(s: Surface, mut c: Chunk, x: i32, z: i32) {
     c.x = x
     c.z = z
-    let random = s.base.split_pos(x, 0, z)
+    let random = s.positions.split_pos(x, 0, z)
     let noise = s.sample(s.surface_noise, x.to_f64(), z.to_f64()).to_f64()
     c.run_depth = (noise * 2.75 + 3.0 + random.next_f64() * 0.25).to_i32()
     c.has_secondary = false

@@ -26,17 +26,17 @@ test "noise stage, biomes and surface match the Rust dump" {
             assert bytes.len() > 0 && bytes.len() % RECORD == 0
             let tree = BiomeTree.load(data_dir(), "${assets_dir()}/multi_noise_biome_tree.json", "overworld")?
             let records = bytes.len() / RECORD
-            let router = Router.load(data_dir(), "overworld", number(bytes.view_of(), 0, 8))?
+            let router = Router.load(data_dir(), "overworld", Seed.vanilla(number(bytes.view_of(), 0, 8)))?
             let loaded = number(bytes.view_of(), 0, 8)
             let blocks_file = "${assets_dir()}/blocks.json"
-            let surface = Surface.load(data_dir(), "overworld", blocks_file, tree.names, loaded)?
+            let surface = Surface.load(data_dir(), "overworld", blocks_file, tree.names, Seed.vanilla(loaded))?
             let bad_chunks: u64 = 0
             for r in 0..records {
                 let base = r * RECORD
                 let seed = number(bytes.view_of(), base, 8)
                 if seed != loaded {
-                    router = Router.load(data_dir(), "overworld", seed)?
-                    surface = Surface.load(data_dir(), "overworld", blocks_file, tree.names, seed)?
+                    router = Router.load(data_dir(), "overworld", Seed.vanilla(seed))?
+                    surface = Surface.load(data_dir(), "overworld", blocks_file, tree.names, Seed.vanilla(seed))?
                     loaded = seed
                 }
                 let cx = number(bytes.view_of(), base + 8, 4).to_u32().to_i32()

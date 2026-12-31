@@ -173,7 +173,7 @@ struct Column {
 /// Every feature of the overworld biomes, loaded once and only read.
 pub struct Features {
     dir: str
-    seed: u64
+    seed: Seed
     mixer: i64
     palette: Palette
     sin: Vec<f32> = []
@@ -910,10 +910,10 @@ fn Features.order(mut f: Features, biomes: Vec<str>) needs { std.sys.Fs } fails 
 
 /// Reads the features of every overworld biome from the data pack `worldgen` directory `dir`.
 /// `assets` is the `assets/` directory, and `tree` the biome tree chunks were filled with.
-pub fn Features.load(dir: str, assets: str, tree: BiomeTree, seed: u64) -> Features needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn Features.load(dir: str, assets: str, tree: BiomeTree, seed: Seed) -> Features needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let f = Features {
         dir: dir.clone(),
-        seed,
+        seed: Seed { value: seed.value, secret: seed.secret },
         mixer: biome_mixer_seed(seed),
         palette: Palette.load(assets)?,
         sin: sine_table(),

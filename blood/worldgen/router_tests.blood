@@ -12,7 +12,7 @@ pub fn data_dir() -> str needs { std.sys.Env } {
 
 test "climate matches the multi noise reference of seed 0" {
     provide { std.sys.Host } {
-        let router = Router.load(data_dir(), "overworld", 0)?
+        let router = Router.load(data_dir(), "overworld", Seed.vanilla(0))?
         let text = std.sys.Fs.read_text("${assets_dir()}/multi_noise_sample_no_blend_no_beard_0_0_0.json")?
         let rows = std.json.Cursor.new(std.bytes.of_str(text).view_of())
         let state = router.climate.state()

@@ -50,7 +50,7 @@ pub struct Carvers {
     uniform: bool = true
     any_biome: u64 = 0
     sin: Vec<f32> = []
-    seed: u64
+    seed: Seed
     bedrock: u16
     dirt: u16
     grass: u16
@@ -176,10 +176,10 @@ fn table_sin(sin: Vec<f32>, v: f32) -> f32 {
 }
 
 /// Reads the carvers of every biome `tree` can pick, from `biome` and `carver`.
-pub fn Carvers.load(dir: str, blocks_file: str, tree: BiomeTree, seed: u64) -> Carvers needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn Carvers.load(dir: str, blocks_file: str, tree: BiomeTree, seed: Seed) -> Carvers needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let states = block_states(blocks_file)?
     let out = Carvers {
-        seed,
+        seed: Seed { value: seed.value, secret: seed.secret },
         sin: sine_table(),
         bedrock: state_of(states, "bedrock")?,
         dirt: state_of(states, "dirt")?,
@@ -234,8 +234,9 @@ pub fn Carvers.load(dir: str, blocks_file: str, tree: BiomeTree, seed: u64) -> C
 }
 
 @overflow(wrap)
-fn large_feature_seed(seed: u64, index: u64, chunk_x: i32, chunk_z: i32) -> u64 {
-    let base = seed + index
+fn large_feature_seed(seed: Seed, index: u64, chunk_x: i32, chunk_z: i32) -> u64 {
+    if seed.hash("carver", [index.to_i64(), chunk_x.to_i64(), chunk_z.to_i64()]) is .Some(p) { return p.lo }
+    let base = seed.value + index
     let random = legacy(base)
     let x_scale = random.next_i64()
     let z_scale = random.next_i64()

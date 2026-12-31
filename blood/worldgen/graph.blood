@@ -44,7 +44,7 @@ pub struct Graph {
     interpolate: bool = true
 }
 
-fn load_noise(dir: str, name: str, base: Splitter) -> NormalNoise needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+fn load_noise(dir: str, name: str, base: Base) -> NormalNoise needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let text = std.sys.Fs.read_text("$dir/noise/$name.json")?
     let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
     let first = -7.0
@@ -78,19 +78,18 @@ fn load_noise(dir: str, name: str, base: Splitter) -> NormalNoise needs { std.sy
     if amplitudes.is_empty() {
         fail DataError { what: "no octaves in $name" }
     }
-    let key = name_seed("minecraft:$name")
-    let random = base.from_words(key.lo, key.hi)
+    let random = base.named("minecraft:$name")
     NormalNoise.new(mut random, first.to_i64(), amplitudes.view_of())
 }
 
-fn load_blended(nums: [f64], base: Splitter) -> Blended {
+fn load_blended(nums: [f64], base: Base) -> Blended {
     let xz = 684.412 * nums[0]
     let y = 684.412 * nums[1]
     let limit_smear = y * nums[4]
     let main_smear = limit_smear / nums[3]
     let limit_factor: f32 = 0.99998474
     let factor = limit_factor.to_f64()
-    let random = base.split_string("minecraft:terrain")
+    let random = base.named("minecraft:terrain")
     let low = blended_octaves(mut random, -15, limit_smear, factor)
     let high = blended_octaves(mut random, -15, limit_smear, factor)
     let main = blended_octaves(mut random, -7, main_smear, 12.75)
@@ -107,7 +106,7 @@ fn number_key(mut key: str, v: f64) {
 }
 
 /// Adds the node's tree to the stack and returns its index.
-pub fn Graph.add(mut g: Graph, t: Tree, i: u64, base: Splitter) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn Graph.add(mut g: Graph, t: Tree, i: u64, base: Base) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let kind = t.nodes[i].kind
     let op = t.nodes[i].op
     let key = "$kind,$op,${t.nodes[i].name}"
@@ -148,7 +147,7 @@ pub fn Graph.add(mut g: Graph, t: Tree, i: u64, base: Splitter) -> u64 needs { s
     index
 }
 
-fn Graph.add_spline(mut g: Graph, t: Tree, i: u64, base: Splitter, mut key: str) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+fn Graph.add_spline(mut g: Graph, t: Tree, i: u64, base: Base, mut key: str) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     if t.nodes[i].kind == SPLINE_FIXED {
         number_key(mut key, t.nodes[i].nums[0])
         g.splines.push(SplinePart { fixed: true, value: t.nodes[i].nums[0].to_f32() })

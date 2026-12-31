@@ -420,7 +420,7 @@ pub fn Features.decorate(f: Features, chunk_x: i32, chunk_z: i32, around: Vec<Ve
         copied.push(chunk.clone())
     }
     let d = Deco { area: Area.new(f.palette, chunk_x, chunk_z, around)?, rand: Rand.new(0), biomes: copied, chunk_x, chunk_z }
-    let population = population_seed(f.seed, chunk_x * 16, chunk_z * 16)
+    let population = population_seed(f.seed.value, chunk_x * 16, chunk_z * 16)
     let present = Vec.filled<bool>(f.placed.len(), false)
     for step in 0..f.steps.len() {
         for i in 0..present.len() {
@@ -436,7 +436,12 @@ pub fn Features.decorate(f: Features, chunk_x: i32, chunk_z: i32, around: Vec<Ve
         for index in 0..f.steps[step].len() {
             let placed = f.steps[step][index]
             if present[placed] {
-                d.rand = Rand.new(decorator_seed(population, index, step))
+                let place: [i64; 4] = [chunk_x.to_i64(), chunk_z.to_i64(), step.to_i64(), index.to_i64()]
+                d.rand = if f.seed.hash("feature", place) is .Some(p) {
+                    Rand { source: Xoroshiro.new(p.lo, p.hi) }
+                } else {
+                    Rand.new(decorator_seed(population, index, step))
+                }
                 f.run_placed(mut d, placed, placed, 0, chunk_x * 16, MIN_Y, chunk_z * 16)
             }
         }

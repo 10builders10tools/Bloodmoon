@@ -257,39 +257,55 @@ fn read_player(dir: str, id: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails 
     .Some(marrow.decompress(.Gzip, std.sys.Fs.read(path)?)?)
 }
 
-/// The seed the world in `dir` was made with. A new world takes `wanted` and remembers it.
-pub fn world_seed(dir: str, wanted: Option<u64>) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Bad } {
+const SECRET: str = "BloodmoonSecret"
+
+/// The seed and the secret in a level.dat.
+fn read_seed(file: Vec<u8>) -> worldgen.Seed fails { marrow.Error, Bad } {
+    let doc = marrow.decode(marrow.decompress(.Gzip, file)?)?
+    let .Some(i) = marrow.find_field(doc.root, "Data") else { fail Bad { why: "no data" } }
+    let .Compound(fields) = doc.root[i].tag else { fail Bad { why: "no data" } }
+    let value: Option<i64> = .None
+    let secret: Option<[u8; 32]> = .None
+    for f in fields {
+        if f.name == "RandomSeed" && f.tag is .Long(n) { value = .Some(n) }
+        if f.name == SECRET {
+            // Guessing here would build other land around what the players made.
+            let .ByteArray(bytes) = f.tag else { fail Bad { why: "bad secret" } }
+            if bytes.len() != 32 { fail Bad { why: "bad secret" } }
+            let key: [u8; 32] = [0; 32]
+            for k in 0..32u64 { key[k] = bytes[k] }
+            secret = .Some(key)
+        }
+    }
+    let .Some(n) = value else { fail Bad { why: "no seed" } }
+    worldgen.Seed { value: n.to_u64(), secret }
+}
+
+/// What the world in `dir` was made from. A new world takes the seed `wanted` and a random secret,
+/// which must stay on the server: who has both can rebuild the land.
+pub fn world_seed(dir: str, wanted: Option<u64>) -> worldgen.Seed needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, Bad } {
     let path = "$dir/level.dat"
     if std.sys.Fs.exists(path)? {
-        let saved: Option<i64> = try {
-            let doc = marrow.decode(marrow.decompress(.Gzip, std.sys.Fs.read(path)?)?)?
-            let seed: Option<i64> = .None
-            if marrow.find_field(doc.root, "Data") is .Some(i) {
-                if doc.root[i].tag is .Compound(fields) {
-                    if marrow.find_field(fields, "RandomSeed") is .Some(k) {
-                        if fields[k].tag is .Long(n) { seed = .Some(n) }
-                    }
-                }
-            }
-            seed
-        } catch {
-            std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
-            _ => .None,
+        let file = std.sys.Fs.read(path)?
+        let seed = try { read_seed(file)? } catch { _ => fail Bad { why: "$path is damaged" } }
+        if wanted is .Some(w) && w != seed.value {
+            std.sys.Stdio.eprintln("the world in $dir has the seed ${seed.value}, so --seed $w is ignored")
         }
-        let .Some(seed) = saved else { fail Bad { why: "$path is damaged" } }
-        if wanted is .Some(w) && w != seed.to_u64() {
-            std.sys.Stdio.eprintln("the world in $dir has the seed ${seed.to_u64()}, so --seed $w is ignored")
-        }
-        return seed.to_u64()
+        if seed.secret is .None { std.sys.Stdio.eprintln("the world in $dir is older than the seed protection, so its seed can be found from its land") }
+        return seed
     }
+    let random = try { std.sys.Random.bytes(32)? } catch { _ => fail Bad { why: "the system gives no random numbers" } }
     let seed = wanted ?? 0
     let data: Vec<marrow.Field> = [
         marrow.Field { name: "DataVersion", tag: .Int(marrow.MAX_DATA_VERSION) },
         marrow.Field { name: "RandomSeed", tag: .Long(seed.to_i64()) },
+        marrow.Field { name: SECRET, tag: .ByteArray(random) },
     ]
     let bytes = try { marrow.encode("", [marrow.Field { name: "Data", tag: .Compound(data) }])? } catch {
         _ => fail Bad { why: "level.dat could not be encoded" },
     }
-    std.sys.Fs.write_durable(path, std.compress.gzip.compress_level(bytes, 6), .Stable)?
-    seed
+    let file = std.compress.gzip.compress_level(bytes, 6)
+    let made = try { read_seed(file)? } catch { _ => fail Bad { why: "level.dat could not be encoded" } }
+    std.sys.Fs.write_durable(path, file, .Stable)?
+    made
 }
