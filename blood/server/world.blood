@@ -74,6 +74,8 @@ pub struct World {
     /// The entity type of a falling block.
     falling_kind: i32,
     tnt_kind: i32,
+    /// What the blasts of this tick found around their cells.
+    around: Map<i64, Nearby>,
     survival: SurvivalData,
     herd: Herd,
     /// Mobs' hits of this tick, for the players.
@@ -139,7 +141,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -176,6 +178,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         real.push(c)
         w.changed.push(c)
     }
+    if !real.is_empty() { w.around.clear() }
     let _ = w.light.set_blocks(real.view_of())
     for c in real {
         if w.opens((c.x, c.y, c.z)) == .Hopper { w.add_hopper((c.x, c.y, c.z), 0) }

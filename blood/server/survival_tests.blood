@@ -1064,3 +1064,46 @@ test "flint and steel and a dispenser light TNT" {
         assert w.ground.tnt.len() == 2 && w.ground.tnt[1].x == 4.5 && in_slot(w, (3, 0, 3), 0) == "tnt"
     }
 }
+
+test "what a blast keeps about its surroundings changes nothing of what a box sees" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        // a wall, a slab, a fence that reaches up, and a fire of holes around them
+        for y in 0i32..3 { put(mut w, (5, y, 3), state_of(w, "stone", [])) }
+        put(mut w, (3, 0, 5), state_of(w, "stone_slab", []))
+        put(mut w, (2, 0, 2), state_of(w, "oak_fence", []))
+        let blast = Blast { mob: -1, name: "", x: 3.4, y: 0.06125, z: 3.6, radius: 4.0, decay: false }
+        let around = w.look_around(blast)
+        let shadowed = 0u64
+        for i in 0..400u64 {
+            let feet = (0.3 + (i % 20).to_u32().to_f64() * 0.37, (i % 3).to_u32().to_f64() * 0.7, 0.2 + (i / 20).to_u32().to_f64() * 0.33)
+            let sizes: [(f64, f64); 2] = [(0.125, 0.25), (0.49, 0.98)]
+            for (half, height) in sizes {
+                let (xs, ys) = (1.0 / (half * 4.0 + 1.0), 1.0 / (height * 2.0 + 1.0))
+                let off = (1.0 - (1.0 / xs).floor() * xs) / 2.0
+                let hits = 0u64
+                let count = 0u64
+                let a: f64 = 0.0
+                while a <= 1.0 {
+                    let b: f64 = 0.0
+                    while b <= 1.0 {
+                        let c: f64 = 0.0
+                        while c <= 1.0 {
+                            if w.sees((feet.0 - half + a * half * 2.0 + off, feet.1 + b * height, feet.2 - half + c * half * 2.0 + off), (blast.x, blast.y, blast.z)) { hits += 1 }
+                            count += 1
+                            c += xs
+                        }
+                        b += ys
+                    }
+                    a += xs
+                }
+                let share = hits.to_f64() / count.to_f64()
+                if share < 1.0 { shadowed += 1 }
+                assert w.exposed(blast, mut around, feet, half, height) == share
+                // and again from what it kept
+                assert w.exposed(blast, mut around, feet, half, height) == share
+            }
+        }
+        assert shadowed > 20 && shadowed < 780
+    }
+}

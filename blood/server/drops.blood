@@ -48,6 +48,8 @@ pub struct Item {
     delay: i32,
     /// Health that fire and lava have taken.
     burning: u8,
+    /// A blast moved it since the players last heard.
+    pushed: bool,
     /// On disk as it is now.
     kept: bool,
     /// Where the clients were told it is.
@@ -92,7 +94,7 @@ fn World.drop(mut w: World, stack: inventory.Stack, at: (f64, f64, f64), speed: 
     w.ground.next += 1
     w.ground.items.push(Item {
         entity, stack: stack.dup(), x: at.0, y: at.1, z: at.2, vx: speed.0, vy: speed.1, vz: speed.2,
-        ground: false, age: 0, delay, burning: 0, kept: false, told: at, news: [],
+        ground: false, age: 0, delay, burning: 0, pushed: false, kept: false, told: at, news: [],
     })
 }
 
@@ -401,7 +403,7 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
         if !active { continue }
         let one = std.mem.replace(mut w.ground.items[i], Item {
             entity: 0, stack: inventory.Stack.empty(), x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0,
-            ground: false, age: 0, delay: 0, burning: 0, kept: true, told: (0.0, 0.0, 0.0), news: [],
+            ground: false, age: 0, delay: 0, burning: 0, pushed: false, kept: true, told: (0.0, 0.0, 0.0), news: [],
         })
         let cell = cell_key(one.x, one.y, one.z)
         let landed = one.ground
