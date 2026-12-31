@@ -113,6 +113,7 @@ fn World.moving_entities(w: World, at: (i64, i64)) -> Vec<std.bytes.Bytes> {
         if chunk_at(m.pos.x, m.pos.z) != at { continue }
         let .Some(state) = w.block(m.pos.x, m.pos.y, m.pos.z) else { continue }
         let kind = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].block_entity_type
+        // only nesting too deep fails, which these few fields never are
         let data = try { marrow.encode_tag(.Compound(w.moving_fields(m)))? } catch { _ => continue }
         let one = std.bytes.Bytes.new()
         one.push_byte((((m.pos.x & 15) << 4) | (m.pos.z & 15)).to_u64().to_u8())

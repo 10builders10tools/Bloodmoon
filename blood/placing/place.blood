@@ -47,6 +47,8 @@ fn finite(v: f32) -> f32 {
     if v >= -10000000.0 && v <= 10000000.0 { v } else { 0.0 }
 }
 
+// shortcut: only placing's tests call this and `break_block` now that pulse chains the updates,
+// move those tests to pulse and delete both once the two chains are one.
 /// The places a block can go: the states to write, empty when it cannot be placed.
 pub fn Rules.place<W: Blocks>(rules: Rules, world: W, context: Context) -> Vec<Set> {
     let .Some(one) = rules.placed_state(world, context) else {
