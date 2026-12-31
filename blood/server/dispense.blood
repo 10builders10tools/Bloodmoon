@@ -80,21 +80,55 @@ fn World.take_up(mut w: World, front: (i32, i32, i32)) -> Used {
     .Left { rest: move rest }
 }
 
-/// Flint and steel: a fire where one can burn, or a candle or campfire lit.
-fn World.ignite(mut w: World, front: (i32, i32, i32), item: inventory.Stack) -> Used {
+/// A fire where one can burn, or a candle or campfire lit. `false` when nothing was lit.
+fn World.kindle(mut w: World, front: (i32, i32, i32)) -> bool {
     let state = w.at_state(front)
     let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
     let p = placing.Pos { x: front.0, y: front.1, z: front.2 }
     let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
     if state == 0 {
-        if !w.pulse.light_fire(seen, p) { return .Failed }
+        if !w.pulse.light_fire(seen, p) { return false }
     } else if (name.ends_with("candle") || name.ends_with("campfire")) && property(w.data, state, "lit") == "false"
         && property(w.data, state, "waterlogged") != "true" {
         w.pulse.set_lit(seen, p, true)
     } else {
-        return .Failed
+        return false
     }
     w.settle()
+    true
+}
+
+fn World.fertilize(mut w: World, at: (i32, i32, i32)) -> bool {
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    if !w.pulse.fertilize(seen, placing.Pos { x: at.0, y: at.1, z: at.2 }) { return false }
+    w.settle()
+    w.level_event(at.0, at.1, at.2, BONE_MEAL_EVENT, BONE_MEAL_PARTICLES, -1)
+    true
+}
+
+/// A player's flint and steel, fire charge or bone meal on a block. `true` when the hand held one.
+fn use_on_block(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), next: (i32, i32, i32)) -> bool {
+    let held = c.bag.held(hand)
+    if held.is_empty() { return false }
+    let name = w.items.menus.items.list[held.item].name.clone()
+    if name == "bone_meal" {
+        if !w.fertilize(clicked) { return true }
+        use_up(mut c, mut w, hand)
+    } else if name == "flint_and_steel" || name == "fire_charge" {
+        if !w.kindle(clicked) && !w.kindle(next) { return true }
+        let flint = name == "flint_and_steel"
+        w.sound(if flint { "item.flintandsteel.use" } else { "item.firecharge.use" }, next.0.to_f64() + 0.5, next.1.to_f64() + 0.5, next.2.to_f64() + 0.5)
+        if flint { wear(mut c, mut w, c.bag.hand_slot(hand), 1) } else { use_up(mut c, mut w, hand) }
+    } else {
+        return false
+    }
+    c.swung = .Some(hand)
+    true
+}
+
+/// Flint and steel in a dispenser.
+fn World.ignite(mut w: World, front: (i32, i32, i32), item: inventory.Stack) -> Used {
+    if !w.kindle(front) { return .Failed }
     let max = w.data.items[item.item].max_damage.to_u64()
     let level = w.survival.level(item, "unbreaking")
     if max == 0 || (level > 0 && w.ground.chance() < level.to_f64() / (level + 1).to_f64()) { return .Now { stack: item.dup() } }
@@ -144,10 +178,7 @@ fn World.use_item_of(mut w: World, at: (i32, i32, i32), slot: u64, facing: str) 
         "empty_bucket" => w.take_up(front),
         "flint_and_steel" => w.ignite(front, item),
         "bone_meal" => {
-            let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
-            if !w.pulse.fertilize(seen, placing.Pos { x: front.0, y: front.1, z: front.2 }) { return .Failed }
-            w.settle()
-            w.level_event(front.0, front.1, front.2, BONE_MEAL_EVENT, BONE_MEAL_PARTICLES, -1)
+            if !w.fertilize(front) { return .Failed }
             .One
         },
         "equipment" => w.equip(front, item),

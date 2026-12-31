@@ -192,7 +192,7 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
         return
     }
     // After the block's own use, so an egg in hand still opens a chest.
-    if use_egg(mut c, mut w, hand, clicked, next) { return }
+    if use_egg(mut c, mut w, hand, clicked, next) || use_on_block(mut c, mut w, hand, clicked, next) { return }
     let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
     if block != bloodmoon_data.NONE && block != 0 {
         let context = placing.Context {
