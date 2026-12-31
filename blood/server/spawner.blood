@@ -307,7 +307,7 @@ fn World.settle_animals(mut w: World, at: (i64, i64)) {
     let chance = spawns.at_start
     let list = spawns.creatures.clone()
     let kept = w.herd.random
-    w.herd.random = (w.seed ^ chunk_key(at).wrapping_mul(0x9E3779B97F4A7C15)) | 1
+    w.herd.random = w.seed.in_chunk("animals", at.0, at.1) | 1
     for _ in 0..4 { let _ = w.herd.chance() }
     while w.herd.chance() < chance {
         let .Some(entry) = w.herd.pick(list) else { break }
