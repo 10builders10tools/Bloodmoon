@@ -319,3 +319,38 @@ test "death throws everything out once, and respawning starts clean" {
         assert !again.vitals.dead() && again.vitals.health == 20.0 && again.vitals.food == 20 && again.vitals.mode == .Survival
     }
 }
+
+
+/// Health lost in `ticks` ticks with a block at the feet and one at the head.
+fn lost(mut c: Conn, mut w: World, feet: str, head: str, ticks: u64) -> f32 {
+    put(mut w, (0, 0, 0), state_of(w, feet, []))
+    put(mut w, (0, 1, 0), state_of(w, head, []))
+    for _ in 0..ticks { survive(mut c, mut w) }
+    20.0 - c.vitals.health
+}
+
+test "water, lava, cactus and walls hurt, and armor takes its share" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        // 300 ticks of air, 20 more until the first hit.
+        let c = survivor()
+        assert lost(mut c, mut w, "water", "water", 319) == 0.0
+        assert lost(mut c, mut w, "water", "water", 1) == 2.0
+        let burnt = survivor()
+        assert lost(mut burnt, mut w, "lava", "air", 1) == 4.0 && burnt.vitals.fire > 0
+        // Water puts the fire out.
+        let _ = lost(mut burnt, mut w, "water", "air", 1)
+        assert burnt.vitals.fire < 0
+        let stung = survivor()
+        assert lost(mut stung, mut w, "cactus", "air", 1) == 1.0
+        let stuck = survivor()
+        assert lost(mut stuck, mut w, "air", "stone", 1) == 1.0
+        // Full iron takes 15 armor points, so a cactus sting costs under half.
+        let clad = survivor()
+        let armor: Vec<str> = ["iron_boots", "iron_leggings", "iron_chestplate", "iron_helmet"]
+        for i in 0..4u64 { clad.bag.menus[0].stacks[FIRST_ARMOR + i] = item(w, armor[i], 1) }
+        let taken = lost(mut clad, mut w, "cactus", "air", 1)
+        assert taken > 0.4 && taken < 0.5
+        assert damage_of(clad.bag.menus[0].stacks[FIRST_ARMOR].dup()) == 1
+    }
+}

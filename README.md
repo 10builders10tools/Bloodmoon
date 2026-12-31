@@ -22,9 +22,10 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Protection against seed crackers: every world has its own secret, so the same seed gives other land than in the official game. Keep `world/level.dat` private.
 - A render distance of 8 chunks
 - Chat, and messages when players join and leave
+- Survival: mining with tools, block drops, health, hunger, eating, damage from the world, death and respawn
 - Online mode: Mojang accounts are checked, traffic is encrypted and players have their skins
 
-Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Redstone, flowing water, blocks that drop as items, mobs, survival, commands and the other dimensions are not in this version.
+Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Redstone, flowing water, mobs, experience, fighting other players, status effects, commands and the other dimensions are not in this version.
 
 ## Build and start
 
@@ -34,6 +35,8 @@ You need Linux, [Blood](https://github.com/anomalyco/blood) 0.0.25, Clang 16 or 
     ./start.sh
 
 The first build downloads the Minecraft server from Mojang to get its data. The server listens on `127.0.0.1:25565`. Use `SEED=5 ./start.sh 25566` for another port and, in a new world, another seed.
+
+New players start in creative. `GAMEMODE=survival ./start.sh` (or `--gamemode survival`) has them start in survival instead; players who have played before keep their mode.
 
 ## Online mode
 
