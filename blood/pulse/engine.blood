@@ -31,6 +31,8 @@ pub trait Level {
     fn contents(level: Self, x: i32, y: i32, z: i32) -> u8
     /// Players who have the container there open.
     fn viewers(level: Self, x: i32, y: i32, z: i32) -> u64
+    /// The light of blocks and of the sky there.
+    fn light(level: Self, x: i32, y: i32, z: i32) -> (u8, u8)
 }
 
 /// The last state written to one block in this tick.
@@ -117,6 +119,19 @@ pub struct Engine {
     dragon_egg: u64
     /// From new to nearly broken.
     anvils: [u64; 3]
+    dirt: u16
+    snow: u64
+    bamboo: u64
+    cactus_flower: u64
+    cave_vines: u64
+    vine: u64
+    melon: u64
+    pumpkin: u64
+    melon_stem: u64
+    pumpkin_stem: u64
+    attached_melon: u64
+    attached_pumpkin: u64
+    opacity: Vec<u8>
     cobblestone: u64
     obsidian: u64
     basalt: u64
@@ -147,11 +162,18 @@ pub fn Engine.new(data: bloodmoon_data.Data) -> Engine {
     }
     let collision: Vec<u16> = []
     let sides: Vec<u8> = []
+    let opacity: Vec<u8> = []
     for state in data.states {
+        opacity.push(state.opacity)
         collision.push(state.collision)
         sides.push(state.sides)
     }
     Engine {
+        opacity, dirt: data.blocks[block_named(data, "dirt")].default_state, snow: maybe_named(data, "snow"),
+        bamboo: maybe_named(data, "bamboo"), cactus_flower: maybe_named(data, "cactus_flower"), cave_vines: maybe_named(data, "cave_vines"),
+        vine: maybe_named(data, "vine"), melon: maybe_named(data, "melon"), pumpkin: maybe_named(data, "pumpkin"),
+        melon_stem: maybe_named(data, "melon_stem"), pumpkin_stem: maybe_named(data, "pumpkin_stem"),
+        attached_melon: maybe_named(data, "attached_melon_stem"), attached_pumpkin: maybe_named(data, "attached_pumpkin_stem"),
         shapes, collision, sides, random: 0x2545F4914F6CDD1D, blocks: Queue.new(), fluids: Queue.new(),
         water_block: maybe_named(data, "water"), lava_block: maybe_named(data, "lava"),
         soul_soil: block_named(data, "soul_soil"), blue_ice: block_named(data, "blue_ice"),
@@ -184,6 +206,10 @@ fn Engine.touch(mut e: Engine, p: placing.Pos) {
 
 fn level_state<L: Level>(level: L, p: placing.Pos) -> Option<u16> {
     level.state(p.x, p.y, p.z)
+}
+
+fn level_light<L: Level>(level: L, p: placing.Pos) -> (u8, u8) {
+    level.light(p.x, p.y, p.z)
 }
 
 fn Engine.inside(e: Engine, p: placing.Pos) -> bool {

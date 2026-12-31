@@ -27,6 +27,15 @@ struct Info {
     stops: bool
     /// The concrete block a powder turns into in water, 0 for every other block.
     hardens: u64
+    /// What random ticks do, one of the `growth` kinds.
+    grows: u8
+    /// The block a growing head leaves behind it, 0 for none.
+    stalk: u64
+    keeps_farmland: bool
+    fruit_soil: bool
+    holds_leaves: bool
+    /// Makes the grass under it snowy.
+    snowy: bool
 }
 
 fn what_of(name: str) -> What {
@@ -94,6 +103,10 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
     }
     let washed = tagged(data, "minecraft:washed_away_by_fluids")
     let stops = tagged(data, "minecraft:blocks_fluid_flow")
+    let farm = tagged(data, "minecraft:maintains_farmland")
+    let soil = tagged(data, "minecraft:supports_stem_fruit")
+    let logs = tagged(data, "minecraft:prevents_nearby_leaf_decay")
+    let snow = tagged(data, "minecraft:snow")
     let out: Vec<Info> = []
     for block in data.blocks {
         let instrument: u16 = 0
@@ -112,6 +125,10 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
         out.push(Info {
             holds, stops: stops.contains(block.name),
             hardens: if block.name.ends_with("_concrete_powder") { block_named(data, block.name.replace("_powder", "")) } else { 0 },
+            grows: grows_of(block.name),
+            stalk: if block.name == "kelp" || block.name.ends_with("_vines") { block_named(data, "${block.name}_plant") } else { 0 },
+            keeps_farmland: farm.contains(block.name), fruit_soil: soil.contains(block.name),
+            holds_leaves: logs.contains(block.name), snowy: snow.contains(block.name),
             what: what_of(block.name),
             reaction: block.piston,
             unbreakable: block.hardness < 0.0,

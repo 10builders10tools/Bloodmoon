@@ -31,6 +31,12 @@ fn Engine.on_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, stat
 fn Engine.shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, dir: u8, neighbor: u16) -> u16 {
     e.fluid_shape(p, state, neighbor)
     if e.is_liquid(state) { return state }
+    let grows = e.info[e.rules.block(state)].grows
+    if grows == LEAVES { e.leaf_shape(p, state, neighbor) }
+    if grows == ATTACHED_STEM {
+        let next = e.stem_shape(state, dir, neighbor)
+        if next != state { return next }
+    }
     match e.what(state) {
         .Falling => {
             if e.concrete_of(state) is .Some(hard) && e.water_touches(l, p) { return hard }
@@ -104,6 +110,10 @@ fn Engine.on_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: 
 }
 
 fn Engine.on_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if e.info[e.rules.block(state)].grows == LEAVES {
+        e.leaf_tick(l, p, state)
+        return
+    }
     match e.what(state) {
         .Falling => e.fall_tick(l, p, state),
         .Repeater => e.repeater_tick(l, p, state),

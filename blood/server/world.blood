@@ -57,6 +57,8 @@ pub struct World {
     items: ItemRules,
     boxes: Boxes,
     ground: Ground,
+    /// Where the next random tick falls, vanilla's `randValue`.
+    random_at: u32,
     /// The entity type of a falling block.
     falling_kind: i32,
     survival: SurvivalData,
@@ -90,7 +92,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
         if data.entities[i].name == "falling_block" { falling_kind = i.to_u32().to_i32() }
     }
     World {
-        falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -134,6 +136,10 @@ impl pulse.Level for Seen {
     fn state(level: Seen, x: i32, y: i32, z: i32) -> Option<u16> { level.light.block(x, y, z) }
     fn contents(level: Seen, x: i32, y: i32, z: i32) -> u8 { container_signal(level, (x, y, z)) }
     fn viewers(level: Seen, x: i32, y: i32, z: i32) -> u64 { level.boxes.viewers.lookup(box_key((x, y, z))) ?? 0 }
+    // over the top of the world the sky is all there is
+    fn light(level: Seen, x: i32, y: i32, z: i32) -> (u8, u8) {
+        (level.light.light(solar.BLOCK, x, y, z) ?? 0, level.light.light(solar.SKY, x, y, z) ?? 15)
+    }
 }
 
 /// Writes what redstone changed to the world, and sends what else it did.
@@ -174,6 +180,7 @@ fn World.settle(mut w: World) {
 pub fn World.advance(mut w: World, players: Vec<Pose>) {
     w.pulse.scheduled_ticks(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
     w.settle()
+    w.random_ticks(players)
     // block changes go out before the events that move them
     w.flush_blocks()
     w.pulse.block_events(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
