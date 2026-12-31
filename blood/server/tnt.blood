@@ -1,0 +1,177 @@
+/// Primed TNT, as vanilla's `PrimedTnt`: it flies, its fuse runs down and it explodes. Saved and shown
+/// like falling blocks.
+// shortcut: cobwebs, slime and honey do not act on it, and no game rule turns it off.
+namespace server
+
+const TNT_FUSE: i32 = 80
+const TNT_SIZE: f64 = 0.98
+const TNT_RADIUS: f32 = 4.0
+const TNT_GRAVITY: f64 = 0.04
+/// Ticks between two positions sent.
+const TNT_SYNC: i32 = 10
+/// The fuse in its entity data.
+const DATA_FUSE: u8 = 8
+
+pub struct Tnt {
+    entity: i64,
+    x: f64,
+    y: f64,
+    z: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    ground: bool,
+    fuse: i32,
+    /// On disk as it is now.
+    kept: bool,
+    done: bool,
+    /// What the players who already see it have to hear.
+    news: Vec<std.bytes.Bytes>,
+}
+
+fn World.add_tnt(mut w: World, x: f64, y: f64, z: f64, speed: (f64, f64, f64), fuse: i32) {
+    let entity = w.ground.next
+    w.ground.next += 1
+    w.ground.tnt.push(Tnt { entity, x, y, z, vx: speed.0, vy: speed.1, vz: speed.2, ground: false, fuse, kept: false, done: false, news: [] })
+}
+
+/// A primed TNT in the cell `at`, with vanilla's hop to a random side.
+fn World.prime(mut w: World, at: (i32, i32, i32), fuse: i32) {
+    let turn = w.ground.chance() * TURN
+    let (x, y, z) = (at.0.to_f64() + 0.5, at.1.to_f64(), at.2.to_f64() + 0.5)
+    w.add_tnt(x, y, z, (-std.f64.sin(turn) * 0.02, 0.2, -std.f64.cos(turn) * 0.02), fuse)
+    w.sound("entity.tnt.primed", x, y, z)
+}
+
+/// The fuse of one that another explosion set off.
+fn World.short_fuse(mut w: World) -> i32 { (w.ground.chance() * (TNT_FUSE / 4).to_i64().to_f64()).to_i64().to_i32() + TNT_FUSE / 8 }
+
+/// Lights the TNT block at `at`, if it is one.
+fn World.ignite_tnt(mut w: World, at: (i32, i32, i32)) -> bool {
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    if !w.pulse.ignite_tnt(seen, placing.Pos { x: at.0, y: at.1, z: at.2 }) { return false }
+    w.settle()
+    true
+}
+
+fn World.move_tnt(mut w: World, mut one: Tnt) {
+    one.vy -= TNT_GRAVITY
+    let half = TNT_SIZE / 2.0
+    let low: [f64; 3] = [one.x - half, one.y, one.z - half]
+    let high: [f64; 3] = [one.x + half, one.y + TNT_SIZE, one.z + half]
+    let want: [f64; 3] = [one.vx, one.vy, one.vz]
+    let got: [f64; 3] = [0.0, 0.0, 0.0]
+    let order: [u64; 3] = if one.vx * one.vx >= one.vz * one.vz { [1, 0, 2] } else { [1, 2, 0] }
+    for axis in order {
+        got[axis] = w.free(low, high, axis, want[axis])
+        low[axis] += got[axis]
+        high[axis] += got[axis]
+    }
+    let next = (one.x + got[0], one.y + got[1], one.z + got[2])
+    // The edge of the loaded land holds it.
+    if w.block(next.0.floor().to_i32(), 0, next.2.floor().to_i32()) is .None { return }
+    one.x = next.0
+    one.y = next.1
+    one.z = next.2
+    one.ground = want[1] < 0.0 && got[1] != want[1]
+    if got[0] != want[0] { one.vx = 0.0 }
+    if got[1] != want[1] { one.vy = 0.0 }
+    if got[2] != want[2] { one.vz = 0.0 }
+    one.vx = one.vx * AIR_DRAG
+    one.vy = one.vy * AIR_DRAG
+    one.vz = one.vz * AIR_DRAG
+    if one.ground {
+        one.vx = one.vx * 0.7
+        one.vy = one.vy * -0.5
+        one.vz = one.vz * 0.7
+    }
+}
+
+/// Ticks the TNT near players. Each explodes in its own turn, so it pushes those that come after.
+pub fn tick_tnt(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64, i64)>) {
+    if w.ground.tnt.is_empty() { return }
+    // what an explosion adds waits for the next tick
+    let count = w.ground.tnt.len()
+    for i in 0..count {
+        if w.ground.tnt[i].done { continue }
+        let one = std.mem.replace(mut w.ground.tnt[i], Tnt { entity: 0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, ground: false, fuse: 0, kept: true, done: true, news: [] })
+        let here = chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32())
+        let active = false
+        for c in near_to { active = active || near(here, c) }
+        if !active {
+            w.ground.tnt[i] = move one
+            continue
+        }
+        one.kept = false
+        w.move_tnt(mut one)
+        if chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32()) != here { w.touch(here) }
+        one.fuse -= 1
+        if one.fuse <= 0 {
+            w.touch(chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32()))
+            let blast = Blast { mob: -1, name: "", x: one.x, y: one.y + TNT_SIZE * 0.0625, z: one.z, radius: TNT_RADIUS, decay: false }
+            w.ground.tnt[i] = move one
+            w.ground.tnt[i].done = true
+            detonate(mut clients, mut w, blast)
+            continue
+        }
+        let (_, _, (vx, vy, vz)) = w.carried((one.x, one.y, one.z), (one.vx, one.vy, one.vz))
+        one.vx = vx
+        one.vy = vy
+        one.vz = vz
+        if one.fuse % TNT_SYNC == 0 { one.report() }
+        w.ground.tnt[i] = move one
+    }
+    let left: Vec<Tnt> = []
+    for one in move std.mem.replace(mut w.ground.tnt, []) {
+        if !one.done { left.push(move one) }
+    }
+    w.ground.tnt = move left
+}
+
+fn Tnt.report(mut one: Tnt) {
+    one.news.push(position_sync(one.entity, (one.x, one.y, one.z), one.ground))
+    one.news.push(motion(one.entity, (one.vx, one.vy, one.vz)))
+}
+
+fn Tnt.appear(one: Tnt, kind: i32) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let new = vascular.AddEntity {
+        entity_id: one.entity.to_i32(), uuid: vascular.Uuid { hi: 1, lo: one.entity.to_u64() }, kind, x: one.x, y: one.y, z: one.z,
+        velocity: vascular.Vec3 { x: one.vx, y: one.vy, z: one.vz }, pitch: 0, yaw: 0, head_yaw: 0, data: 0,
+    }
+    new.encode_out_play_add_entity(mut body)
+    body
+}
+
+/// The client counts the fuse down by itself from here.
+fn Tnt.lit(one: Tnt) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
+    vascular.put_var(mut body, one.entity.to_i32())
+    body.push_byte(DATA_FUSE)
+    put_varint(mut body, TYPE_VARINT)
+    vascular.put_var(mut body, one.fuse)
+    body.push_byte(DATA_END)
+    body
+}
+
+fn World.tnt_tag(w: World, one: Tnt) -> marrow.Tag {
+    let place: Vec<marrow.Tag> = [.Double(one.x), .Double(one.y), .Double(one.z)]
+    let speed: Vec<marrow.Tag> = [.Double(one.vx), .Double(one.vy), .Double(one.vz)]
+    let fields: Vec<marrow.Field> = [
+        field("id", .Str("${NAMESPACE}tnt")), field("Pos", .List(place)), field("Motion", .List(speed)), field("fuse", .Short(one.fuse.to_i16())),
+    ]
+    .Compound(fields)
+}
+
+/// Puts saved TNT of the chunk `at` back. `false` when the entity is something else.
+fn World.fill_tnt(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> bool {
+    if without_namespace(text_field(fields, "id")) != "tnt" { return false }
+    let .Some(place) = doubles(fields, "Pos") else { return true }
+    if (chunk_of(place.0), chunk_of(place.2)) != at { return true }
+    let speed = doubles(fields, "Motion") ?? (0.0, 0.0, 0.0)
+    w.add_tnt(place.0, place.1, place.2, speed, small_field(fields, "fuse"))
+    let last = w.ground.tnt.len() - 1
+    w.ground.tnt[last].kept = true
+    true
+}
