@@ -29,6 +29,11 @@ pub fn Engine.use_block<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, ya
         .Daylight => {
             let _ = e.set(l, p, e.rules.with_bool(state, placing.P_INVERTED, !e.rules.is(state, placing.P_INVERTED)), UPDATE_CLIENTS)
         },
+        // one that lost what it carries is cleared away
+        .MovingPiston => {
+            if e.moving.contains(placing.key(p)) { return false }
+            e.remove(l, p, false)
+        },
         _ => return false,
     }
     true
@@ -71,6 +76,7 @@ fn Engine.placed_by<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state:
     match e.what(state) {
         .Repeater => if e.input_signal(l, p, state) > 0 { e.schedule(p, block, 1, NORMAL) },
         .Comparator => if e.comparator_on(l, p, state) { e.schedule(p, block, 1, NORMAL) },
+        .Piston => e.piston_check(l, p, state),
         .Crafter => if e.rules.is(state, placing.P_TRIGGERED) { e.schedule(p, block, TRIGGER_DELAY, NORMAL) },
         _ => {},
     }
@@ -83,6 +89,12 @@ pub fn Engine.break_block<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) 
     if e.rules.is_air(old) || e.rules.flag(old, bloodmoon_data.FLAG_LIQUID) { return false }
     let partner = e.rules.chest_after(e.look(l), p, old)
     e.remove(l, p, false)
+    if e.what(old) == .MovingPiston {
+        // breaking a moving head takes the extended base behind it
+        let base = p.to(placing.opposite(e.rules.facing(old)))
+        let state = e.get(l, base)
+        if e.what(state) == .Piston && e.rules.is(state, placing.P_EXTENDED) { e.remove(l, base, false) }
+    }
     if partner is .Some(other) {
         let _ = e.set(l, placing.Pos { x: other.x, y: other.y, z: other.z }, other.state, UPDATE_ALL)
     }

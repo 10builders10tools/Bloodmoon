@@ -1,0 +1,263 @@
+/// Pistons, their heads and the blocks they carry.
+namespace pulse
+
+const EXTEND: u8 = 0
+const RETRACT: u8 = 1
+const DROP: u8 = 2
+/// Half blocks a moving block travels.
+const STEPS: u8 = 2
+
+/// A block on its way, vanilla's `PistonMovingBlockEntity`.
+@derive(Copy)
+pub struct Moving {
+    pub pos: placing.Pos
+    /// What it turns into.
+    pub state: u16
+    pub dir: u8
+    pub extending: bool
+    /// The piston's own head or base.
+    pub source: bool
+    /// In half blocks, now and one tick ago.
+    pub progress: u8
+    pub last: u8
+    ticked_at: u64
+    id: u64
+}
+
+fn Engine.piston_signal<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, facing: u8) -> bool {
+    for d in 0..6 {
+        let dir = d.to_u8()
+        if dir != facing && e.signal(l, p.to(dir), dir, true) > 0 { return true }
+    }
+    if e.signal(l, p, placing.DOWN, true) > 0 { return true }
+    // the block above too, which is quasi-connectivity
+    let above = p.to(placing.UP)
+    for d in 0..6 {
+        let dir = d.to_u8()
+        if dir != placing.DOWN && e.signal(l, above.to(dir), dir, true) > 0 { return true }
+    }
+    false
+}
+
+fn Engine.sticky_piston(e: Engine, state: u16) -> bool { e.rules.block(state) == e.sticky_block }
+
+fn Engine.piston_check<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let block = e.rules.block(state)
+    let facing = e.rules.facing(state)
+    let wanted = e.piston_signal(l, p, facing)
+    let extended = e.rules.is(state, placing.P_EXTENDED)
+    if wanted && !extended {
+        if e.plan_push(l, p, facing, true) is .Some(_) { e.block_event(p, block, EXTEND, facing) }
+    } else if !wanted && extended {
+        let far = p.to(facing).to(facing)
+        let ahead = e.get(l, far)
+        let action = RETRACT
+        if e.what(ahead) == .MovingPiston && e.rules.facing(ahead) == facing {
+            if e.moving.lookup(placing.key(far)) is .Some(m) {
+                if m.extending && (m.last == 0 || e.time == m.ticked_at || e.handling) { action = DROP }
+            }
+        }
+        e.block_event(p, block, action, facing)
+    }
+}
+
+fn Engine.piston_event<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, action: u8, param: u8) -> bool {
+    let facing = e.rules.facing(state)
+    let sticky = e.sticky_piston(state)
+    let wanted = e.piston_signal(l, p, facing)
+    let extended = e.rules.with_bool(state, placing.P_EXTENDED, true)
+    if wanted && action != EXTEND {
+        let _ = e.set(l, p, extended, UPDATE_CLIENTS)
+        return false
+    }
+    if !wanted && action == EXTEND { return false }
+    if action == EXTEND {
+        if !e.move_blocks(l, p, facing, true, sticky) { return false }
+        let _ = e.set(l, p, extended, UPDATE_ALL | UPDATE_MOVE_BY_PISTON)
+        return true
+    }
+    let head = p.to(facing)
+    e.finish_moving(l, head)
+    let moving = e.moving_state(facing, sticky)
+    let _ = e.set(l, p, moving, UPDATE_INVISIBLE | UPDATE_KNOWN_SHAPE | UPDATE_SKIP_SIDE_EFFECTS)
+    let base = e.rules.face_to(e.rules.default_state(e.rules.block(state)), if (param & 7) < 6 { param & 7 } else { placing.NORTH })
+    e.add_moving(p, base, facing, false, true)
+    e.update_neighbors(l, p, e.moving_piston)
+    e.neighbor_shapes(l, p, moving, UPDATE_CLIENTS, UPDATE_LIMIT)
+    if !sticky {
+        e.remove(l, head, false)
+        return true
+    }
+    let far = head.to(facing)
+    let ahead = e.get(l, far)
+    if e.what(ahead) == .MovingPiston {
+        if e.moving.lookup(placing.key(far)) is .Some(m) {
+            if m.dir == facing && m.extending {
+                e.finish_moving(l, far)
+                return true
+            }
+        }
+    }
+    let info = e.info[e.rules.block(ahead)]
+    if action == RETRACT && !e.rules.is_air(ahead) && e.pushable(l, far, ahead, placing.opposite(facing), false, facing)
+        && (info.reaction == 0 || info.what == .Piston) {
+        let _ = e.move_blocks(l, p, facing, false, sticky)
+    } else {
+        e.remove(l, head, false)
+    }
+    true
+}
+
+fn Engine.piston_type(e: Engine, state: u16, sticky: bool) -> u16 {
+    e.rules.with(state, placing.P_TYPE, if sticky { placing.V_STICKY } else { placing.V_NORMAL })
+}
+
+fn Engine.moving_state(e: Engine, facing: u8, sticky: bool) -> u16 {
+    e.piston_type(e.rules.face_to(e.rules.default_state(e.moving_piston), facing), sticky)
+}
+
+/// Vanilla `moveBlocks`, with its write and update order.
+fn Engine.move_blocks<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, dir: u8, extending: bool, sticky: bool) -> bool {
+    let head = p.to(dir)
+    if !extending && e.what(e.get(l, head)) == .PistonHead {
+        let _ = e.set(l, head, AIR, UPDATE_INVISIBLE | UPDATE_KNOWN_SHAPE | UPDATE_SKIP_SIDE_EFFECTS)
+    }
+    let .Some(plan) = e.plan_push(l, p, dir, extending) else { return false }
+    let states: Vec<u16> = []
+    for q in plan.moved { states.push(e.get(l, q)) }
+    let broken_states: Vec<u16> = []
+    let i = plan.broken.len()
+    while i > 0 {
+        i -= 1
+        let old = e.get(l, plan.broken[i])
+        broken_states.push(old)
+        e.out.push(Out.Broke { x: plan.broken[i].x, y: plan.broken[i].y, z: plan.broken[i].z, state: old })
+        let _ = e.set(l, plan.broken[i], AIR, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE)
+    }
+    let carried: u16 = UPDATE_INVISIBLE | UPDATE_MOVE_BY_PISTON | UPDATE_SKIP_SIDE_EFFECTS
+    let taken: Set<u64> = Set.new()
+    let j = plan.moved.len()
+    while j > 0 {
+        j -= 1
+        let target = plan.moved[j].to(plan.motion)
+        let _ = taken.insert(placing.key(target))
+        let _ = e.set(l, target, e.moving_state(dir, false), carried)
+        e.add_moving(target, states[j], dir, extending, false)
+    }
+    if extending {
+        let _ = taken.insert(placing.key(head))
+        let _ = e.set(l, head, e.moving_state(dir, sticky), carried)
+        let piston_head = e.piston_type(e.rules.face_to(e.rules.default_state(e.piston_head), dir), sticky)
+        e.add_moving(head, piston_head, dir, true, true)
+    }
+    let was: Map<u64, u16> = Map.new()
+    for k in 0..plan.moved.len() { was.insert(placing.key(plan.moved[k]), states[k]) }
+    let vacated: Vec<placing.Pos> = []
+    for q in java_order(plan.moved) {
+        if !taken.contains(placing.key(q)) { vacated.push(q) }
+    }
+    for q in vacated {
+        let _ = e.set(l, q, AIR, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE | UPDATE_MOVE_BY_PISTON)
+    }
+    for q in vacated {
+        e.indirect_shapes(l, q, was.lookup(placing.key(q)) ?? AIR, UPDATE_CLIENTS, UPDATE_LIMIT)
+        e.neighbor_shapes(l, q, AIR, UPDATE_CLIENTS, UPDATE_LIMIT)
+    }
+    for k in 0..broken_states.len() {
+        let q = plan.broken[plan.broken.len() - 1 - k]
+        let old = broken_states[k]
+        e.on_removed(l, q, old, false)
+        e.indirect_shapes(l, q, old, UPDATE_CLIENTS, UPDATE_LIMIT)
+        e.update_neighbors(l, q, e.rules.block(old))
+    }
+    let k = plan.moved.len()
+    while k > 0 {
+        k -= 1
+        e.update_neighbors(l, plan.moved[k], e.rules.block(states[k]))
+    }
+    if extending { e.update_neighbors(l, head, e.piston_head) }
+    true
+}
+
+fn Engine.add_moving(mut e: Engine, p: placing.Pos, state: u16, dir: u8, extending: bool, source: bool) {
+    e.next_id += 1
+    e.moving.insert(placing.key(p), Moving { pos: p, state, dir, extending, source, progress: 0, last: 0, ticked_at: 0, id: e.next_id })
+    e.carried.push((placing.key(p), e.next_id))
+    e.touch(p)
+}
+
+/// Vanilla `finalTick`: the block arrives at once.
+fn Engine.finish_moving<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    let .Some(m) = e.moving.lookup(placing.key(p)) else { return }
+    if m.last >= STEPS { return }
+    let _ = e.moving.remove(placing.key(p))
+    e.touch(p)
+    if e.what(e.get(l, p)) != .MovingPiston { return }
+    let new = if m.source { AIR } else { e.from_neighbors(l, p, m.state) }
+    let _ = e.set(l, p, new, UPDATE_ALL)
+    e.neighbor_changed(l, p, e.rules.block(new))
+}
+
+fn Engine.moving_tick<L: Level + Copy>(mut e: Engine, l: L, m: Moving) {
+    let now = m
+    now.ticked_at = e.time
+    now.last = m.progress
+    if m.progress < STEPS {
+        now.progress = m.progress + 1
+        e.moving.insert(placing.key(m.pos), now)
+        e.touch(m.pos)
+        return
+    }
+    let _ = e.moving.remove(placing.key(m.pos))
+    e.touch(m.pos)
+    if e.what(e.get(l, m.pos)) != .MovingPiston { return }
+    let new = e.from_neighbors(l, m.pos, m.state)
+    if e.rules.is_air(new) {
+        let _ = e.set(l, m.pos, m.state, UPDATE_INVISIBLE | UPDATE_KNOWN_SHAPE | UPDATE_MOVE_BY_PISTON | UPDATE_SKIP_SIDE_EFFECTS)
+        e.update_or_destroy(l, m.pos, m.state, new, UPDATE_ALL, UPDATE_LIMIT)
+    } else {
+        let dry = e.rules.with_bool(new, placing.P_WATER, false)
+        let _ = e.set(l, m.pos, dry, UPDATE_ALL | UPDATE_MOVE_BY_PISTON)
+        e.neighbor_changed(l, m.pos, e.rules.block(dry))
+    }
+}
+
+/// The blocks in motion go on, oldest first. Runs after the block events.
+pub fn Engine.move_tick<L: Level + Copy>(mut e: Engine, l: L) {
+    if e.carried.is_empty() { return }
+    let count = e.carried.len()
+    for i in 0..count {
+        let (at, id) = e.carried[i]
+        if e.moving.lookup(at) is .Some(m) {
+            if m.id == id && e.loaded(l, m.pos) { e.moving_tick(l, m) }
+        }
+    }
+    let left: Vec<(u64, u64)> = []
+    for one in e.carried {
+        if e.moving.lookup(one.0) is .Some(m) {
+            if m.id == one.1 { left.push(one) }
+        }
+    }
+    e.carried = move left
+}
+
+/// The head belongs to a piston base or to a block still on its way.
+fn Engine.head_fits<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
+    let facing = e.rules.facing(state)
+    let base = e.get(l, p.to(placing.opposite(facing)))
+    e.fitting_base(state, base) || (e.what(base) == .MovingPiston && e.rules.facing(base) == facing)
+}
+
+fn Engine.fitting_base(e: Engine, head: u16, base: u16) -> bool {
+    e.what(base) == .Piston && e.sticky_piston(base) == (e.rules.get(head, placing.P_TYPE) == placing.V_STICKY)
+        && e.rules.is(base, placing.P_EXTENDED) && e.rules.facing(base) == e.rules.facing(head)
+}
+
+fn Engine.head_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, source: u64) {
+    if e.head_fits(l, p, state) { e.neighbor_changed(l, p.to(placing.opposite(e.rules.facing(state))), source) }
+}
+
+fn Engine.head_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: u16) {
+    let base = p.to(placing.opposite(e.rules.facing(old)))
+    if e.fitting_base(old, e.get(l, base)) { e.destroy(l, base, UPDATE_LIMIT) }
+}

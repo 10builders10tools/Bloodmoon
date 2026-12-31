@@ -16,6 +16,8 @@ fn Engine.on_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, stat
         .Dispenser => e.dispenser_neighbor(l, p, state),
         .Crafter => e.crafter_neighbor(l, p, state),
         .NoteBlock => e.note_neighbor(l, p, state),
+        .Piston => e.piston_check(l, p, state),
+        .PistonHead => e.head_neighbor(l, p, state, source),
         _ => {},
     }
 }
@@ -28,6 +30,7 @@ fn Engine.shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16
         .Repeater => e.repeater_shape(l, p, state, dir),
         .Comparator => if dir == placing.DOWN && !e.gate_supported(l, p) { AIR } else { state },
         .Observer => e.observer_shape(p, state, dir),
+        .PistonHead => if placing.opposite(dir) == e.rules.facing(state) && !e.head_fits(l, p, state) { AIR } else { state },
         .NoteBlock => if placing.axis(dir) == 0 { e.note_instrument(l, p, state) } else { state },
         _ => e.rules.shape(e.look(l), p, state, dir, neighbor),
     }
@@ -39,6 +42,9 @@ fn Engine.on_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state:
         .Repeater | .Comparator => e.gate_front(l, p, state),
         .Torch | .WallTorch => e.torch_updates(l, p, e.rules.block(state)),
         .Observer => e.observer_placed(l, p, state, old),
+        .Piston => {
+            if e.rules.block(old) != e.rules.block(state) && !e.moving.contains(placing.key(p)) { e.piston_check(l, p, state) }
+        },
         .Hopper => if e.rules.block(old) != e.rules.block(state) { e.hopper_check(l, p, state) },
         .CopperBulb => if e.rules.block(old) != e.rules.block(state) { e.bulb_check(l, p, state) },
         _ => {},
@@ -47,9 +53,13 @@ fn Engine.on_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state:
 
 /// Vanilla `affectNeighborsAfterRemoval`, which also runs when a block only changes its state.
 fn Engine.on_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: u16, moved: bool) {
-    // an observer sends its last pulse even when a piston takes it
+    // an observer sends its last pulse and a head takes its base even when a piston moves them
     if e.what(old) == .Observer {
         e.observer_removed(l, p, old)
+        return
+    }
+    if e.what(old) == .PistonHead {
+        e.head_removed(l, p, old)
         return
     }
     if moved { return }
@@ -88,7 +98,11 @@ fn Engine.entity_inside<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
 }
 
 fn Engine.on_event<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, action: u8, param: u8) -> bool {
-    e.what(state) == .NoteBlock
+    match e.what(state) {
+        .Piston => e.piston_event(l, p, state, action, param),
+        .NoteBlock => true,
+        _ => false,
+    }
 }
 
 fn Engine.indirect_shapes<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, flags: u16, limit: u16) {
@@ -102,6 +116,10 @@ fn Engine.is_rail(e: Engine, state: u16) -> bool {
 
 /// The block entity at `p` goes with its block.
 fn Engine.forget_entity(mut e: Engine, p: placing.Pos, old: u16) {
+    if e.what(old) == .MovingPiston {
+        let _ = e.moving.remove(placing.key(p))
+        e.touch(p)
+    }
     if e.what(old) == .Comparator {
         let _ = e.compared.remove(placing.key(p))
         e.touch(p)
