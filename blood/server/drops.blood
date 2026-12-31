@@ -143,8 +143,23 @@ fn World.touch(mut w: World, at: (i64, i64)) {
     }
 }
 
+/// What stands in a cell for collisions and how far off it is: a block on its way counts where it is now.
+fn World.solid_part(w: World, x: i32, y: i32, z: i32, state: u16) -> (u16, [f64; 3]) {
+    let off: [f64; 3] = [0.0, 0.0, 0.0]
+    if w.pulse.moving.len() == 0 { return (state, off) }
+    let .Some(m) = w.pulse.moving.lookup(placing.key(placing.Pos { x, y, z })) else { return (state, off) }
+    // shortcut: a base taking its head back counts as the head alone, add the base when something slips into it.
+    let forward: f64 = if (m.dir & 1) == 1 { 1.0 } else { -1.0 }
+    let done = m.progress.to_u32().to_f64() / 2.0
+    off[if m.dir < 2 { 1 } else if m.dir < 4 { 2 } else { 0 }] = forward * (if m.extending { done - 1.0 } else { 1.0 - done })
+    (w.pulse.moving_shape(m), off)
+}
+
 /// How far a box may move by `step` along `axis` until a block stops it.
-fn World.free(w: World, low: [f64; 3], high: [f64; 3], axis: u64, step: f64) -> f64 {
+fn World.free(w: World, low: [f64; 3], high: [f64; 3], axis: u64, step: f64) -> f64 { w.free_past(low, high, axis, step, true) }
+
+/// The same, with a choice whether blocks on their way stop it.
+fn World.free_past(w: World, low: [f64; 3], high: [f64; 3], axis: u64, step: f64, moving: bool) -> f64 {
     if step == 0.0 { return 0.0 }
     // Touching is no overlap.
     let slack = 0.0000001
@@ -161,10 +176,12 @@ fn World.free(w: World, low: [f64; 3], high: [f64; 3], axis: u64, step: f64) -> 
         for x in from[0]..to[0] + 1 {
             for z in from[2]..to[2] + 1 {
                 let .Some(state) = w.block(x, y, z) else { continue }
-                for id in w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()] {
+                let none: [f64; 3] = [0.0, 0.0, 0.0]
+                let (seen, off) = if moving { w.solid_part(x, y, z, state) } else { (state, none) }
+                for id in w.data.shape_lists[w.data.states[seen.to_u64()].collision.to_u64()] {
                     let b = w.data.shapes[id.to_u64()]
-                    let near: [f64; 3] = [x.to_f64() + b.min_x, y.to_f64() + b.min_y, z.to_f64() + b.min_z]
-                    let far: [f64; 3] = [x.to_f64() + b.max_x, y.to_f64() + b.max_y, z.to_f64() + b.max_z]
+                    let near: [f64; 3] = [x.to_f64() + off[0] + b.min_x, y.to_f64() + off[1] + b.min_y, z.to_f64() + off[2] + b.min_z]
+                    let far: [f64; 3] = [x.to_f64() + off[0] + b.max_x, y.to_f64() + off[1] + b.max_y, z.to_f64() + off[2] + b.max_z]
                     let beside = true
                     for i in 0..3u64 {
                         if i != axis { beside = beside && high[i] > near[i] + slack && low[i] < far[i] - slack }
@@ -187,11 +204,12 @@ fn World.blocked(w: World, low: [f64; 3], high: [f64; 3]) -> bool {
         for x in (low[0] + slack).floor().to_i32()..(high[0] - slack).floor().to_i32() + 1 {
             for z in (low[2] + slack).floor().to_i32()..(high[2] - slack).floor().to_i32() + 1 {
                 let .Some(state) = w.block(x, y, z) else { continue }
-                for id in w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()] {
+                let (seen, off) = w.solid_part(x, y, z, state)
+                for id in w.data.shape_lists[w.data.states[seen.to_u64()].collision.to_u64()] {
                     let b = w.data.shapes[id.to_u64()]
-                    if high[0] - slack > x.to_f64() + b.min_x && low[0] + slack < x.to_f64() + b.max_x
-                        && high[1] - slack > y.to_f64() + b.min_y && low[1] + slack < y.to_f64() + b.max_y
-                        && high[2] - slack > z.to_f64() + b.min_z && low[2] + slack < z.to_f64() + b.max_z { return true }
+                    if high[0] - slack > x.to_f64() + off[0] + b.min_x && low[0] + slack < x.to_f64() + off[0] + b.max_x
+                        && high[1] - slack > y.to_f64() + off[1] + b.min_y && low[1] + slack < y.to_f64() + off[1] + b.max_y
+                        && high[2] - slack > z.to_f64() + off[2] + b.min_z && low[2] + slack < z.to_f64() + off[2] + b.max_z { return true }
                 }
             }
         }
@@ -392,6 +410,8 @@ fn World.merge_items(mut w: World, due: Vec<u64>) {
 /// Moves and ages the items near players. The rest stands still, so its land can be saved and
 /// forgotten.
 pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
+    // blocks have just moved, so they push before anything sees them where they are now
+    w.shove_entities()
     w.ground.taken.clear()
     for i in 0..w.ground.tnt.len() { w.ground.tnt[i].news.clear() }
     // here and not in their own tick, which comes after a piston's push
@@ -434,8 +454,6 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     w.merge_items(due)
     w.sweep()
     w.tick_falling(centers)
-    // pistons moved in this tick, so their shove comes before the hoppers look
-    w.shove_entities()
     w.tick_hoppers(centers)
     w.tick_furnaces(centers)
     w.tick_crafters(centers)

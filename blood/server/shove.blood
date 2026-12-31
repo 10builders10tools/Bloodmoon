@@ -1,7 +1,6 @@
 /// What a block on its way does to the entities around it, as vanilla's `moveCollidedEntities` and
 /// `moveStuckEntities`. A player is left alone: their client moves them from the same block event.
-// shortcut: a block on its way holds nobody up between its pushes, so what rides one dips a little, and
-// honey carries only what has its middle over the block. Give `moving_piston` its shape for both.
+// shortcut: honey carries only what has its middle over the block, compare the whole box if that shows.
 namespace server
 
 /// The most one entity is moved along an axis in a tick, however many blocks push it.
@@ -42,7 +41,8 @@ fn overlaps(r: Ride, low: [f64; 3], high: [f64; 3]) -> bool {
 /// Moves a rider as far as the blocks let it.
 fn World.shift(w: World, mut r: Ride, axis: u64, step: f64) {
     let sum = std.num.clamp(r.moved[axis] + step, -SHOVE_MOST, SHOVE_MOST)
-    let got = w.free(r.low, r.high, axis, sum - r.moved[axis])
+    // not by blocks on their way, or the one that pushes would stop its own push
+    let got = w.free_past(r.low, r.high, axis, sum - r.moved[axis], false)
     r.moved[axis] += got
     r.low[axis] += got
     r.high[axis] += got

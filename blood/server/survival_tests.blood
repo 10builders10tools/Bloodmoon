@@ -1115,10 +1115,11 @@ fn push_with(mut w: World, facing: str, block: str) {
     put(mut w, front, state_of(w, block, []))
 }
 
-fn power_from_west(mut w: World) {
-    let power = state_of(w, "redstone_block", [])
+fn power_from_west(mut w: World) { set_west(mut w, state_of(w, "redstone_block", [])) }
+
+fn set_west(mut w: World, state: u16) {
     let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
-    let _ = w.pulse.set(seen, placing.Pos { x: 2, y: 1, z: 3 }, power, pulse.UPDATE_ALL)
+    let _ = w.pulse.set(seen, placing.Pos { x: 2, y: 1, z: 3 }, state, pulse.UPDATE_ALL)
     w.settle()
 }
 
@@ -1138,6 +1139,23 @@ test "a piston pushes mobs, items and TNT before the block it moves" {
         // past the block, which ends at 6
         assert m.x >= 6.0 + m.width / 2.0
         assert w.ground.items[0].x >= 6.0 && w.ground.tnt[0].x >= 6.0 + 0.49
+    }
+}
+
+test "an item on a piston rides it up and down" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        put(mut w, (3, 1, 3), state_of(w, "piston", [("facing", "up"), ("extended", "false")]))
+        w.drop(item(w, "diamond", 1), (3.5, 2.0, 3.5), (0.0, 0.0, 0.0), 100)
+        // lying still, just as high as the gap under the head's plate
+        pass_ticks(mut w, 40)
+        for turn in 0..6u64 {
+            let up = turn % 2 == 0
+            if up { power_from_west(mut w) } else { set_west(mut w, 0) }
+            pass_ticks(mut w, 12)
+            let y = if up { 3.0 } else { 2.0 }
+            assert std.f64.abs(w.ground.items[0].y - y) < 0.02
+        }
     }
 }
 
