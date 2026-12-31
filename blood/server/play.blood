@@ -311,7 +311,11 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
             .Click { click } => {
                 // The container may have been broken a moment ago.
                 check_window(mut c, mut w)
+                // Taking from a furnace's output pays for what it cooked.
+                let furnace: Option<(i32, i32, i32)> = if c.bag.parts.len() == 1 && w.is_furnace(c.bag.parts[0]) { .Some(c.bag.parts[0]) } else { .None }
+                let before = if furnace is .Some(at) { w.cooked(at) } else { 0 }
                 c.bag.click(mut w.boxes, click, w.items)
+                if furnace is .Some(at) && w.cooked(at) < before { w.pay_out(at, (c.pose.x, c.pose.y, c.pose.z)) }
                 w.contents_changed(c.bag.parts)
             },
             .Close { window } => if window == c.bag.window { close_window(mut c, mut w, false) },

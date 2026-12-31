@@ -45,7 +45,7 @@ pub enum GameMode { Survival, Creative }
 pub fn GameMode.id(m: GameMode) -> i32 { if m == .Survival { 0 } else { 1 } }
 
 @derive(Copy, Eq)
-pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow, Explosion, Kill }
+pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow, Explosion, Kill, Magic, Wither }
 
 /// Who did it, for the damage packet and the death message.
 pub struct Killer {
@@ -120,7 +120,23 @@ pub struct Vitals {
     step: f64,
     /// Health, food and whether saturation is gone, as the client knows them.
     told: Option<(f32, i32, bool)>,
-    told_air: (i32, bool),
+    told_air: (i32, u8),
+    effects: Vec<Effect>,
+    /// Hearts on top that damage takes first.
+    absorption: f32,
+    told_absorption: f32,
+    /// Speed, slowness, haste, fatigue and absorption levels as the client's attributes have them.
+    told_body: (i32, i32, i32, i32, i32),
+    xp_level: i32,
+    /// The way to the next level, from 0 to 1.
+    xp_progress: f32,
+    xp_total: i32,
+    /// Ticks until the next orb may be taken.
+    xp_delay: u8,
+    /// The tick the next level up may be heard at.
+    level_sound: u64,
+    /// The bar as the client knows it.
+    xp_told: Option<(i32, i32, u32)>,
 }
 
 pub fn Vitals.new() -> Vitals {
@@ -128,7 +144,8 @@ pub fn Vitals.new() -> Vitals {
         mode: .Creative, health: MAX_HEALTH, food: MAX_FOOD, saturation: 5.0, exhaustion: 0.0, food_timer: 0, air: MAX_AIR, fire: -FIRE_GRACE,
         fall: 0.0, at: .None, ground: true, sprinting: false, gliding: false, grace: LOAD_GRACE, cooldown: 0, last_hurt: 0.0, dead_ticks: 0,
         digging: Digging { active: false, at: (0, 0, 0), start: 0, delayed: false, delayed_at: (0, 0, 0), delayed_start: 0, stage: -1, face: 0 },
-        using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, false),
+        using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, 0), effects: [], absorption: 0.0, told_absorption: 0.0, told_body: (0, 0, 0, 0, 0),
+        xp_level: 0, xp_progress: 0.0, xp_total: 0, xp_delay: 0, level_sound: 0, xp_told: .None,
     }
 }
 
@@ -241,18 +258,23 @@ fn report(mut c: Conn) {
     }
     // The bubbles and the flames on the player's own screen.
     let air = c.vitals.air
-    let burning = c.vitals.fire > 0
-    if air != c.vitals.told_air.0 || burning != c.vitals.told_air.1 {
-        c.vitals.told_air = (air, burning)
+    let flags = c.vitals.flags()
+    let absorption = c.vitals.absorption
+    if air != c.vitals.told_air.0 || flags != c.vitals.told_air.1 || absorption != c.vitals.told_absorption {
+        c.vitals.told_air = (air, flags)
+        c.vitals.told_absorption = absorption
         let body = std.bytes.Bytes.new()
         vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
         vascular.put_var(mut body, c.entity.to_i32())
         body.push_byte(DATA_FLAGS)
         put_varint(mut body, TYPE_BYTE)
-        body.push_byte((if burning { FLAG_BURNING } else { 0 }) | (if c.pose.sneaking { FLAG_SNEAKING } else { 0 }))
+        body.push_byte(flags | (if c.pose.sneaking { FLAG_SNEAKING } else { 0 }))
         body.push_byte(DATA_AIR)
         put_varint(mut body, TYPE_VARINT)
         vascular.put_var(mut body, air)
+        body.push_byte(DATA_ABSORPTION)
+        put_varint(mut body, TYPE_FLOAT)
+        body.push_u32_be(absorption.to_bits())
         body.push_byte(DATA_END)
         send(mut c, body)
     }
@@ -339,16 +361,17 @@ fn start_using(mut c: Conn, w: World, hand: i32) {
     c.vitals.using = .Some(Using { hand, slot: c.bag.hand_slot(hand), item: s.item, left: ticks })
 }
 
-// shortcut: the effects of golden apples, rotten flesh and the like need status effects.
+// shortcut: chorus fruit does not move its eater.
 fn finish_using(mut c: Conn, mut w: World, using: Using) {
     let item = using.item
+    let used = c.bag.held(using.hand)
     if w.data.items[item].food {
         c.vitals.eat(w.data.items[item].nutrition.to_i32(), w.data.items[item].saturation)
     }
     send(mut c, entity_event(c.entity, USED_EVENT))
     gulp(c, mut w, item)
     if w.data.items[item].food { w.burp((c.pose.x, c.pose.y, c.pose.z), c.entity) }
-    if c.vitals.mode != .Survival { return }
+    if c.vitals.mode != .Survival { return consume_effects(mut c, mut w, used) }
     let menu = c.bag.top()
     c.bag.menus[menu].stacks[using.slot].shrink(1)
     let leaves = ""
@@ -363,6 +386,8 @@ fn finish_using(mut c: Conn, mut w: World, using: Using) {
         }
     }
     c.bag.menus[menu].refresh(w.items.menus)
+    // Last: one that kills drops what is left after the drink.
+    consume_effects(mut c, mut w, used)
 }
 
 fn gulp(c: Conn, mut w: World, item: u64) {
@@ -518,6 +543,7 @@ fn type_name(cause: Cause) -> str {
         .Fall => "fall", .Drown => "drown", .Starve => "starve", .Lava => "lava", .InFire => "in_fire", .OnFire => "on_fire",
         .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world", .Player => "player_attack",
         .Mob => "mob_attack", .Cramming => "cramming", .Arrow => "arrow", .Explosion => "player_explosion", .Kill => "generic_kill",
+        .Magic => "magic", .Wither => "wither",
     }
 }
 
@@ -540,12 +566,14 @@ fn message_of(cause: Cause, fell: f64) -> (str, str) {
         .Arrow => ("death.attack.arrow", "was shot"),
         .Explosion => ("death.attack.explosion", "was blown up"),
         .Kill => ("death.attack.genericKill", "was killed"),
+        .Magic => ("death.attack.magic", "was killed by magic"),
+        .Wither => ("death.attack.wither", "withered away"),
     }
 }
 
 /// The damage types vanilla's `bypasses_armor` tag lists.
 fn ignores_armor(cause: Cause) -> bool {
-    cause == .Fall || cause == .Drown || cause == .Starve || cause == .OnFire || cause == .InWall || cause == .Void || cause == .Cramming || cause == .Kill
+    cause == .Fall || cause == .Drown || cause == .Starve || cause == .OnFire || cause == .InWall || cause == .Void || cause == .Cramming || cause == .Kill || cause == .Magic || cause == .Wither
 }
 
 /// Armor points and protection enchantments take their share, as vanilla's `CombatRules`.
@@ -595,6 +623,8 @@ pub fn hurt(mut c: Conn, mut w: World, cause: Cause, amount: f32) {
 /// Vanilla's `hurtServer`. `false` when nothing came of it.
 pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<Killer>) -> bool {
     if c.vitals.mode != .Survival || c.vitals.dead() || !ready(c, w) || amount <= 0.0 { return false }
+    let burns = cause == .Lava || cause == .InFire || cause == .OnFire || cause == .HotFloor
+    if burns && c.vitals.level(FIRE_RESISTANCE) > 0 { return false }
     let cooldown = c.vitals.cooldown
     let last = c.vitals.last_hurt
     let .Some((part, full)) = soak(mut cooldown, mut last, amount) else { return false }
@@ -602,6 +632,13 @@ pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<
     c.vitals.last_hurt = last
     let taken = part
     taken = absorb(mut c, mut w, cause, taken)
+    if cause != .Void && cause != .Kill && cause != .Starve {
+        taken = taken * std.num.max(25 - 5 * c.vitals.level(RESISTANCE), 0).to_f64().to_f32() / 25.0
+    }
+    // The hearts on top go first.
+    let soaked = std.f32.min(taken, c.vitals.absorption)
+    c.vitals.absorption -= soaked
+    taken -= soaked
     let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player || cause == .Mob || cause == .Arrow || cause == .Explosion { 0.1 } else { 0.0 }
     if taken > 0.0 {
         c.vitals.exhaust(tiring)
@@ -685,6 +722,9 @@ fn die(mut c: Conn, mut w: World, cause: Cause, by: Option<Killer>) {
     event(mut c, mut w, DEATH_EVENT)
     stop_digging(mut c, mut w)
     drop_everything(mut c, mut w)
+    drop_experience(mut c, mut w)
+    c.vitals.effects.clear()
+    c.vitals.absorption = 0.0
     c.vitals.using = .None
     c.vitals.fire = -FIRE_GRACE
     c.vitals.fall = 0.0
@@ -739,7 +779,8 @@ fn land(mut c: Conn, mut w: World, p: Pose) {
     let share = if name == "hay_block" || name == "honey_block" { 0.2 }
         else if (name == "slime_block" && !p.sneaking) || name == "powder_snow" { 0.0 }
         else { 1.0 }
-    let damage = ((distance + 0.000001 - SAFE_FALL) * share).floor()
+    let safe = SAFE_FALL + c.vitals.level(JUMP_BOOST).to_f64()
+    let damage = ((distance + 0.000001 - safe) * share).floor()
     // shortcut: only survival players trample, as only they reach here; creative ones also do in vanilla.
     w.trample(p.x, p.y, p.z, c.vitals.fall, 2.0 * HALF_WIDTH, HEIGHT_STANDING)
     if damage > 0.0 { hurt(mut c, mut w, .Fall, damage.to_f32()) }
@@ -786,7 +827,7 @@ fn travel(mut c: Conn, mut w: World, p: Pose, ground: bool, placed: bool) {
         c.vitals.exhaust((0.1 * flat * 0.01).to_f32())
     }
     if dy < 0.0 { c.vitals.fall -= dy }
-    if around.water { c.vitals.fall = 0.0 }
+    if around.water || c.vitals.level(SLOW_FALLING) > 0 || c.vitals.level(LEVITATION) > 0 { c.vitals.fall = 0.0 }
     if around.lava { c.vitals.fall = c.vitals.fall * 0.5 }
     // Gliding slowly forgives, as with vanilla's elytra.
     if c.vitals.gliding && dy > -0.5 && c.vitals.fall > 1.0 { c.vitals.fall = 1.0 }
@@ -830,7 +871,8 @@ fn breathe_and_burn(mut c: Conn, mut w: World) {
     let eye = p.y + (if p.sneaking { SNEAKING_EYES } else { EYES })
     if w.in_wall(p) { hurt(mut c, mut w, .InWall, 1.0) }
     let bubbles = w.name_at(p.x.floor().to_i32(), eye.floor().to_i32(), p.z.floor().to_i32()) == "bubble_column"
-    if w.point_in(p.x, eye, p.z, WATER) && !bubbles {
+    let breathes = c.vitals.level(WATER_BREATHING) > 0 || c.vitals.level(CONDUIT_POWER) > 0
+    if w.point_in(p.x, eye, p.z, WATER) && !bubbles && !breathes {
         let head = c.bag.menus[c.bag.top()].stacks[FIRST_ARMOR + 3].dup()
         let extra = w.survival.level(head, "respiration")
         if extra == 0 || w.ground.chance() < 1.0 / (extra + 1).to_f64() { c.vitals.air -= 1 }
@@ -873,6 +915,9 @@ pub fn survive(mut c: Conn, mut w: World) {
         return
     }
     tick_using(mut c, mut w)
+    tick_effects(mut c, mut w)
+    if c.vitals.dead() { return report(mut c) }
+    tell_body(mut c)
     // Creative players hit too, so these come before the rest is skipped.
     let held = c.bag.held(0)
     let weapon = if held.is_empty() { 0 } else { held.item }
@@ -880,7 +925,7 @@ pub fn survive(mut c: Conn, mut w: World) {
     c.vitals.weapon = weapon
     let loading = !ready(c, w)
     if loading { c.vitals.grace = std.num.max(c.vitals.grace - 1, 0) }
-    if c.vitals.mode != .Survival { return }
+    if c.vitals.mode != .Survival { return report(mut c) }
     tick_digging(mut c, mut w)
     if loading { return }
     if c.vitals.cooldown > 0 { c.vitals.cooldown -= 1 }
@@ -916,6 +961,13 @@ pub fn dig_speed(c: Conn, w: World, state: u16) -> f32 {
     if speed > 1.0 {
         let efficiency = w.survival.level(held, "efficiency")
         if efficiency > 0 { speed += (efficiency * efficiency + 1).to_f64().to_f32() }
+    }
+    let haste = c.vitals.level(HASTE)
+    if haste > 0 { speed = speed * (1.0 + 0.2 * haste.to_f64().to_f32()) }
+    let tired = c.vitals.level(MINING_FATIGUE)
+    if tired > 0 {
+        let left: [f32; 4] = [0.3, 0.09, 0.0027, 0.00081]
+        speed = speed * left[std.num.min(tired - 1, 3).to_u32().to_u64()]
     }
     let eye = c.pose.y + (if c.pose.sneaking { SNEAKING_EYES } else { EYES })
     if w.point_in(c.pose.x, eye, c.pose.z, WATER) {
@@ -1065,7 +1117,10 @@ pub fn destroy(mut c: Conn, mut w: World, at: (i32, i32, i32)) {
     let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
     if !w.pulse.break_block(seen, placing.Pos { x: at.0, y: at.1, z: at.2 }) { return correct(mut c, w, at) }
     // Before the world shows the break, as tall plants look at their other half.
-    if survival && right { w.drop_loot(at, state, tool) }
+    if survival && right {
+        w.drop_loot(at, state, tool)
+        w.mined_experience(at, block.to_u64(), tool)
+    }
     // The other half of a door or plant drops only when the tool was right.
     let half = !property(w.data, state, "half").is_empty() || !property(w.data, state, "part").is_empty()
     if half && !(survival && right) { w.withheld = .Some(block) }
@@ -1090,12 +1145,20 @@ pub fn destroy(mut c: Conn, mut w: World, at: (i32, i32, i32)) {
 // ---- saving
 
 /// The player's state under vanilla's names.
+fn saved_effects(v: Vitals) -> Vec<marrow.Tag> {
+    let out: Vec<marrow.Tag> = []
+    for one in v.effects { out.push(effect_tag(one)) }
+    out
+}
+
 pub fn Vitals.fields(v: Vitals) -> Vec<marrow.Field> {
     [
         field("playerGameType", .Int(v.mode.id())), field("Health", .Float(v.health)), field("foodLevel", .Int(v.food)),
         field("foodSaturationLevel", .Float(v.saturation)), field("foodExhaustionLevel", .Float(v.exhaustion)),
         field("foodTickTimer", .Int(v.food_timer)), field("Air", .Short(std.num.clamp(v.air, -20, MAX_AIR).to_i64().to_i16())),
         field("Fire", .Short(std.num.clamp(v.fire, -FIRE_GRACE, 32000).to_i64().to_i16())), field("fall_distance", .Double(v.fall)),
+        field("XpLevel", .Int(v.xp_level)), field("XpP", .Float(v.xp_progress)), field("XpTotal", .Int(v.xp_total)),
+        field("AbsorptionAmount", .Float(v.absorption)), field("active_effects", .List(saved_effects(v))),
     ]
 }
 
@@ -1104,11 +1167,18 @@ pub fn Vitals.restore(mut v: Vitals, f: marrow.Field) {
         if f.name == "playerGameType" { v.mode = if n == 1 { .Creative } else { .Survival } }
         if f.name == "foodLevel" { v.food = std.num.clamp(n, 0, MAX_FOOD) }
         if f.name == "foodTickTimer" { v.food_timer = std.num.clamp(n, 0, 80) }
+        if f.name == "XpLevel" { v.xp_level = std.num.clamp(n, 0, MAX_LEVEL) }
+        if f.name == "XpTotal" { v.xp_total = std.num.max(n, 0) }
     } else if f.tag is .Float(n) {
         if !n.is_finite() { return }
+        if f.name == "AbsorptionAmount" { v.absorption = std.f32.clamp(n, 0.0, 1024.0) }
+        if f.name == "XpP" { v.xp_progress = std.f32.clamp(n, 0.0, 1.0) }
         if f.name == "Health" { v.health = std.f32.clamp(n, 0.0, MAX_HEALTH) }
         if f.name == "foodSaturationLevel" { v.saturation = std.f32.clamp(n, 0.0, 20.0) }
         if f.name == "foodExhaustionLevel" { v.exhaustion = std.f32.clamp(n, 0.0, 40.0) }
+    } else if f.tag is .List(list) {
+        if f.name != "active_effects" { return }
+        for one in list { if one is .Compound(fields) { v.restore_effect(fields) } }
     } else if f.tag is .Short(n) {
         if f.name == "Air" { v.air = std.num.clamp(n.to_i32(), -20, MAX_AIR) }
         if f.name == "Fire" { v.fire = std.num.clamp(n.to_i32(), -FIRE_GRACE, 32000) }

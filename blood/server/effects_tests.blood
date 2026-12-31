@@ -1,0 +1,124 @@
+namespace server
+
+/// A survival player on solid ground who can be hurt.
+fn standing(w: World) -> Client {
+    let client = joined(w, 3, "Ann", 1)
+    client.conn.vitals.mode = .Survival
+    client.conn.vitals.grace = 0
+    client.conn.pose.y = 0.0
+    client
+}
+
+fn elapse(mut c: Conn, mut w: World, ticks: u64) {
+    for _ in 0..ticks {
+        c.vitals.cooldown = 0
+        tick_effects(mut c, mut w)
+    }
+}
+
+test "the effect names are in the registry's order" {
+    provide { std.sys.Host } {
+        let ids = keyed_ids("../assets/effect.json")?
+        assert ids.len() == EFFECT_NAMES.len()
+        for i in 0..EFFECT_NAMES.len() { assert ids.lookup(EFFECT_NAMES[i]) == .Some(i) }
+        assert effect_id("minecraft:slow_falling") == .Some(SLOW_FALLING) && effect_id("conduit_power") == .Some(CONDUIT_POWER)
+    }
+}
+
+test "a weaker effect that lasts longer comes back when the stronger one ends" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let client = standing(w)
+        assert give_effect(mut client.conn, effect(SPEED, 0, 100))
+        assert give_effect(mut client.conn, effect(SPEED, 1, 20))
+        assert !give_effect(mut client.conn, effect(SPEED, 0, 50))
+        assert client.conn.vitals.level(SPEED) == 2
+        elapse(mut client.conn, mut w, 20)
+        assert client.conn.vitals.level(SPEED) == 1
+        assert client.conn.vitals.effect(SPEED) is .Some(left) && left.duration == 80
+        elapse(mut client.conn, mut w, 80)
+        assert client.conn.vitals.effects.is_empty()
+    }
+}
+
+test "poison stops at half a heart, wither does not, and absorption takes damage first" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let client = standing(w)
+        let _ = give_effect(mut client.conn, effect(POISON, 4, -1))
+        elapse(mut client.conn, mut w, 200)
+        assert client.conn.vitals.health == 1.0
+        let _ = clear_effects(mut client.conn)
+        let _ = give_effect(mut client.conn, effect(ABSORPTION, 0, 1000))
+        hurt(mut client.conn, mut w, .Magic, 3.0)
+        assert client.conn.vitals.health == 1.0 && client.conn.vitals.absorption == 1.0
+        client.conn.vitals.cooldown = 0
+        hurt(mut client.conn, mut w, .Magic, 1.0)
+        elapse(mut client.conn, mut w, 1)
+        // The effect goes with its hearts.
+        assert client.conn.vitals.effects.is_empty()
+        let _ = give_effect(mut client.conn, effect(WITHER, 1, 100))
+        elapse(mut client.conn, mut w, 40)
+        assert client.conn.vitals.dead() && client.conn.vitals.effects.is_empty()
+    }
+}
+
+test "food, potions, stew and milk do what their data says" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let client = standing(w)
+        consume_effects(mut client.conn, mut w, item(w, "enchanted_golden_apple", 1))
+        assert client.conn.vitals.level(REGENERATION) == 2 && client.conn.vitals.level(RESISTANCE) == 1
+        assert client.conn.vitals.level(FIRE_RESISTANCE) == 1 && client.conn.vitals.absorption == 16.0
+        assert !hurt_by(mut client.conn, mut w, .Lava, 4.0, .None)
+        consume_effects(mut client.conn, mut w, item(w, "milk_bucket", 1))
+        assert client.conn.vitals.effects.is_empty() && client.conn.vitals.absorption == 0.0
+        // A potion of leaping (8), no color, one custom effect: speed II for 100 ticks.
+        let drink = item(w, "potion", 1)
+        drink.patch.push(inventory.Component { name: "minecraft:potion_contents", removed: false, data: [1, 8, 0, 1, 0, 1, 100, 0, 1, 1, 0, 0] })
+        consume_effects(mut client.conn, mut w, drink)
+        assert client.conn.vitals.level(JUMP_BOOST) == 1 && client.conn.vitals.level(SPEED) == 2
+        // A broken one does nothing and breaks nothing.
+        let broken = item(w, "potion", 1)
+        broken.patch.push(inventory.Component { name: "minecraft:potion_contents", removed: false, data: [1, 250, 255, 255] })
+        consume_effects(mut client.conn, mut w, broken)
+        let stew = item(w, "suspicious_stew", 1)
+        stew.patch.push(inventory.Component { name: "minecraft:suspicious_stew_effects", removed: false, data: [1, 15, 100] })
+        consume_effects(mut client.conn, mut w, stew)
+        assert client.conn.vitals.level(15) == 1
+    }
+}
+
+test "effects are saved as they are and left out when they make no sense" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let client = standing(w)
+        let _ = give_effect(mut client.conn, effect(SPEED, 200, -1))
+        let _ = give_effect(mut client.conn, effect(ABSORPTION, 1, 300))
+        let back = Vitals.new()
+        for f in client.conn.vitals.fields() { back.restore(f) }
+        assert back.level(SPEED) == 201 && back.level(ABSORPTION) == 2 && back.absorption == 8.0 && back.effects.len() == 2
+        let bad: Vec<marrow.Field> = [field("id", .Str("minecraft:nothing")), field("duration", .Int(5))]
+        back.restore_effect(bad)
+        let over: Vec<marrow.Field> = [field("id", .Str("minecraft:haste")), field("duration", .Int(-7))]
+        back.restore_effect(over)
+        assert back.effects.len() == 2
+    }
+}
+
+test "the effect command gives and clears" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let clients: Map<i32, Client> = Map.new()
+        clients.insert(3, joined(w, 3, "Ann", 1))
+        typed(mut clients, mut w, -1, "effect give Ann minecraft:speed 10 2")
+        typed(mut clients, mut w, -1, "effect give Ann haste infinite")
+        typed(mut clients, mut w, -1, "effect give Ann nothing")
+        typed(mut clients, mut w, -1, "effect give Ann wither 0")
+        assert clients.get_view(3) is .Some(c) && c.conn.vitals.level(SPEED) == 3 && c.conn.vitals.level(HASTE) == 1 && c.conn.vitals.effects.len() == 2
+        typed(mut clients, mut w, -1, "effect clear Ann speed")
+        assert clients.get_view(3) is .Some(c2) && c2.conn.vitals.level(SPEED) == 0 && c2.conn.vitals.level(HASTE) == 1
+        typed(mut clients, mut w, -1, "effect clear Ann")
+        assert clients.get_view(3) is .Some(c3) && c3.conn.vitals.effects.is_empty()
+    }
+}

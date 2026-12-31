@@ -1,5 +1,4 @@
 /// Furnaces, blast furnaces and smokers: vanilla's `AbstractFurnaceBlockEntity`.
-// shortcut: no experience is kept or given for what was cooked, add it with experience.
 namespace server
 
 const INPUT: u64 = 0
@@ -29,9 +28,14 @@ pub struct Furnaces {
     list: Vec<Furnace>,
     /// Box key to place in `list`.
     index: Map<u64, u64>,
+    /// Box key to what was cooked and not yet paid: the recipe and how often.
+    used: Map<u64, Vec<(u64, u64)>>,
 }
 
-pub fn Furnaces.new() -> Furnaces { Furnaces { list: [], index: Map.new() } }
+/// Vanilla's name of a recipe in a furnace's `RecipesUsed`.
+fn recipe_id(name: str) -> str { "$NAMESPACE$name" }
+
+pub fn Furnaces.new() -> Furnaces { Furnaces { list: [], index: Map.new(), used: Map.new() } }
 
 fn cooker_of(o: Opens) -> inventory.Cooker {
     match o {
@@ -56,6 +60,7 @@ fn World.add_furnace(mut w: World, at: (i32, i32, i32)) {
 
 /// Another block took its place: nothing of the old fire carries over.
 fn World.reset_furnace(mut w: World, at: (i32, i32, i32)) {
+    w.pay_out(at, (at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5))
     let .Some(i) = w.furnaces.index.lookup(box_key(at)) else { return }
     w.furnaces.list[i] = Furnace { at, lit: 0, lit_total: 0, done: 0, total: 0, speed: 1, input: 0, recipe: NO_RECIPE }
 }
@@ -64,7 +69,11 @@ fn World.drop_furnaces(mut w: World) {
     let left: Vec<Furnace> = []
     w.furnaces.index = Map.new()
     for f in std.mem.replace(mut w.furnaces.list, []) {
-        if !w.is_furnace(f.at) { continue }
+        if !w.is_furnace(f.at) {
+            // Its land has gone, and what it owes with it: that is in the chunk's file.
+            let _ = w.furnaces.used.remove(box_key(f.at))
+            continue
+        }
         w.furnaces.index.insert(box_key(f.at), left.len())
         left.push(f)
     }
@@ -114,6 +123,16 @@ fn World.cook(mut w: World, f: Furnace) {
     }
     stacks[INPUT].shrink(1)
     w.boxes.items.insert(key, move stacks)
+    let used = w.furnaces.used.remove(key) ?? []
+    let found = false
+    for i in 0..used.len() {
+        if used[i].0 == f.recipe {
+            used[i] = (f.recipe, used[i].1 + 1)
+            found = true
+        }
+    }
+    if !found { used.push((f.recipe, 1)) }
+    w.furnaces.used.insert(key, move used)
 }
 
 /// One tick of one furnace. True when its items changed.
@@ -242,6 +261,11 @@ fn World.furnace_tag(w: World, at: (i32, i32, i32), mut fields: Vec<marrow.Field
     fields.push(field("cooking_time_spent", .Int(f.done.to_u32().to_i32())))
     fields.push(field("cooking_total_time", .Int(f.total.to_u32().to_i32())))
     fields.push(field("speed_multiplier", .Float(f.speed.to_u32().to_i32().to_f32())))
+    let used: Vec<marrow.Field> = []
+    if w.furnaces.used.get_view(box_key(at)) is .Some(list) {
+        for one in list { used.push(field(recipe_id(w.items.menus.recipes.cooking[one.0].name), .Int(std.num.min(one.1, 1000000).to_u32().to_i32()))) }
+    }
+    fields.push(field("RecipesUsed", .Compound(used)))
 }
 
 fn World.fill_furnace(mut w: World, at: (i32, i32, i32), fields: Vec<marrow.Field>) {
@@ -264,6 +288,15 @@ fn World.fill_furnace(mut w: World, at: (i32, i32, i32), fields: Vec<marrow.Fiel
         }
     }
     w.furnaces.list[i] = f
+    let used: Vec<(u64, u64)> = []
+    if marrow.find_field(fields, "RecipesUsed") is .Some(k) && fields[k].tag is .Compound(saved) {
+        for r in 0..w.items.menus.recipes.cooking.len() {
+            let count = saved_ticks_of(saved, recipe_id(w.items.menus.recipes.cooking[r].name))
+            if count > 0 { used.push((r, count)) }
+        }
+    }
+    let _ = w.furnaces.used.remove(box_key(at))
+    if !used.is_empty() { w.furnaces.used.insert(box_key(at), move used) }
 }
 
 fn saved_ticks_of(fields: Vec<marrow.Field>, name: str) -> u64 {

@@ -512,6 +512,7 @@ pub fn place_client(mut c: Conn) {
     send(mut c, position_packet(c.pose))
 
     send(mut c, health_packet(c.vitals))
+    send_effects(mut c)
 
     // Event 13 with no value: wait for the level chunks.
     let wait = packet(vascular.ID_OUT_PLAY_GAME_EVENT.to_i64().to_u64())

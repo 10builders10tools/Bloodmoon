@@ -58,6 +58,8 @@ pub fn attack(mut c: Conn, w: World, target: i32) {
         damage += t.attack_damage
         speed += t.attack_speed
     }
+    damage = std.f32.max(damage + (3 * c.vitals.level(STRENGTH) - 4 * c.vitals.level(WEAKNESS)).to_f64().to_f32(), 0.0)
+    speed = speed * (1.0 + 0.1 * c.vitals.level(HASTE).to_f64().to_f32()) * std.f32.max(1.0 - 0.1 * c.vitals.level(MINING_FATIGUE).to_f64().to_f32(), 0.0)
     let scale = attack_strength(c.vitals.attack_ticks, speed)
     let magic = scale * sharpness(w.survival.level(weapon, "sharpness"))
     let base = damage * (0.2 + scale * scale * 0.8)
@@ -67,7 +69,8 @@ pub fn attack(mut c: Conn, w: World, target: i32) {
     let feet = w.name_at(c.pose.x.floor().to_i32(), c.pose.y.floor().to_i32(), c.pose.z.floor().to_i32())
     let critical = full && c.vitals.fall > 0.0 && !c.vitals.ground && !climbs(feet) && !w.around(c.pose).water && !c.vitals.sprinting
     let total = (if critical { base * 1.5 } else { base }) + magic
-    let limit = WALK_SPEED * (if c.vitals.sprinting { SPRINT_BOOST } else { 1.0 }) * 2.5
+    let paced = std.f64.max(1.0 + 0.2 * c.vitals.level(SPEED).to_f64() - 0.15 * c.vitals.level(SLOWNESS).to_f64(), 0.0)
+    let limit = WALK_SPEED * paced * (if c.vitals.sprinting { SPRINT_BOOST } else { 1.0 }) * 2.5
     let sweeps = full && !critical && !lunge && c.vitals.ground && c.vitals.step < limit * limit
         && !weapon.is_empty() && tagged(w.data, "item", "minecraft:swords", weapon.item)
     let push = w.survival.level(weapon, "knockback").to_f64() / 2.0 + (if lunge { 0.5 } else { 0.0 })

@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.16"
+pub const VERSION: str = "0.0.19"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -34,6 +34,7 @@ struct Client {
 }
 
 /// The players mobs can see.
+// shortcut: monsters see invisible players as well as others, shorten their range for it.
 fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
     let out: Vec<Prey> = []
     for fd in clients.keys_view() {
@@ -45,6 +46,20 @@ fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
                 attackable: c.vitals.mode == .Survival && !c.vitals.dead(),
                 tempts: tempting(w.data, w.items.menus.items, c.bag.held(0), c.bag.held(1)),
             }) }
+        }
+    }
+    out
+}
+
+/// The players orbs fly to.
+fn drawn(clients: Map<i32, Client>) -> Vec<Drawn> {
+    let out: Vec<Drawn> = []
+    for fd in clients.keys_view() {
+        if clients.get_view(fd) is .Some(client) {
+            let c = client.conn
+            if c.state == .Play && !c.closing && !c.vitals.dead() {
+                out.push(Drawn { x: c.pose.x, y: c.pose.y, z: c.pose.z, eyes: if c.pose.sneaking { SNEAKING_EYES } else { EYES } })
+            }
         }
     }
     out
@@ -369,6 +384,7 @@ fn serve(
             world.advance(poses(clients))
             dress(mut clients, mut world)
             world.tick_items(centers(clients))
+            world.tick_orbs(drawn(clients))
             loop {
                 let .Ok(verdict) = verdicts.try_recv() else { break }
                 let Verdict { fd, entity, outcome } = move verdict

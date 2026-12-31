@@ -1,0 +1,424 @@
+/// Experience: the orbs on the ground, what a player has of it and where it comes from.
+namespace server
+
+const ORB_ID: str = "minecraft:experience_orb"
+/// The value in an orb's data.
+const DATA_ORB_VALUE: u8 = 8
+const ORB_SIZE: f64 = 0.5
+const ORB_GRAVITY: f64 = 0.03
+const ORB_LIFETIME: i32 = 6000
+/// How near a player draws an orb.
+const ORB_FOLLOW: f64 = 8.0
+/// Vanilla merges only orbs whose ids differ by a multiple of this, so that many stay.
+const ORB_GROUPS: i64 = 40
+const ORB_PICKUP_DELAY: u8 = 2
+const MAX_ORB_VALUE: i32 = 32767
+const MAX_ORB_COUNT: i32 = 1000000
+/// Far past any level earned, and the points for the next one still fit.
+const MAX_LEVEL: i32 = 100000000
+/// Ticks between two level up sounds.
+const LEVEL_SOUND_GAP: u64 = 100
+
+pub struct Orb {
+    entity: i64,
+    x: f64,
+    y: f64,
+    z: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    ground: bool,
+    age: i32,
+    value: i32,
+    /// How many orbs of this value are in the one.
+    count: i32,
+    /// On disk as it is now.
+    kept: bool,
+    told: (f64, f64, f64),
+    news: Vec<std.bytes.Bytes>,
+}
+
+/// Vanilla's sizes of orbs, the largest that is not more than `left`.
+fn orb_value(left: u64) -> u64 {
+    for size in [2477u64, 1237, 617, 307, 149, 73, 37, 17, 7, 3] { if left >= size { return size } }
+    1
+}
+
+/// Vanilla's `ExperienceOrb.award`.
+pub fn World.award(mut w: World, at: (f64, f64, f64), amount: u64) {
+    let left = amount
+    while left > 0 {
+        let value = orb_value(left)
+        left -= value
+        let group = (w.ground.chance() * ORB_GROUPS.to_f64()).to_i64()
+        let merged = false
+        for i in 0..w.ground.orbs.len() {
+            let one = w.ground.orbs[i]
+            if one.value.to_i64() != value.to_i64() || (one.entity - group) % ORB_GROUPS != 0 || one.count >= MAX_ORB_COUNT { continue }
+            if std.f64.abs(one.x - at.0) >= 0.75 || std.f64.abs(one.z - at.2) >= 0.75 || one.y >= at.1 + 0.5 || one.y + ORB_SIZE <= at.1 - 0.5 { continue }
+            w.ground.orbs[i].count += 1
+            w.ground.orbs[i].age = 0
+            w.ground.orbs[i].kept = false
+            merged = true
+            break
+        }
+        if merged { continue }
+        let speed: (f64, f64, f64) = ((w.ground.chance() * 0.2 - 0.1) * 2.0, w.ground.chance() * 0.4, (w.ground.chance() * 0.2 - 0.1) * 2.0)
+        w.add_orb(at, speed, value.to_u32().to_i32(), 1)
+    }
+}
+
+fn World.add_orb(mut w: World, at: (f64, f64, f64), speed: (f64, f64, f64), value: i32, count: i32) {
+    let entity = w.ground.next
+    w.ground.next += 1
+    w.ground.orbs.push(Orb {
+        entity, x: at.0, y: at.1, z: at.2, vx: speed.0, vy: speed.1, vz: speed.2, ground: false, age: 0, value, count,
+        kept: false, told: at, news: [],
+    })
+}
+
+/// Someone orbs fly to: where their feet are and how high their eyes.
+@derive(Copy)
+struct Drawn { x: f64, y: f64, z: f64, eyes: f64 }
+
+fn World.move_orb(mut w: World, mut one: Orb, players: Vec<Drawn>) {
+    // shortcut: the nearest player each tick, where vanilla stays with the first while they are near.
+    let target: Option<Drawn> = .None
+    let least = ORB_FOLLOW * ORB_FOLLOW
+    for p in players {
+        let far = (p.x - one.x) * (p.x - one.x) + (p.y - one.y) * (p.y - one.y) + (p.z - one.z) * (p.z - one.z)
+        if far <= least {
+            least = far
+            target = .Some(p)
+        }
+    }
+    // One that lies still looks for its floor only now and then.
+    if target is .None && one.ground && one.vx * one.vx + one.vz * one.vz <= 0.00001 && (one.age.to_i64() + one.entity) % 4 != 0 { return }
+    let half = ORB_SIZE / 2.0
+    let low: [f64; 3] = [one.x - half, one.y, one.z - half]
+    let high: [f64; 3] = [one.x + half, one.y + ORB_SIZE, one.z + half]
+    let inside = w.blocked(low, high)
+    let fluid = w.fluid(one.x.floor().to_i32(), (one.y + half).floor().to_i32(), one.z.floor().to_i32())
+    if fluid == LAVA {
+        one.vx = (w.ground.chance() - w.ground.chance()) * 0.2
+        one.vy = 0.2
+        one.vz = (w.ground.chance() - w.ground.chance()) * 0.2
+    } else if fluid != 0 {
+        one.vx = one.vx * WATER_DRAG
+        one.vy = std.num.min(one.vy + FLOAT_LIFT, FLOAT_SPEED)
+        one.vz = one.vz * WATER_DRAG
+    } else if !inside {
+        one.vy -= ORB_GRAVITY
+    }
+    if target is .Some(p) {
+        let (dx, dy, dz) = (p.x - one.x, p.y + p.eyes / 2.0 - one.y, p.z - one.z)
+        let length = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+        if length > 0.0001 {
+            let power = std.f64.clamp(1.0 - length / ORB_FOLLOW, 0.0, 1.0)
+            let pull = power * power * 0.1 / length
+            one.vx += dx * pull
+            one.vy += dy * pull
+            one.vz += dz * pull
+        }
+    } else if inside {
+        // shortcut: up and out, where vanilla picks the nearest open side.
+        one.vy = 0.1
+    }
+    let want: [f64; 3] = [one.vx, one.vy, one.vz]
+    let got: [f64; 3] = [0.0, 0.0, 0.0]
+    let order: [u64; 3] = if one.vx * one.vx >= one.vz * one.vz { [1, 0, 2] } else { [1, 2, 0] }
+    for axis in order {
+        got[axis] = if inside { want[axis] } else { w.free(low, high, axis, want[axis]) }
+        low[axis] += got[axis]
+        high[axis] += got[axis]
+    }
+    let next = (one.x + got[0], one.y + got[1], one.z + got[2])
+    // The edge of the loaded land holds it.
+    if w.block(next.0.floor().to_i32(), 0, next.2.floor().to_i32()) is .None { return }
+    if got[0] != 0.0 || got[1] != 0.0 || got[2] != 0.0 { one.kept = false }
+    one.x = next.0
+    one.y = next.1
+    one.z = next.2
+    let fall = want[1]
+    one.ground = fall < 0.0 && got[1] != fall
+    if got[0] != want[0] { one.vx = 0.0 }
+    if got[2] != want[2] { one.vz = 0.0 }
+    if got[1] != fall { one.vy = 0.0 }
+    let drag = AIR_DRAG
+    if one.ground {
+        let below = w.block(one.x.floor().to_i32(), (one.y - 0.999999).floor().to_i32(), one.z.floor().to_i32()) ?? 0
+        drag = drag * w.data.blocks[w.data.states[below.to_u64()].block.to_u64()].slipperiness.to_f64()
+    }
+    one.vx = one.vx * drag
+    one.vy = one.vy * drag
+    one.vz = one.vz * drag
+    // It bounces.
+    if one.ground && fall < -ORB_GRAVITY { one.vy = -fall * 0.4 }
+}
+
+/// Moves and ages the orbs near players. The rest stands still, as items do.
+pub fn World.tick_orbs(mut w: World, players: Vec<Drawn>) {
+    if w.ground.orbs.is_empty() { return }
+    let due: Vec<u64> = []
+    let gone = false
+    let old = std.mem.replace(mut w.ground.orbs, [])
+    for one in move old {
+        let orb = one
+        orb.news.clear()
+        let here = chunk_at(orb.x.floor().to_i32(), orb.z.floor().to_i32())
+        let active = false
+        for p in players { active = active || near(here, (chunk_of(p.x), chunk_of(p.z))) }
+        if active {
+            let landed = orb.ground
+            orb.age += 1
+            w.move_orb(mut orb, players)
+            let there = chunk_at(orb.x.floor().to_i32(), orb.z.floor().to_i32())
+            if there != here { w.touch(here) }
+            if orb.age >= ORB_LIFETIME || orb.y < (MIN_Y - 64).to_f64() {
+                orb.count = 0
+                w.touch(there)
+                gone = true
+            }
+            let (mx, my, mz) = (orb.x - orb.told.0, orb.y - orb.told.1, orb.z - orb.told.2)
+            let moved = mx * mx + my * my + mz * mz >= LEAST_MOVE
+            if moved && (orb.ground != landed || (orb.age.to_i64() + orb.entity) % ITEM_SYNC == 0 || (orb.age % 3 == 0 && !orb.ground)) {
+                orb.news.push(position_sync(orb.entity, (orb.x, orb.y, orb.z), orb.ground))
+                orb.news.push(motion(orb.entity, (orb.vx, orb.vy, orb.vz)))
+                orb.told = (orb.x, orb.y, orb.z)
+            }
+            if orb.count > 0 && orb.age % 20 == 1 { due.push(w.ground.orbs.len()) }
+        }
+        w.ground.orbs.push(move orb)
+    }
+    if w.merge_orbs(due) || gone { w.sweep_orbs() }
+}
+
+/// Puts orbs that touch and are worth the same into one. `true` when some are empty now.
+fn World.merge_orbs(mut w: World, due: Vec<u64>) -> bool {
+    if due.is_empty() { return false }
+    let groups: Map<i64, Vec<u64>> = Map.new()
+    for i in 0..w.ground.orbs.len() {
+        let one = w.ground.orbs[i]
+        let key = one.value.to_i64() * ORB_GROUPS + one.entity % ORB_GROUPS
+        let list = groups.remove(key) ?? []
+        list.push(i)
+        groups.insert(key, move list)
+    }
+    let any = false
+    for i in due {
+        if w.ground.orbs[i].count == 0 { continue }
+        let key = w.ground.orbs[i].value.to_i64() * ORB_GROUPS + w.ground.orbs[i].entity % ORB_GROUPS
+        let .Some(list) = groups.get_view(key) else { continue }
+        for k in list {
+            if k == i || w.ground.orbs[k].count == 0 || w.ground.orbs[i].count + w.ground.orbs[k].count > MAX_ORB_COUNT { continue }
+            let (a, b) = ((w.ground.orbs[i].x, w.ground.orbs[i].y, w.ground.orbs[i].z), (w.ground.orbs[k].x, w.ground.orbs[k].y, w.ground.orbs[k].z))
+            if std.f64.abs(a.0 - b.0) >= 1.0 || std.f64.abs(a.1 - b.1) >= 1.0 || std.f64.abs(a.2 - b.2) >= 1.0 { continue }
+            w.ground.orbs[i].count += w.ground.orbs[k].count
+            w.ground.orbs[i].age = std.num.min(w.ground.orbs[i].age, w.ground.orbs[k].age)
+            w.ground.orbs[i].kept = false
+            w.ground.orbs[k].count = 0
+            w.touch(chunk_at(b.0.floor().to_i32(), b.2.floor().to_i32()))
+            any = true
+        }
+    }
+    any
+}
+
+fn World.sweep_orbs(mut w: World) {
+    let left: Vec<Orb> = []
+    let old = std.mem.replace(mut w.ground.orbs, [])
+    for one in move old { if one.count > 0 { left.push(move one) } }
+    w.ground.orbs = move left
+}
+
+/// One orb every other tick, from those the player touches.
+pub fn World.collect_orbs(mut w: World, mut c: Conn) {
+    if c.vitals.xp_delay > 0 { c.vitals.xp_delay -= 1 }
+    if c.vitals.xp_delay > 0 || c.vitals.dead() { return }
+    let height = if c.pose.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+    let reach = HALF_WIDTH + 1.0 + ORB_SIZE / 2.0
+    for i in 0..w.ground.orbs.len() {
+        let one = w.ground.orbs[i]
+        if std.f64.abs(one.x - c.pose.x) >= reach || std.f64.abs(one.z - c.pose.z) >= reach { continue }
+        if one.y + ORB_SIZE <= c.pose.y - 0.5 || one.y >= c.pose.y + height + 0.5 || one.count <= 0 { continue }
+        c.vitals.xp_delay = ORB_PICKUP_DELAY
+        let body = std.bytes.Bytes.new()
+        let took = vascular.TakeItem { collected: one.entity.to_i32(), collector: c.entity.to_i32(), count: 1 }
+        took.encode_out_play_take_item_entity(mut body)
+        w.ground.taken.push((one.entity, move body))
+        let at = chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32())
+        let value = w.ground.orbs[i].value
+        w.ground.orbs[i].count -= 1
+        w.ground.orbs[i].kept = false
+        // The player's file and this land go to disk in one batch, so the orb is in one of them.
+        w.touch(at)
+        give_points(mut c, mut w, value.to_i64())
+        if w.ground.orbs[i].count == 0 { w.sweep_orbs() }
+        return
+    }
+}
+
+fn World.orb_appear(w: World, one: Orb) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let new = vascular.AddEntity {
+        entity_id: one.entity.to_i32(), uuid: vascular.Uuid { hi: 1, lo: one.entity.to_u64() }, kind: w.entity_type("experience_orb") ?? 0,
+        x: one.x, y: one.y, z: one.z, velocity: vascular.Vec3 { x: one.vx, y: one.vy, z: one.vz }, pitch: 0, yaw: 0, head_yaw: 0, data: 0,
+    }
+    new.encode_out_play_add_entity(mut body)
+    body
+}
+
+/// The value, which the client picks the orb's picture by.
+fn Orb.content(one: Orb) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
+    vascular.put_var(mut body, one.entity.to_i32())
+    body.push_byte(DATA_ORB_VALUE)
+    put_varint(mut body, TYPE_INT)
+    vascular.put_var(mut body, one.value)
+    body.push_byte(DATA_END)
+    body
+}
+
+/// An orb as it is saved with its chunk, under vanilla's names.
+fn orb_tag(one: Orb) -> marrow.Tag {
+    let place: Vec<marrow.Tag> = [.Double(one.x), .Double(one.y), .Double(one.z)]
+    let speed: Vec<marrow.Tag> = [.Double(one.vx), .Double(one.vy), .Double(one.vz)]
+    let fields: Vec<marrow.Field> = [
+        field("id", .Str(ORB_ID)), field("Pos", .List(place)), field("Motion", .List(speed)),
+        field("Value", .Short(one.value.to_i64().to_i16())), field("Count", .Int(one.count)),
+        field("Age", .Short(one.age.to_i64().to_i16())), field("Health", .Short(5)),
+    ]
+    .Compound(fields)
+}
+
+/// `false` when the entity is something else.
+fn World.fill_orb(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> bool {
+    if text_field(fields, "id") != ORB_ID { return false }
+    let .Some(place) = doubles(fields, "Pos") else { return true }
+    if (chunk_of(place.0), chunk_of(place.2)) != at { return true }
+    let value: i32 = 0
+    let age: i32 = 0
+    for f in fields {
+        if f.tag is .Short(n) {
+            if f.name == "Value" { value = std.num.clamp(n.to_i32(), 0, MAX_ORB_VALUE) }
+            if f.name == "Age" { age = std.num.clamp(n.to_i32(), 0, ORB_LIFETIME) }
+        }
+    }
+    if value == 0 { return true }
+    let count = std.num.clamp(marrow.int_field(fields, "Count") ?? 1, 1, MAX_ORB_COUNT)
+    w.add_orb(place, doubles(fields, "Motion") ?? (0.0, 0.0, 0.0), value, count)
+    let last = w.ground.orbs.len() - 1
+    w.ground.orbs[last].age = age
+    w.ground.orbs[last].kept = true
+    true
+}
+
+// ---- what a player has
+
+/// Vanilla's points from this level to the next.
+fn points_needed(level: i32) -> i32 {
+    if level >= 30 { 112 + (level - 30) * 9 } else if level >= 15 { 37 + (level - 15) * 5 } else { 7 + level * 2 }
+}
+
+/// Vanilla's `giveExperienceLevels`.
+fn give_levels(mut c: Conn, mut w: World, amount: i64) {
+    let level = c.vitals.xp_level.to_i64() + amount
+    if level < 0 {
+        level = 0
+        c.vitals.xp_progress = 0.0
+        c.vitals.xp_total = 0
+    }
+    c.vitals.xp_level = std.num.min(level, MAX_LEVEL.to_i64()).to_i32()
+    if amount > 0 && c.vitals.xp_level % 5 == 0 && c.vitals.level_sound < w.pulse.time {
+        c.vitals.level_sound = w.pulse.time + LEVEL_SOUND_GAP
+        w.sound("entity.player.levelup", c.pose.x, c.pose.y, c.pose.z)
+    }
+}
+
+/// Vanilla's `giveExperiencePoints`.
+pub fn give_points(mut c: Conn, mut w: World, amount: i64) {
+    c.vitals.xp_progress += amount.to_f64().to_f32() / points_needed(c.vitals.xp_level).to_f32()
+    c.vitals.xp_total = std.num.clamp(c.vitals.xp_total.to_i64() + amount, 0, 2147483647).to_i32()
+    while c.vitals.xp_progress < 0.0 {
+        let rest = c.vitals.xp_progress * points_needed(c.vitals.xp_level).to_f32()
+        if c.vitals.xp_level == 0 {
+            give_levels(mut c, mut w, -1)
+            c.vitals.xp_progress = 0.0
+            break
+        }
+        give_levels(mut c, mut w, -1)
+        c.vitals.xp_progress = 1.0 + rest / points_needed(c.vitals.xp_level).to_f32()
+    }
+    while c.vitals.xp_progress >= 1.0 && c.vitals.xp_level < MAX_LEVEL {
+        let rest = (c.vitals.xp_progress - 1.0) * points_needed(c.vitals.xp_level).to_f32()
+        give_levels(mut c, mut w, 1)
+        c.vitals.xp_progress = rest / points_needed(c.vitals.xp_level).to_f32()
+    }
+    c.vitals.xp_progress = std.f32.min(c.vitals.xp_progress, 1.0)
+}
+
+/// Sends the bar when it has changed.
+fn tell_experience(mut c: Conn) {
+    let now = (c.vitals.xp_level, c.vitals.xp_total, c.vitals.xp_progress.to_bits())
+    if c.vitals.xp_told is .Some(told) && told.0 == now.0 && told.1 == now.1 && told.2 == now.2 { return }
+    c.vitals.xp_told = .Some(now)
+    let body = std.bytes.Bytes.new()
+    vascular.Experience { progress: c.vitals.xp_progress, level: c.vitals.xp_level, total: c.vitals.xp_total }.encode_out_play_set_experience(mut body)
+    send(mut c, body)
+}
+
+/// Vanilla's death: seven points a level on the ground, a hundred at most, and nothing kept.
+fn drop_experience(mut c: Conn, mut w: World) {
+    w.award((c.pose.x, c.pose.y, c.pose.z), std.num.min(c.vitals.xp_level.to_i64() * 7, 100).to_u64())
+    c.vitals.xp_level = 0
+    c.vitals.xp_progress = 0.0
+    c.vitals.xp_total = 0
+}
+
+// ---- where it comes from
+
+/// What a mob leaves to the player who killed it, vanilla's `getBaseExperienceReward`.
+fn World.mob_reward(mut w: World, kind: Kind) -> u64 {
+    if !kind.monster() { return 1 + w.herd.below(3) }
+    // The skeleton's bow counts as equipment.
+    if kind == .Skeleton { 6 + w.herd.below(3) } else { 5 }
+}
+
+/// Least and most of what a block leaves when mined with the right tool and no silk touch.
+fn block_experience(name: str) -> (u64, u64) {
+    let ore = if name.starts_with("deepslate_") { name[10..name.len()].clone() } else { name.clone() }
+    if ore == "coal_ore" { (0, 2) }
+    else if ore == "diamond_ore" || ore == "emerald_ore" { (3, 7) }
+    else if ore == "lapis_ore" || ore == "nether_quartz_ore" { (2, 5) }
+    else if ore == "redstone_ore" { (1, 5) }
+    else if ore == "nether_gold_ore" { (0, 1) }
+    else if ore == "spawner" { (15, 43) }
+    else if ore == "sculk" { (1, 1) }
+    else if ore == "sculk_sensor" || ore == "calibrated_sculk_sensor" || ore == "sculk_catalyst" || ore == "sculk_shrieker" { (5, 5) }
+    else { (0, 0) }
+}
+
+fn World.mined_experience(mut w: World, at: (i32, i32, i32), block: u64, tool: inventory.Stack) {
+    let (least, most) = block_experience(w.data.blocks[block].name)
+    if most == 0 || w.survival.level(tool, "silk_touch") > 0 { return }
+    let amount = least + (w.ground.chance() * (most - least + 1).to_f64()).to_u64()
+    w.award((at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5), amount)
+}
+
+/// What is in the output slot of the furnace at `at`.
+fn World.cooked(w: World, at: (i32, i32, i32)) -> u64 {
+    if w.boxes.items.get_view(box_key(at)) is .Some(stacks) && stacks.len() == FURNACE_SLOTS && !stacks[OUTPUT].is_empty() { stacks[OUTPUT].count } else { 0 }
+}
+
+/// Gives out what the furnace kept for what it cooked, and forgets it.
+fn World.pay_out(mut w: World, at: (i32, i32, i32), to: (f64, f64, f64)) {
+    let .Some(used) = w.furnaces.used.remove(box_key(at)) else { return }
+    for one in used {
+        let value = w.items.menus.recipes.cooking[one.0].experience * one.1.to_f64()
+        let amount = value.floor()
+        if w.ground.chance() < value - amount { amount += 1.0 }
+        w.award(to, amount.to_u64())
+    }
+    let _ = w.boxes.changed.insert(box_key(at))
+}

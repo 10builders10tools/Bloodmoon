@@ -47,7 +47,8 @@ pub struct Look {
     pose: Pose,
     flying: bool,
     mode: GameMode,
-    burning: bool,
+    /// The shared entity flags: burning, invisible, glowing.
+    flags: u8,
     /// The hand with the item being eaten.
     using: Option<i32>,
     dead: bool,
@@ -95,7 +96,7 @@ fn Look.state(l: Look) -> std.bytes.Bytes {
     vascular.put_var(mut body, l.entity.to_i32())
     body.push_byte(DATA_FLAGS)
     put_varint(mut body, TYPE_BYTE)
-    body.push_byte((if l.pose.sneaking { FLAG_SNEAKING } else { 0 }) | (if l.burning { FLAG_BURNING } else { 0 }))
+    body.push_byte((if l.pose.sneaking { FLAG_SNEAKING } else { 0 }) | l.flags)
     body.push_byte(DATA_USING)
     put_varint(mut body, TYPE_BYTE)
     body.push_byte(if l.using is .Some(hand) { if hand == 0 { 1 } else { 3 } } else { 0 })
@@ -136,12 +137,12 @@ pub fn look_of(mut c: Conn, before: Option<view Look>, rules: ItemRules) -> Look
     for i in 0..4u64 { gear.push(c.bag.menus[top].stacks[FIRST_ARMOR + i].dup()) }
     let using: Option<i32> = .None
     if c.vitals.using is .Some(u) { using = .Some(u.hand) }
-    let l = Look { mode: c.vitals.mode, burning: c.vitals.fire > 0, using, dead: c.vitals.dead(), gone: c.vitals.dead() && c.vitals.dead_ticks >= DEATH_TICKS, entity: c.entity, uuid: uuid_of(c.uuid), name: c.name.clone(), skin: c.skin.clone(), pose: c.pose.clone(), flying: c.flying, gear, news: [] }
+    let l = Look { mode: c.vitals.mode, flags: c.vitals.flags(), using, dead: c.vitals.dead(), gone: c.vitals.dead() && c.vitals.dead_ticks >= DEATH_TICKS, entity: c.entity, uuid: uuid_of(c.uuid), name: c.name.clone(), skin: c.skin.clone(), pose: c.pose.clone(), flying: c.flying, gear, news: [] }
     let swung = std.mem.replace(mut c.swung, .None)
     let .Some(old) = before else { return l }
     let p = old.pose
     if p.x != l.pose.x || p.y != l.pose.y || p.z != l.pose.z || p.yaw != l.pose.yaw || p.pitch != l.pose.pitch { l.news.push(l.moved()) }
-    if p.sneaking != l.pose.sneaking || old.burning != l.burning || (old.using ?? -1) != (l.using ?? -1) { l.news.push(l.state()) }
+    if p.sneaking != l.pose.sneaking || old.flags != l.flags || (old.using ?? -1) != (l.using ?? -1) { l.news.push(l.state()) }
     let same = true
     for i in 0..GEAR { same = same && l.gear[i].count == old.gear[i].count && l.gear[i].same(old.gear[i]) }
     if !same { l.news.push(l.equipment(rules)) }

@@ -442,6 +442,8 @@ fn World.kill_mob(mut w: World, mut m: Mob) {
             w.drop(part, (m.x, m.y, m.z), speed, PICKUP_DELAY)
         }
     }
+    // Only for a player who had a hand in it.
+    if m.credit > 0 { w.award((m.x, m.y, m.z), w.mob_reward(m.kind)) }
     w.touch((chunk_of(m.x), chunk_of(m.z)))
 }
 

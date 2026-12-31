@@ -29,6 +29,11 @@ pub struct Traits {
     drink: bool,
     /// What is left after eating, empty for nothing.
     leaves: str,
+    /// Effects eating it may give, each with its chance.
+    gives: Vec<(Effect, f32)>,
+    /// Takes every effect away, or one of them.
+    clears: bool,
+    cures: Option<u64>,
     /// What it adds to an attack's damage and speed in the main hand.
     attack_damage: f32,
     attack_speed: f32,
@@ -40,7 +45,7 @@ pub struct Traits {
 }
 
 fn Traits.plain() -> Traits {
-    Traits { rules: [], tool: false, speed: 1.0, per_block: 1, armor: 0.0, toughness: 0.0, worn: .None, wears: false, eat: 0, eat_sound: -1, drink: false, leaves: "", attack_damage: 0.0, attack_speed: 0.0, per_attack: 0, pierces: false, knockback_resistance: 0.0 }
+    Traits { rules: [], tool: false, speed: 1.0, per_block: 1, armor: 0.0, toughness: 0.0, worn: .None, wears: false, eat: 0, eat_sound: -1, drink: false, leaves: "", gives: [], clears: false, cures: .None, attack_damage: 0.0, attack_speed: 0.0, per_attack: 0, pierces: false, knockback_resistance: 0.0 }
 }
 
 pub struct SurvivalData {
@@ -52,6 +57,8 @@ pub struct SurvivalData {
     /// Loot tables by block name, as they are on disk.
     loot: Map<str, std.bytes.Bytes>,
     /// Bare names by registry id.
+    /// The effects of each potion, by its id.
+    potions: Vec<Vec<Effect>>,
     enchantments: Vec<str>,
     damage_types: Map<str, u64>,
     transforms: Vec<Transform>,
@@ -60,7 +67,7 @@ pub struct SurvivalData {
 }
 
 pub fn SurvivalData.new() -> SurvivalData {
-    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), enchantments: [], damage_types: Map.new(), transforms: [], seeds: [] }
+    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), potions: [], enchantments: [], damage_types: Map.new(), transforms: [], seeds: [] }
 }
 
 /// A name, or a list of names.
@@ -89,6 +96,17 @@ fn armor_slot(name: str) -> Option<u64> {
     if name == "feet" { .Some(FIRST_ARMOR) } else if name == "legs" { .Some(FIRST_ARMOR + 1) }
     else if name == "chest" { .Some(FIRST_ARMOR + 2) } else if name == "head" { .Some(FIRST_ARMOR + 3) }
     else { .None }
+}
+
+/// A list of effects as the asset files write them.
+fn read_effects(list: std.json.DocNode) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    let all = list.elems()
+    while all.next(list) is .Some(one) {
+        let .Some(id) = effect_id(text_at(one, "id")) else { continue }
+        out.push(effect(id, float_at(one, "amplifier", 0.0).to_i32(), float_at(one, "duration", 0.0).to_i32()))
+    }
+    out
 }
 
 fn read_traits(parts: std.json.DocNode, sounds: Vec<str>) -> Traits {
@@ -145,6 +163,18 @@ fn read_traits(parts: std.json.DocNode, sounds: Vec<str>) -> Traits {
         for i in 0..sounds.len() {
             if sounds[i] == sound { t.eat_sound = i.to_u32().to_i32() }
         }
+        if c.get("on_consume_effects") is .Some(list) {
+            let all = list.elems()
+            while all.next(list) is .Some(one) {
+                let kind = text_at(one, "type")
+                if kind == "minecraft:clear_all_effects" { t.clears = true }
+                if kind == "minecraft:remove_effects" { t.cures = effect_id(text_at(one, "effects")) }
+                if kind == "minecraft:apply_effects" && one.get("effects") is .Some(effects) {
+                    let chance = float_at(one, "probability", 1.0)
+                    for gift in read_effects(effects) { t.gives.push((gift, chance)) }
+                }
+            }
+        }
     }
     if parts.get("minecraft:use_remainder") is .Some(r) { t.leaves = text_at(r, "id") }
     t
@@ -160,6 +190,15 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
         let .Some(id) = items.menus.items.find(field.key_str()) else { continue }
         if field.value.get("components") is .Some(parts) { out.traits.insert(id, read_traits(parts, data.sounds)) }
     }
+    let potions = std.json.Doc.new()
+    load(mut potions, "$assets/potion.json")?
+    let all = potions.root()
+    let entries = all.fields()
+    let listed: Map<u64, Vec<Effect>> = Map.new()
+    while entries.next(all) is .Some(one) {
+        if one.value.get("effects") is .Some(effects) { listed.insert(number(one.value, "id")?, read_effects(effects)) }
+    }
+    for id in 0..listed.len() { out.potions.push(listed.remove(id) ?? []) }
     let datapack = "$assets/datapack/data/minecraft"
     for block in data.blocks {
         let path = "$datapack/loot_table/blocks/${block.name}.json"

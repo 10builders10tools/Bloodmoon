@@ -30,6 +30,8 @@ fn command_list() -> Vec<(str, u8, str)> {
         ("setworldspawn", GAMEMASTER, "[<pos>]"), ("say", GAMEMASTER, "<message>"), ("seed", GAMEMASTER, ""),
         ("list", 0, ""), ("help", 0, "[<command>]"), ("op", ADMIN, "<targets>"), ("deop", ADMIN, "<targets>"),
         ("save-all", OWNER, ""), ("stop", OWNER, ""),
+        ("effect", GAMEMASTER, "(give|clear) <targets> [<effect>] [<seconds>|infinite] [<amplifier>] [<hideParticles>]"),
+        ("experience", GAMEMASTER, "(add|set|query) <target> [<amount>] [points|levels]"), ("xp", GAMEMASTER, "-> experience"),
     ]
 }
 
@@ -767,6 +769,126 @@ fn op(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, m
     }
 }
 
+fn experience(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) fails { Refused } {
+    let what = words[1].clone()
+    let targets = w.select_players(s, words[2])?
+    if what == "query" {
+        let kind = words[3].clone()
+        if targets.len() != 1 { fail turned_down("argument.player.toomany", [], "Only one player is allowed") }
+        if words.len() != 4 || (kind != "points" && kind != "levels") { fail turned_down("command.unknown.argument", [], "Incorrect argument for command") }
+        let fd = s.players[targets[0]].fd
+        let value: i32 = 0
+        if clients.get_view(fd) is .Some(client) {
+            let v = client.conn.vitals
+            value = if kind == "levels" { v.xp_level } else { (v.xp_progress * points_needed(v.xp_level).to_f32()).floor().to_i32() }
+        }
+        let name = s.players[targets[0]].name.clone()
+        out.push(told("commands.experience.query.$kind", [plain(name), plain("$value")], "$name has $value experience $kind"))
+        return
+    }
+    let adding = what == "add"
+    if !adding && what != "set" { fail turned_down("command.unknown.argument", [], "Incorrect argument for command") }
+    let amount = whole(words[3])?
+    let kind = if words.len() == 5 { words[4].clone() } else { "points" }
+    if kind != "points" && kind != "levels" { fail turned_down("command.unknown.argument", [], "Incorrect argument for command") }
+    if !adding && amount < 0 { fail turned_down("argument.integer.low", [plain("0"), plain("$amount")], "The amount must not be negative") }
+    let changed: Vec<str> = []
+    for i in targets {
+        let fd = s.players[i].fd
+        let .Some(client) = clients.remove(fd) else { continue }
+        let fits = true
+        if adding && kind == "points" {
+            give_points(mut client.conn, mut w, amount)
+        } else if adding {
+            give_levels(mut client.conn, mut w, amount)
+        } else if kind == "levels" {
+            client.conn.vitals.xp_level = std.num.min(amount, MAX_LEVEL.to_i64()).to_i32()
+        } else {
+            let needed = points_needed(client.conn.vitals.xp_level)
+            fits = amount < needed.to_i64()
+            if fits { client.conn.vitals.xp_progress = amount.to_f64().to_f32() / needed.to_f32() }
+        }
+        if fits {
+            w.keep(client.conn)
+            changed.push(s.players[i].name.clone())
+        }
+        clients.insert(fd, move client)
+    }
+    if changed.is_empty() { fail turned_down("commands.experience.set.points.invalid", [], "Cannot set more points than the level holds") }
+    w.save_soon = true
+    let n = changed.len()
+    let many = if n == 1 { "single" } else { "multiple" }
+    let who = if n == 1 { changed[0].clone() } else { "$n" }
+    out.push(done("commands.experience.$what.$kind.success.$many", [plain("$amount"), plain(who)], "$what $amount experience $kind: $who"))
+}
+
+fn effects(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<str>, mut out: Vec<Reply>) fails { Refused } {
+    let n = words.len()
+    let giving = words[1] == "give"
+    if !giving && words[1] != "clear" { fail turned_down("command.unknown.argument", [], "Incorrect argument for command") }
+    if (giving && n < 4) || (!giving && n > 4) { fail turned_down("command.unknown.argument", [], "Incorrect argument for command") }
+    let targets: Vec<u64> = []
+    if n > 2 {
+        targets = w.select_players(s, words[2])?
+    } else {
+        let .Some(me) = s.me() else { fail turned_down("permissions.requires.entity", [], "An entity is required to run this command here") }
+        targets.push(me)
+    }
+    let chosen: Option<u64> = .None
+    if n > 3 {
+        chosen = effect_id(words[3])
+        if chosen is .None { fail turned_down("argument.resource.not_found", [plain(words[3]), plain("minecraft:mob_effect")], "There is no effect '${words[3]}'") }
+    }
+    let new = effect(chosen ?? 0, 0, 600)
+    if giving {
+        if instant(new.id) { new.duration = 1 }
+        if n > 4 && words[4] == "infinite" {
+            new.duration = -1
+        } else if n > 4 {
+            let seconds = whole(words[4])?
+            if seconds < 1 || seconds > 1000000 { fail turned_down("argument.integer.big", [plain("1000000"), plain(words[4])], "Seconds are from 1 to 1000000") }
+            // An instant effect counts in ticks.
+            new.duration = (if instant(new.id) { seconds } else { seconds * 20 }).to_i32()
+        }
+        if n > 5 {
+            let amplifier = whole(words[5])?
+            if amplifier < 0 || amplifier > MAX_AMPLIFIER.to_i64() { fail turned_down("argument.integer.big", [plain("$MAX_AMPLIFIER"), plain(words[5])], "The amplifier is from 0 to 255") }
+            new.amplifier = amplifier.to_i32()
+        }
+        if n > 6 {
+            if words[6] != "true" && words[6] != "false" { fail turned_down("parsing.bool.invalid", [plain(words[6])], "Invalid boolean") }
+            new.particles = words[6] == "false"
+        }
+    }
+    let changed: Vec<str> = []
+    for i in targets {
+        let fd = s.players[i].fd
+        let .Some(client) = clients.remove(fd) else { continue }
+        let did = if giving { !client.conn.vitals.dead() && give_effect(mut client.conn, new) }
+            else if chosen is .Some(id) { remove_effect(mut client.conn, id) }
+            else { clear_effects(mut client.conn) }
+        if did {
+            w.keep(client.conn)
+            changed.push(s.players[i].name.clone())
+        }
+        clients.insert(fd, move client)
+    }
+    let what = if giving { "give" } else if chosen is .Some(_) { "clear.specific" } else { "clear.everything" }
+    if changed.is_empty() { fail turned_down("commands.effect.$what.failed", [], "The effects of the target did not change") }
+    w.save_soon = true
+    let count = changed.len()
+    let many = if count == 1 { "single" } else { "multiple" }
+    let who = if count == 1 { changed[0].clone() } else { "$count" }
+    let with: Vec<vascular.Text> = []
+    let line = "$what for $who"
+    if chosen is .Some(id) {
+        with.push(translated("effect.minecraft.${EFFECT_NAMES[id]}", []))
+        line = "$what ${EFFECT_NAMES[id]} for $who"
+    }
+    with.push(plain(who))
+    out.push(done("commands.effect.$what.success.$many", move with, line))
+}
+
 /// Runs one command line. What it says goes to `out`.
 fn execute(mut clients: Map<i32, Client>, mut w: World, s: Source, input: str, mut out: Vec<Reply>) needs { std.sys.Fs } fails { Refused } {
     let words: Vec<str> = []
@@ -810,6 +932,12 @@ fn execute(mut clients: Map<i32, Client>, mut w: World, s: Source, input: str, m
     } else if name == "op" || name == "deop" {
         if n != 2 { fail incomplete }
         op(mut clients, mut w, s, words, mut out)?
+    } else if name == "effect" {
+        if n < 2 || n > 7 { fail incomplete }
+        effects(mut clients, mut w, s, words, mut out)?
+    } else if name == "xp" || name == "experience" {
+        if n < 4 || n > 5 { fail incomplete }
+        experience(mut clients, mut w, s, words, mut out)?
     } else if name == "say" {
         if n < 2 { fail incomplete }
         let message = std.text.join(words[1..n].to_vec(), " ")
@@ -934,6 +1062,7 @@ const ARG_GAME_PROFILE: u64 = 18
 const ARG_GAMEMODE: u64 = 19
 const ARG_GREEDY: u64 = 20
 const ARG_INTEGER: u64 = 24
+const ARG_BOOL: u64 = 0
 const ARG_ITEM: u64 = 28
 const ARG_MESSAGE: u64 = 33
 const ARG_RESOURCE: u64 = 43
@@ -1033,6 +1162,42 @@ fn Tree.command(mut t: Tree, name: str, before: Vec<u64>) -> u64 {
         let at = t.arg("destination", ARG_ENTITY, [SINGLE], true, [])
         let targets = t.arg("targets", ARG_ENTITY, [ONLY_PLAYERS], false, [to, at])
         return t.word(name, false, [location, destination, targets])
+    }
+    if name == "effect" {
+        let mob_effect = std.bytes.Bytes.new()
+        put_varint(mut mob_effect, ARG_RESOURCE)
+        put_string(mut mob_effect, "minecraft:mob_effect")
+        let hide = t.arg("hideParticles", ARG_BOOL, [], true, [])
+        let amplifier = t.arg("amplifier", ARG_INTEGER, [3, 0, 0, 0, 0, 0, 0, 0, 255], true, [hide])
+        let seconds = t.arg("seconds", ARG_INTEGER, [3, 0, 0, 0, 1, 0, 15, 66, 64], true, [amplifier])
+        let ever_hide = t.arg("hideParticles", ARG_BOOL, [], true, [])
+        let ever_amplifier = t.arg("amplifier", ARG_INTEGER, [3, 0, 0, 0, 0, 0, 0, 0, 255], true, [ever_hide])
+        let infinite = t.word("infinite", true, [ever_amplifier])
+        let given = t.put(NODE_ARGUMENT | NODE_RUNS, [seconds, infinite], .None, "effect", mob_effect.clone())
+        let give_to = t.arg("targets", ARG_ENTITY, [ONLY_PLAYERS], false, [given])
+        let give = t.word("give", false, [give_to])
+        let cleared = t.put(NODE_ARGUMENT | NODE_RUNS, [], .None, "effect", mob_effect)
+        let clear_from = t.arg("targets", ARG_ENTITY, [ONLY_PLAYERS], true, [cleared])
+        let clear = t.word("clear", true, [clear_from])
+        return t.word(name, false, [clear, give])
+    }
+    if name == "experience" {
+        let points = t.word("points", true, [])
+        let levels = t.word("levels", true, [])
+        let added = t.arg("amount", ARG_INTEGER, [0], true, [points, levels])
+        let add_to = t.arg("target", ARG_ENTITY, [ONLY_PLAYERS], false, [added])
+        let add = t.word("add", false, [add_to])
+        // There is a least value, which is 0.
+        let exact = t.arg("amount", ARG_INTEGER, [1, 0, 0, 0, 0], true, [points, levels])
+        let set_to = t.arg("target", ARG_ENTITY, [ONLY_PLAYERS], false, [exact])
+        let set = t.word("set", false, [set_to])
+        let asked = t.arg("target", ARG_ENTITY, [ONLY_PLAYERS | SINGLE], false, [points, levels])
+        let query = t.word("query", false, [asked])
+        return t.word(name, false, [add, set, query])
+    }
+    if name == "xp" {
+        // Another name for `experience`, the node made just before.
+        return t.put(NODE_LITERAL | NODE_REDIRECT, [], .Some(before[before.len() - 1]), name, std.bytes.Bytes.new())
     }
     if name == "kill" {
         let targets = t.arg("targets", ARG_ENTITY, [0], true, [])
