@@ -1,0 +1,330 @@
+// Basic protocol types. Writers append to the caller's buffer; readers never trap on bad input.
+namespace vascular
+
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Uuid { hi: u64, lo: u64 }
+
+@derive(Copy, Show)
+pub struct Vec3 { x: f64, y: f64, z: f64 }
+
+const MAX_STRING: u64 = 32767
+const MAX_NBT_DEPTH: u32 = 512
+
+pub fn bad(r: std.bytes.Reader) -> Bad { Bad { at: r.pos() } }
+
+// Readers
+
+pub fn get_u8(mut r: std.bytes.Reader) -> u8 fails { Bad } {
+    let .Some(v) = r.u8() else { fail bad(r) }
+    v
+}
+
+pub fn get_i8(mut r: std.bytes.Reader) -> i8 fails { Bad } { get_u8(mut r)?.to_i8() }
+
+pub fn get_bool(mut r: std.bytes.Reader) -> bool fails { Bad } { get_u8(mut r)? != 0 }
+
+pub fn get_u16(mut r: std.bytes.Reader) -> u16 fails { Bad } {
+    let .Some(v) = r.u16_be() else { fail bad(r) }
+    v
+}
+
+pub fn get_i16(mut r: std.bytes.Reader) -> i16 fails { Bad } { get_u16(mut r)?.to_i16() }
+
+pub fn get_u32(mut r: std.bytes.Reader) -> u32 fails { Bad } {
+    let .Some(v) = r.u32_be() else { fail bad(r) }
+    v
+}
+
+pub fn get_i32(mut r: std.bytes.Reader) -> i32 fails { Bad } { get_u32(mut r)?.to_i32() }
+
+pub fn get_u64(mut r: std.bytes.Reader) -> u64 fails { Bad } {
+    let .Some(v) = r.u64_be() else { fail bad(r) }
+    v
+}
+
+pub fn get_i64(mut r: std.bytes.Reader) -> i64 fails { Bad } { get_u64(mut r)?.to_i64() }
+
+pub fn get_f32(mut r: std.bytes.Reader) -> f32 fails { Bad } { f32.from_bits(get_u32(mut r)?) }
+
+pub fn get_f64(mut r: std.bytes.Reader) -> f64 fails { Bad } { f64.from_bits(get_u64(mut r)?) }
+
+pub fn get_uuid(mut r: std.bytes.Reader) -> Uuid fails { Bad } {
+    let hi = get_u64(mut r)?
+    let lo = get_u64(mut r)?
+    Uuid { hi, lo }
+}
+
+pub fn get_var(mut r: std.bytes.Reader) -> i32 fails { Bad } {
+    loop (i: u32 = 0, value: u32 = 0) {
+        let b = get_u8(mut r)?
+        // The fifth byte may only hold the top four bits.
+        if i == 4 && (b & 240) != 0 { fail bad(r) }
+        let next = value | ((b & 127).to_u32() << (i * 7))
+        if (b & 128) == 0 { break next.to_i32() }
+        continue(i + 1, next)
+    }
+}
+
+pub fn get_varlong(mut r: std.bytes.Reader) -> i64 fails { Bad } {
+    loop (i: u32 = 0, value: u64 = 0) {
+        let b = get_u8(mut r)?
+        if i == 9 && (b & 254) != 0 { fail bad(r) }
+        let next = value | ((b & 127).to_u64() << (i * 7))
+        if (b & 128) == 0 { break next.to_i64() }
+        continue(i + 1, next)
+    }
+}
+
+// A var int that must be in 0..=max (enum ordinals).
+pub fn get_enum(mut r: std.bytes.Reader, max: i32) -> i32 fails { Bad } {
+    let v = get_var(mut r)?
+    if v < 0 || v > max { fail bad(r) }
+    v
+}
+
+// A list or array length. Every element takes at least one byte, so it can never exceed what is left.
+pub fn get_count(mut r: std.bytes.Reader, max: u64) -> u64 fails { Bad } {
+    let v = get_var(mut r)?
+    if v < 0 { fail bad(r) }
+    let n = v.to_u64()
+    if n > max || n > r.remaining() { fail bad(r) }
+    n
+}
+
+pub fn get_fixed(mut r: std.bytes.Reader, n: u64) -> Vec<u8> fails { Bad } {
+    let .Some(v) = r.take(n) else { fail bad(r) }
+    v.to_vec()
+}
+
+pub fn get_bytes(mut r: std.bytes.Reader, max: u64) -> Vec<u8> fails { Bad } {
+    let n = get_count(mut r, max)?
+    get_fixed(mut r, n)?
+}
+
+pub fn get_rest(mut r: std.bytes.Reader, max: u64) -> Vec<u8> fails { Bad } {
+    if r.remaining() > max { fail bad(r) }
+    get_fixed(mut r, r.remaining())?
+}
+
+pub fn skip_bytes(mut r: std.bytes.Reader, n: u64) fails { Bad } {
+    let .Some(_) = r.skip(n) else { fail bad(r) }
+}
+
+// The bound counts UTF-16 units, as vanilla does.
+pub fn get_str(mut r: std.bytes.Reader, max: u64) -> str fails { Bad } {
+    let n = get_count(mut r, max * 3)?
+    let .Some(raw) = r.take(n) else { fail bad(r) }
+    let s = try { std.text.from_utf8_slice(raw)? } catch { _ => { fail bad(r) } }
+    let units: u64 = 0
+    for c in s.chars() {
+        units += if c > 65535 { 2 } else { 1 }
+    }
+    if units > max { fail bad(r) }
+    s
+}
+
+// Writers
+
+pub fn put_u8(mut out: std.bytes.Bytes, v: u8) { out.push_byte(v) }
+
+pub fn put_i8(mut out: std.bytes.Bytes, v: i8) { out.push_byte(v.to_u8()) }
+
+pub fn put_bool(mut out: std.bytes.Bytes, v: bool) { out.push_byte(if v { 1 } else { 0 }) }
+
+pub fn put_u16(mut out: std.bytes.Bytes, v: u16) { out.push_u16_be(v) }
+
+pub fn put_i16(mut out: std.bytes.Bytes, v: i16) { out.push_u16_be(v.to_u16()) }
+
+pub fn put_i32(mut out: std.bytes.Bytes, v: i32) { out.push_u32_be(v.to_u32()) }
+
+pub fn put_i64(mut out: std.bytes.Bytes, v: i64) { out.push_u64_be(v.to_u64()) }
+
+pub fn put_f32(mut out: std.bytes.Bytes, v: f32) { out.push_u32_be(v.to_bits()) }
+
+pub fn put_f64(mut out: std.bytes.Bytes, v: f64) { out.push_u64_be(v.to_bits()) }
+
+pub fn put_uuid(mut out: std.bytes.Bytes, v: Uuid) {
+    out.push_u64_be(v.hi)
+    out.push_u64_be(v.lo)
+}
+
+pub fn put_var(mut out: std.bytes.Bytes, v: i32) {
+    let x = v.to_u32()
+    while x > 127 {
+        out.push_byte((x & 127).to_u8() | 128)
+        x = x >> 7
+    }
+    out.push_byte(x.to_u8())
+}
+
+pub fn put_varlong(mut out: std.bytes.Bytes, v: i64) {
+    let x = v.to_u64()
+    while x > 127 {
+        out.push_byte((x & 127).to_u8() | 128)
+        x = x >> 7
+    }
+    out.push_byte(x.to_u8())
+}
+
+pub fn var_len(v: i32) -> u64 {
+    let x = v.to_u32()
+    let n: u64 = 1
+    while x > 127 {
+        x = x >> 7
+        n += 1
+    }
+    n
+}
+
+pub fn put_count(mut out: std.bytes.Bytes, n: u64) { put_var(mut out, n.to_i32()) }
+
+pub fn put_bytes(mut out: std.bytes.Bytes, v: [u8]) {
+    put_count(mut out, v.len())
+    out.push_bytes(v)
+}
+
+pub fn put_str(mut out: std.bytes.Bytes, s: str) {
+    put_count(mut out, s.len())
+    out.push_str(s)
+}
+
+// Packed block position: x 26 bits, z 26 bits, y 12 bits.
+pub fn pack_pos(x: i32, y: i32, z: i32) -> i64 {
+    let px = x.to_i64().to_u64() & 67108863
+    let pz = z.to_i64().to_u64() & 67108863
+    let py = y.to_i64().to_u64() & 4095
+    ((px << 38) | (pz << 12) | py).to_i64()
+}
+
+// LpVector3: 3 header bits, then 15 bits for each axis, then the rest of the scale.
+
+const LP_MAX: f64 = 17179869183.0
+const LP_MIN: f64 = 0.00003051944088384301
+
+fn lp_clamp(v: f64) -> f64 {
+    if v != v { 0.0 } else if v > LP_MAX { LP_MAX } else if v < -LP_MAX { -LP_MAX } else { v }
+}
+
+fn lp_abs(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
+
+fn lp_quantize(v: f64) -> u64 {
+    let q = ((v * 0.5 + 0.5) * 32766.0 + 0.5).floor().to_u64()
+    if q > 32766 { 32766 } else { q }
+}
+
+fn lp_axis(q: u64, scale: f64) -> f64 { (q.to_f64() / 32766.0 - 0.5) / 0.5 * scale }
+
+pub fn put_lp(mut out: std.bytes.Bytes, v: Vec3) {
+    let x = lp_clamp(v.x)
+    let y = lp_clamp(v.y)
+    let z = lp_clamp(v.z)
+    let m = lp_abs(x)
+    if lp_abs(y) > m { m = lp_abs(y) }
+    if lp_abs(z) > m { m = lp_abs(z) }
+    if m < LP_MIN {
+        out.push_byte(0)
+        return
+    }
+    let scale = m.ceil().to_u64()
+    let extended = scale > 3
+    let header = if extended { (scale & 3) | 4 } else { scale }
+    let d = scale.to_f64()
+    let packed = header | (lp_quantize(x / d) << 3) | (lp_quantize(y / d) << 18) | (lp_quantize(z / d) << 33)
+    out.push_u16_le(packed.to_u16())
+    out.push_u32_be((packed >> 16).to_u32())
+    if extended { put_var(mut out, (scale >> 2).to_u32().to_i32()) }
+}
+
+pub fn get_lp(mut r: std.bytes.Reader) -> Vec3 fails { Bad } {
+    let first = get_u8(mut r)?
+    if first == 0 { return Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+    let second = get_u8(mut r)?
+    let mid = get_u32(mut r)?
+    let packed = first.to_u64() | (second.to_u64() << 8) | (mid.to_u64() << 16)
+    let scale = if (packed & 4) != 0 {
+        let tail = get_var(mut r)?.to_u32().to_u64()
+        (tail << 2) | (packed & 3)
+    } else {
+        packed & 3
+    }
+    if scale == 0 && (packed & 4) == 0 { return Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+    let d = scale.to_f64()
+    let x = lp_axis((packed >> 3) & 32767, d)
+    let y = lp_axis((packed >> 18) & 32767, d)
+    let z = lp_axis((packed >> 33) & 32767, d)
+    Vec3 { x, y, z }
+}
+
+// Network NBT: a tag id and its unnamed payload. Values are validated and kept as raw bytes.
+
+fn skip_nbt_name(mut r: std.bytes.Reader) fails { Bad } {
+    let n = get_u16(mut r)?
+    skip_bytes(mut r, n.to_u64())?
+}
+
+fn skip_nbt_array(mut r: std.bytes.Reader, width: u64) fails { Bad } {
+    let n = get_i32(mut r)?
+    if n < 0 { fail bad(r) }
+    skip_bytes(mut r, n.to_u64() * width)?
+}
+
+fn skip_nbt_payload(mut r: std.bytes.Reader, tag: u8, depth: u32) fails { Bad } {
+    if depth > MAX_NBT_DEPTH { fail bad(r) }
+    if tag == 1 {
+        skip_bytes(mut r, 1)?
+    } else if tag == 2 {
+        skip_bytes(mut r, 2)?
+    } else if tag == 3 || tag == 5 {
+        skip_bytes(mut r, 4)?
+    } else if tag == 4 || tag == 6 {
+        skip_bytes(mut r, 8)?
+    } else if tag == 7 {
+        skip_nbt_array(mut r, 1)?
+    } else if tag == 8 {
+        skip_nbt_name(mut r)?
+    } else if tag == 9 {
+        let kind = get_u8(mut r)?
+        let n = get_i32(mut r)?
+        if n > 0 {
+            // Each element takes a byte or more.
+            if kind == 0 || n.to_u64() > r.remaining() { fail bad(r) }
+            for _ in 0..n.to_u64() {
+                skip_nbt_payload(mut r, kind, depth + 1)?
+            }
+        }
+    } else if tag == 10 {
+        while true {
+            let kind = get_u8(mut r)?
+            if kind == 0 { break }
+            skip_nbt_name(mut r)?
+            skip_nbt_payload(mut r, kind, depth + 1)?
+        }
+    } else if tag == 11 {
+        skip_nbt_array(mut r, 4)?
+    } else if tag == 12 {
+        skip_nbt_array(mut r, 8)?
+    } else {
+        fail bad(r)
+    }
+}
+
+pub fn skip_nbt(mut r: std.bytes.Reader) fails { Bad } {
+    let tag = get_u8(mut r)?
+    if tag != 0 { skip_nbt_payload(mut r, tag, 0)? }
+}
+
+pub fn get_nbt(mut r: std.bytes.Reader) -> Vec<u8> fails { Bad } {
+    // Measure on a copy, then take the same span from the real reader.
+    let probe = r
+    skip_nbt(mut probe)?
+    let n = probe.pos() - r.pos()
+    get_fixed(mut r, n)?
+}
+
+// Already-encoded NBT and other raw fields.
+pub fn put_raw(mut out: std.bytes.Bytes, v: [u8]) { out.push_bytes(v) }
+
+pub fn get_text(mut r: std.bytes.Reader) -> str fails { Bad } { get_str(mut r, MAX_STRING)? }

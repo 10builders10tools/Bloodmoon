@@ -1,0 +1,294 @@
+namespace bloodmoon_data
+
+/// Marks "no such block, item or sound" in a `u16` id column.
+pub const NONE: u16 = 0xFFFF
+
+/// The data does not have the expected shape. `what` says where.
+pub struct Bad {
+    pub what: str
+}
+
+@derive(bind.Pack)
+pub struct Property {
+    pub name: str
+    pub values: Vec<str>
+}
+
+@derive(bind.Pack)
+pub struct Block {
+    pub name: str
+    pub first_state: u16
+    pub state_count: u16
+    pub default_state: u16
+    pub hardness: f32
+    pub blast_resistance: f32
+    pub slipperiness: f32
+    pub velocity_multiplier: f32
+    pub jump_velocity_multiplier: f32
+    pub bounce_restitution: f32
+    pub fall_distance_reduction: f32
+    pub item_id: u16
+    pub map_color: u8
+    /// 0 normal, 1 destroy, 2 block, 3 ignore, 4 push only.
+    pub piston: u8
+    /// `NONE` without a block entity.
+    pub block_entity_type: u16
+    pub flammable: bool
+    pub spread_chance: u32
+    pub burn_chance: u32
+    /// 0 none, 1 offset on x and z, 2 on all axes.
+    pub offset_type: u8
+    pub max_horizontal_offset: f32
+    pub max_vertical_offset: f32
+    /// Indices into `Data.properties`, slowest changing first.
+    pub properties: Vec<u16>
+}
+
+@derive(Copy, bind.Pack)
+pub struct State {
+    pub block: u16
+    /// The `FLAG_*` bits.
+    pub flags: u16
+    /// The `SIDE_*` bits.
+    pub sides: u8
+    pub luminance: u8
+    pub opacity: u8
+    /// Index into `Data.sound_types`; 255 is silent.
+    pub sound_type: u8
+    /// Indices into `Data.shape_lists`.
+    pub collision: u16
+    pub outline: u16
+}
+
+pub const FLAG_AIR: u16 = 1
+pub const FLAG_BURNABLE: u16 = 2
+pub const FLAG_TOOL_REQUIRED: u16 = 4
+pub const FLAG_SIDED_TRANSPARENCY: u16 = 8
+pub const FLAG_REPLACEABLE: u16 = 16
+pub const FLAG_LIQUID: u16 = 32
+pub const FLAG_SOLID: u16 = 64
+pub const FLAG_FULL_CUBE: u16 = 128
+pub const FLAG_SOLID_BLOCK: u16 = 256
+pub const FLAG_RANDOM_TICKS: u16 = 512
+pub const FLAG_SOLID_RENDER: u16 = 1024
+pub const FLAG_CAN_OCCLUDE: u16 = 2048
+pub const FLAG_ANALOG_OUTPUT: u16 = 4096
+pub const FLAG_SHAPE_LIGHT_OCCLUSION: u16 = 8192
+pub const FLAG_WATERLOGGED: u16 = 16384
+
+// Full face bits are 1 << direction (down, up, north, south, west, east).
+pub const SIDE_DOWN_CENTER: u8 = 64
+pub const SIDE_UP_CENTER: u8 = 128
+
+@derive(Copy, bind.Pack)
+pub struct Box3 {
+    pub min_x: f64
+    pub min_y: f64
+    pub min_z: f64
+    pub max_x: f64
+    pub max_y: f64
+    pub max_z: f64
+}
+
+@derive(bind.Pack)
+pub struct SoundType {
+    pub name: str
+    pub volume: f32
+    pub pitch: f32
+    /// Sound ids, `NONE` when absent. Order: break, step, place, hit, fall.
+    pub sounds: Vec<u16>
+}
+
+@derive(bind.Pack)
+pub struct Item {
+    pub name: str
+    pub max_stack_size: u8
+    /// 0 when the item cannot be damaged.
+    pub max_damage: u32
+    pub food: bool
+    pub nutrition: u32
+    pub saturation: f32
+    pub can_always_eat: bool
+    pub crafting_remainder: u16
+    /// The first block whose item this is.
+    pub block: u16
+}
+
+@derive(bind.Pack)
+pub struct Tag {
+    pub registry: str
+    pub name: str
+    pub values: Vec<str>
+    /// Numeric ids of the values known to the registry.
+    pub ids: Vec<u16>
+}
+
+@derive(Copy, bind.Pack)
+pub struct FluidState {
+    pub height: f32
+    pub level: u8
+    pub is_empty: bool
+    pub blast_resistance: f32
+    pub block_state: u16
+    pub is_still: bool
+}
+
+@derive(Copy, bind.Pack)
+pub struct Flow {
+    pub tick_delay: u8
+    pub drop_off: u8
+    pub slope_find_distance: u8
+}
+
+@derive(bind.Pack)
+pub struct Fluid {
+    pub name: str
+    pub id: u16
+    pub default_state_index: u16
+    pub states: Vec<FluidState>
+    pub flow: Flow
+    pub fast_lava_flow: Flow
+    /// Source state of the liquid block, `NONE` for the empty fluid.
+    pub liquid_block_source: u16
+    /// Block states that hold this fluid, both ends included.
+    pub first_block_state: u16
+    pub last_block_state: u16
+}
+
+@derive(bind.Pack)
+pub struct Spawn {
+    /// Index into `SPAWN_CATEGORIES`.
+    pub category: u8
+    pub entity: str
+    pub min_count: i32
+    pub max_count: i32
+    pub weight: i32
+}
+
+pub const SPAWN_CATEGORIES: [str; 8] = ["monster", "ambient", "axolotls", "creature", "misc", "underground_water_creature", "water_ambient", "water_creature"]
+
+@derive(bind.Pack)
+pub struct SpawnCost {
+    pub entity: str
+    pub energy_budget: f64
+    pub charge: f64
+}
+
+@derive(bind.Pack)
+pub struct Biome {
+    pub name: str
+    pub has_precipitation: bool
+    pub temperature: f32
+    pub downfall: f32
+    pub frozen: bool
+    pub creature_spawn_probability: f32
+    pub spawns: Vec<Spawn>
+    pub spawn_costs: Vec<SpawnCost>
+}
+
+@derive(Copy, bind.Pack)
+pub struct Dimensions {
+    pub width: f32
+    pub height: f32
+    pub eye_height: f32
+}
+
+@derive(bind.Pack)
+pub struct Pose {
+    pub name: str
+    pub size: Dimensions
+}
+
+pub const MOB_CATEGORIES: [str; 8] = ["MONSTER", "CREATURE", "AMBIENT", "AXOLOTLS", "UNDERGROUND_WATER_CREATURE", "WATER_CREATURE", "WATER_AMBIENT", "MISC"]
+
+@derive(bind.Pack)
+pub struct EntityType {
+    pub name: str
+    pub size: Dimensions
+    pub spawn_dimensions_scale: f32
+    /// Index into `MOB_CATEGORIES`.
+    pub category: u8
+    pub mob: bool
+    pub is_enemy: bool
+    pub fire_immune: bool
+    pub summonable: bool
+    pub saveable: bool
+    pub allowed_in_peaceful: bool
+    pub can_spawn_far_from_player: bool
+    pub track_deltas: bool
+    pub client_tracking_range: u32
+    pub update_interval: u32
+    pub limit_per_chunk: i32
+    pub baby: Option<Dimensions>
+    pub poses: Vec<Pose>
+    pub baby_poses: Vec<Pose>
+}
+
+@derive(bind.Pack)
+pub struct Ingredient {
+    /// Pattern character for shaped recipes, the field name for others, empty for shapeless.
+    pub slot: str
+    /// Item ids like `minecraft:stick` or tags like `#minecraft:planks`; any one matches.
+    pub options: Vec<str>
+}
+
+@derive(bind.Pack)
+pub struct StewEffect {
+    pub effect: str
+    pub duration: i32
+}
+
+/// Recipe kinds, `Recipe.kind` indexes this.
+pub const RECIPE_KINDS: [str; 21] = ["blasting", "campfire_cooking", "smelting", "smoking", "stonecutting", "smithing_transform", "smithing_trim", "crafting_shaped", "crafting_shapeless", "crafting_transmute", "crafting_decorated_pot", "crafting_dye", "crafting_imbue", "crafting_special_bannerduplicate", "crafting_special_bookcloning", "crafting_special_firework_rocket", "crafting_special_firework_star", "crafting_special_firework_star_fade", "crafting_special_mapextending", "crafting_special_repairitem", "crafting_special_shielddecoration"]
+
+@derive(bind.Pack)
+pub struct Recipe {
+    pub id: str
+    pub kind: u8
+    /// Empty when the kind has no category.
+    pub category: str
+    pub group: str
+    pub show_notification: bool
+    pub pattern: Vec<str>
+    pub ingredients: Vec<Ingredient>
+    pub result: str
+    pub result_count: u8
+    pub result_effects: Vec<StewEffect>
+    pub cooking_time: i32
+    pub experience: f32
+    /// `material_count` of transmute, `allowed_generations` of book cloning.
+    pub min: i32
+    pub max: i32
+    pub add_material_count_to_result: bool
+    /// Trim pattern of smithing trim.
+    pub trim_pattern: str
+}
+
+@derive(bind.Pack)
+pub struct Packet {
+    pub clientbound: bool
+    pub phase: str
+    pub name: str
+    pub id: i32
+}
+
+/// Everything the generator writes. Ids are vector indices unless a field says otherwise.
+@derive(bind.Pack)
+pub struct Data {
+    pub game_version: str
+    pub protocol_version: u32
+    pub properties: Vec<Property>
+    pub blocks: Vec<Block>
+    pub states: Vec<State>
+    pub shapes: Vec<Box3>
+    pub shape_lists: Vec<Vec<u16>>
+    pub sound_types: Vec<SoundType>
+    pub sounds: Vec<str>
+    pub items: Vec<Item>
+    pub tags: Vec<Tag>
+    pub fluids: Vec<Fluid>
+    pub biomes: Vec<Biome>
+    pub entities: Vec<EntityType>
+    pub recipes: Vec<Recipe>
+    pub packets: Vec<Packet>
+}

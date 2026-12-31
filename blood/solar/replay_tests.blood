@@ -1,0 +1,60 @@
+namespace solar
+
+fn number(mut out: Vec<u8>, v: u64, bytes: u64) {
+    for i in 0..bytes {
+        out.push(((v >> (i * 8)) & 255).to_u8())
+    }
+}
+
+// One chunk of air in a one section world: block light 0, sky light 15, one change to nothing.
+fn scenario() -> Vec<u8> {
+    let out: Vec<u8> = []
+    number(mut out, 0x524c4f53, 4)
+    number(mut out, 1, 4)
+    number(mut out, 0, 8)
+    number(mut out, 0, 8)
+    number(mut out, 0, 4)
+    number(mut out, 1, 1)
+    number(mut out, 0, 2)
+    number(mut out, 1, 4)
+    number(mut out, 0, 8)
+    for _ in 0..4096 {
+        number(mut out, 0, 2)
+    }
+    light(mut out)
+    number(mut out, 1, 4)
+    number(mut out, 1, 4)
+    number(mut out, 0, 8)
+    number(mut out, 0, 6)
+    light(mut out)
+    out
+}
+
+fn light(mut out: Vec<u8>) {
+    for i in 0..8192 {
+        out.push(if i < 4096 { 0 } else { 15 })
+    }
+}
+
+fn runs(move data: Vec<u8>) -> bool {
+    let r = Reader { data, at: 0 }
+    try {
+        let report = replay(mut r)?
+        report.contains("after loading: 0 block cells and 0 sky cells differ\n") && !report.contains("batch 0:")
+    } catch {
+        Short => false
+    }
+}
+
+test "a whole scenario replays and every cut one is refused" {
+    let all = scenario()
+    assert runs(move all.clone())
+    let cuts: [u64; 9] = [0, 3, 4, 9, 27, 40, 8231, 16000, all.len() - 1]
+    for cut in cuts {
+        assert !runs(move all[0..cut].to_vec())
+    }
+    // A state count no file could hold.
+    let huge = all.clone()
+    huge[7] = 255
+    assert !runs(move huge)
+}

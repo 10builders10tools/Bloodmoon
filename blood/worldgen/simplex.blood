@@ -1,0 +1,116 @@
+namespace worldgen
+
+// The 2D simplex noise behind biome temperatures, and the legacy random seeding it.
+
+struct LegacyRandom { seed: u64 }
+
+fn legacy(seed: u64) -> LegacyRandom {
+    LegacyRandom { seed: (seed ^ 0x5DEECE66D) & 0xFFFFFFFFFFFF }
+}
+
+@overflow(wrap)
+fn LegacyRandom.next(mut r: LegacyRandom, bits: u32) -> i32 {
+    r.seed = (r.seed * 0x5DEECE66D + 11) & 0xFFFFFFFFFFFF
+    (r.seed >> (48u32 - bits)).to_i32()
+}
+
+@overflow(wrap)
+fn LegacyRandom.next_bounded(mut r: LegacyRandom, bound: i32) -> i32 {
+    if (bound & (bound - 1)) == 0 {
+        return ((bound.to_i64() * r.next(31).to_i64()) >> 31).to_i32()
+    }
+    while true {
+        let i = r.next(31)
+        let j = i % bound
+        if i - j + (bound - 1) >= 0 {
+            return j
+        }
+    }
+    0
+}
+
+fn LegacyRandom.next_f64(mut r: LegacyRandom) -> f64 {
+    let high = r.next(26).to_i64()
+    let low = r.next(27).to_i64()
+    // 2^-53
+    ((high << 27) + low).to_f64() * std.f32.from_bits(0x25000000).to_f64()
+}
+
+pub struct Simplex { perms: Vec<u8>, ox: f64, oy: f64 }
+
+fn Simplex.new(mut r: LegacyRandom) -> Simplex {
+    let ox = r.next_f64() * 256.0
+    let oy = r.next_f64() * 256.0
+    let _ = r.next_f64()
+    let perms: Vec<u8> = []
+    for i in 0..256u64 {
+        perms.push(i.to_u8())
+    }
+    for i in 0..256u64 {
+        let j = r.next_bounded(256 - i.to_i32()).to_u64()
+        let a = perms[i]
+        perms[i] = perms[i + j]
+        perms[i + j] = a
+    }
+    Simplex { perms, ox, oy }
+}
+
+/// Octaves sampled from one stream, the finest first: all biome noises are built like this.
+pub fn simplex_octaves(seed: u64, count: u64) -> Vec<Simplex> {
+    let random = legacy(seed)
+    let out: Vec<Simplex> = []
+    for _ in 0..count {
+        out.push(Simplex.new(mut random))
+    }
+    out
+}
+
+fn Simplex.map(s: Simplex, at: i32) -> i32 {
+    s.perms[(at & 255).to_u64()].to_i32()
+}
+
+fn simplex_corner(index: i32, x: f64, y: f64) -> f64 {
+    let d = 0.5 - x * x - y * y
+    if d < 0.0 {
+        return 0.0
+    }
+    let square = d * d
+    let at = (index * 3).to_u64()
+    square * square * (GRADIENTS[at].to_f64() * x + GRADIENTS[at + 1].to_f64() * y)
+}
+
+fn Simplex.sample(s: Simplex, x: f64, y: f64) -> f64 {
+    let root: f64 = 1.7320508075688772
+    let skew = 0.5 * (root - 1.0)
+    let unskew = (3.0 - root) / 6.0
+    let d = (x + y) * skew
+    let i = std.f64.floor(x + d).to_i32()
+    let j = std.f64.floor(y + d).to_i32()
+    let e = (i + j).to_f64() * unskew
+    let h = x - (i.to_f64() - e)
+    let k = y - (j.to_f64() - e)
+    let l: i32 = if h > k { 1 } else { 0 }
+    let m = 1 - l
+    let n = h - l.to_f64() + unskew
+    let o = k - m.to_f64() + unskew
+    let p = 2.0 * unskew + (h - 1.0)
+    let q = 2.0 * unskew + (k - 1.0)
+    let r = i & 255
+    let t = j & 255
+    let first = s.map(r + s.map(t)) % 12
+    let second = s.map(r + l + s.map(t + m)) % 12
+    let third = s.map(r + 1 + s.map(t + 1)) % 12
+    70.0 * (simplex_corner(first, h, k) + simplex_corner(second, n, o) + simplex_corner(third, p, q))
+}
+
+pub fn simplex_sum(octaves: Vec<Simplex>, x: f64, y: f64) -> f64 {
+    let total: f64 = 0.0
+    let frequency: f64 = 1.0
+    let persistence: f64 = 1.0 / ((1u64 << octaves.len().to_u32()) - 1).to_f64()
+    for k in 0..octaves.len() {
+        total += octaves[k].sample(x * frequency, y * frequency) * persistence
+        frequency /= 2.0
+        persistence *= 2.0
+    }
+    total
+}

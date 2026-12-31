@@ -1,0 +1,259 @@
+namespace bloodmoon_data
+
+priv fn flow(v: std.json.Value, key: str) -> Flow fails { Bad } {
+    let at = "fluids.json"
+    let f = field(v, key, at)?
+    let flows = opt_field(f, "drop_off") is .Some(_)
+    Flow {
+        tick_delay: small(f, "tick_delay", at)?,
+        drop_off: if flows { small(f, "drop_off", at)? } else { 0 },
+        slope_find_distance: if flows { small(f, "slope_find_distance", at)? } else { 0 },
+    }
+}
+
+pub fn gen_fluids(assets: str, blocks: [Block]) -> Vec<Fluid> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let at = "fluids.json"
+    let root = read_json("$assets/fluids.json")?
+    let out: Vec<Fluid> = []
+    for i in 0..root.len() {
+        let f = item(root, i, at)?
+        let name = text(f, "name", at)?
+        let list = field(f, "states", at)?
+        let states: Vec<FluidState> = []
+        for k in 0..list.len() {
+            let s = item(list, k, at)?
+            states.push(
+                FluidState {
+                    height: float(s, "height", at)?,
+                    level: small(s, "level", at)?,
+                    is_empty: flag(s, "is_empty", at)?,
+                    blast_resistance: float(s, "blast_resistance", at)?,
+                    block_state: short(s, "block_state_id", at)?,
+                    is_still: flag(s, "is_still", at)?,
+                },
+            )
+        }
+        if states.is_empty() {
+            fail Bad { what: "$at: $name has no states" }
+        }
+        let source: u16 = NONE
+        let first: u16 = NONE
+        let last: u16 = 0
+        for b in blocks {
+            if b.name == name {
+                source = b.first_state
+                first = b.first_state
+                last = b.first_state + (b.state_count - 1)
+            }
+        }
+        if source == NONE {
+            for s in states {
+                first = std.num.min(first, s.block_state)
+                last = std.num.max(last, s.block_state)
+            }
+        }
+        out.push(
+            Fluid {
+                name,
+                id: short(f, "id", at)?,
+                default_state_index: short(f, "default_state_index", at)?,
+                states,
+                flow: flow(f, "flow")?,
+                fast_lava_flow: flow(f, "fast_lava_flow")?,
+                liquid_block_source: if length(f, "properties", at)? == 0 { NONE } else { source },
+                first_block_state: first,
+                last_block_state: last,
+            },
+        )
+    }
+    out
+}
+
+priv fn count_of(spawn: std.json.Value, at: str) -> (i32, i32) fails { Bad } {
+    let low: i64 = 1
+    let high: i64 = 1
+    if opt_field(spawn, "count") is .Some(count) && (count.is_number() || count.is_object()) {
+        if count.is_object() {
+            low = if opt_field(count, "min_inclusive") is .Some(_) { int(count, "min_inclusive", at, 0, 1_000_000)? } else { 1 }
+            high = if opt_field(count, "max_inclusive") is .Some(_) { int(count, "max_inclusive", at, 0, 1_000_000)? } else { low }
+        } else {
+            low = int(spawn, "count", at, 0, 1_000_000)?
+            high = low
+        }
+    } else {
+        for key in ["min_count", "minCount"] {
+            if opt_field(spawn, key) is .Some(_) {
+                low = int(spawn, key, at, 0, 1_000_000)?
+            }
+        }
+        for key in ["max_count", "maxCount"] {
+            if opt_field(spawn, key) is .Some(_) {
+                high = int(spawn, key, at, 0, 1_000_000)?
+            }
+        }
+    }
+    (low.to_i32(), high.to_i32())
+}
+
+priv fn spawns(groups: std.json.Value, at: str) -> Vec<Spawn> fails { Bad } {
+    let out: Vec<Spawn> = []
+    for c in 0..SPAWN_CATEGORIES.len() {
+        if opt_field(groups, SPAWN_CATEGORIES[c]) is .Some(list) {
+            for k in 0..list.len() {
+                let s = item(list, k, at)?
+                let (low, high) = count_of(s, at)?
+                out.push(Spawn { category: c.to_u8(), entity: text(s, "type", at)?, min_count: low, max_count: high, weight: int(s, "weight", at, 0, 1_000_000)?.to_i32() })
+            }
+        }
+    }
+    out
+}
+
+priv fn spawn_costs(costs: std.json.Value, at: str) -> Vec<SpawnCost> fails { Bad } {
+    let out: Vec<SpawnCost> = []
+    for name in sorted_keys(costs, at)? {
+        let c = field(costs, name, at)?
+        out.push(SpawnCost { entity: strip(name), energy_budget: double(c, "energy_budget", at)?, charge: double(c, "charge", at)? })
+    }
+    out
+}
+
+priv fn biome(name: str, b: std.json.Value) -> Biome fails { Bad } {
+    let at = "biome $name"
+    let out = Biome {
+        name: name.clone(),
+        has_precipitation: flag(b, "has_precipitation", at)?,
+        temperature: float(b, "temperature", at)?,
+        downfall: float(b, "downfall", at)?,
+        frozen: if opt_field(b, "temperature_modifier") is .Some(_) { text(b, "temperature_modifier", at)? == "frozen" } else { false },
+        creature_spawn_probability: 0.1,
+        spawns: [],
+        spawn_costs: [],
+    }
+    if opt_field(b, "spawners") is .Some(groups) {
+        out.spawns = spawns(groups, at)?
+    }
+    if opt_field(b, "spawn_costs") is .Some(costs) {
+        out.spawn_costs = spawn_costs(costs, at)?
+    }
+    let probability = "minecraft:gameplay/creature_world_gen_spawn_probability"
+    if opt_field(b, "creature_spawn_probability") is .Some(_) {
+        out.creature_spawn_probability = float(b, "creature_spawn_probability", at)?
+    }
+    let .Some(attributes) = opt_field(b, "attributes") else {
+        return out
+    }
+    if !(opt_field(b, "creature_spawn_probability") is .Some(_)) && opt_field(attributes, probability) is .Some(p) {
+        if p.is_number() {
+            out.creature_spawn_probability = float(attributes, probability, at)?
+        } else if opt_field(p, "argument") is .Some(_) {
+            out.creature_spawn_probability = float(p, "argument", at)?
+        }
+    }
+    // 26.4 keeps natural mob spawns here, and they replace the older lists
+    if opt_field(attributes, "minecraft:gameplay/natural_mob_spawns") is .Some(natural) && opt_field(natural, "argument") is .Some(argument) {
+        if opt_field(argument, "spawns_by_category") is .Some(groups) {
+            out.spawns = spawns(groups, at)?
+        }
+        if opt_field(argument, "spawn_costs") is .Some(costs) {
+            out.spawn_costs = spawn_costs(costs, at)?
+        }
+    }
+    out
+}
+
+pub fn gen_biomes(assets: str) -> Vec<Biome> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let dir = "$assets/datapack/data/minecraft/worldgen/biome"
+    let out: Vec<Biome> = []
+    for name in json_files(dir)? {
+        out.push(biome(name, read_json("$dir/$name.json")?)?)
+    }
+    if out.len() > 255 {
+        fail Bad { what: "too many biomes for a u8 id" }
+    }
+    out
+}
+
+priv fn dimensions(v: std.json.Value, at: str) -> Dimensions fails { Bad } {
+    let size = field(v, "dimension", at)?
+    let .Some(width) = item(size, 0, at)?.as_f64() else {
+        fail Bad { what: "$at: bad width" }
+    }
+    let .Some(height) = item(size, 1, at)?.as_f64() else {
+        fail Bad { what: "$at: bad height" }
+    }
+    Dimensions { width: width.to_f32(), height: height.to_f32(), eye_height: float(v, "eye_height", at)? }
+}
+
+priv fn poses(v: std.json.Value, at: str) -> Vec<Pose> fails { Bad } {
+    let out: Vec<Pose> = []
+    if opt_field(v, "poses") is .Some(all) {
+        for name in sorted_keys(all, at)? {
+            out.push(Pose { name: name.clone(), size: dimensions(field(all, name, at)?, at)? })
+        }
+    }
+    out
+}
+
+priv fn mob_category(name: str) -> u8 fails { Bad } {
+    for i in 0..MOB_CATEGORIES.len() {
+        if MOB_CATEGORIES[i] == name {
+            return i.to_u8()
+        }
+    }
+    fail Bad { what: "entities.json: unknown category $name" }
+}
+
+pub fn gen_entities(assets: str) -> Vec<EntityType> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let root = read_json("$assets/entities.json")?
+    let out: Vec<EntityType> = []
+    for name in by_id(root, "entities.json")? {
+        let at = "entities.json $name"
+        let e = field(root, name, at)?
+        // only the player lacks these two
+        let mob = if opt_field(e, "mob") is .Some(_) { flag(e, "mob", at)? } else { false }
+        let limit = if opt_field(e, "limit_per_chunk") is .Some(_) { int(e, "limit_per_chunk", at, 0, 1_000_000)? } else { 0 }
+        let value = EntityType {
+            name: name.clone(),
+            size: dimensions(e, at)?,
+            spawn_dimensions_scale: float(e, "spawn_dimensions_scale", at)?,
+            category: mob_category(text(e, "category", at)?)?,
+            mob,
+            is_enemy: flag(e, "is_enemy", at)?,
+            fire_immune: flag(e, "fire_immune", at)?,
+            summonable: flag(e, "summonable", at)?,
+            saveable: flag(e, "saveable", at)?,
+            allowed_in_peaceful: flag(e, "allowed_in_peaceful", at)?,
+            can_spawn_far_from_player: flag(e, "can_spawn_far_from_player", at)?,
+            track_deltas: flag(e, "track_deltas", at)?,
+            client_tracking_range: int(e, "client_tracking_range", at, 0, 1_000_000)?.to_u64().to_u32(),
+            update_interval: int(e, "update_interval", at, 0, 2147483647)?.to_u64().to_u32(),
+            limit_per_chunk: limit.to_i32(),
+            baby: .None,
+            poses: poses(e, at)?,
+            baby_poses: [],
+        }
+        if opt_field(e, "baby") is .Some(baby) {
+            value.baby = .Some(dimensions(baby, at)?)
+            value.baby_poses = poses(baby, at)?
+        }
+        out.push(move value)
+    }
+    out
+}
+
+pub fn gen_packets(assets: str) -> Vec<Packet> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let at = "packets.json"
+    let root = read_json("$assets/packets.json")?
+    let out: Vec<Packet> = []
+    for clientbound in [false, true] {
+        let phases = field(root, if clientbound { "clientbound" } else { "serverbound" }, at)?
+        for phase in sorted_keys(phases, at)? {
+            let packets = field(phases, phase, at)?
+            for name in sorted_keys(packets, at)? {
+                out.push(Packet { clientbound, phase: if phase == "configuration" { "config" } else { phase.clone() }, name: strip(name), id: int(packets, name, at, 0, 2147483647)?.to_i32() })
+            }
+        }
+    }
+    out
+}

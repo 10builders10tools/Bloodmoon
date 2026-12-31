@@ -1,0 +1,463 @@
+// Item stacks, sounds, id sets, effects and particles.
+namespace vascular
+
+const MAX_COMPONENTS: u64 = 256
+
+// A component or metadata value stays as validated wire bytes.
+pub struct Component {
+    id: i32,
+    data: Vec<u8>,
+}
+
+// An inventory slot. A count of 0 is an empty slot.
+pub struct Slot {
+    count: i32,
+    item: i32,
+    added: Vec<Component>,
+    removed: Vec<i32>,
+}
+
+pub fn Slot.empty() -> Slot { Slot { count: 0, item: 0, added: [], removed: [] } }
+
+// Reads a component's data by measuring it on a copy of the reader.
+fn get_component_data(id: i32, mut r: std.bytes.Reader) -> Vec<u8> fails { Bad } {
+    let probe = r
+    skip_component(id, mut probe, 0)?
+    let n = probe.pos() - r.pos()
+    get_fixed(mut r, n)?
+}
+
+fn put_patch(added: [Component], removed: [i32], mut out: std.bytes.Bytes) {
+    put_count(mut out, added.len())
+    put_count(mut out, removed.len())
+}
+
+fn put_removed(removed: [i32], mut out: std.bytes.Bytes) {
+    for id in removed {
+        put_var(mut out, id)
+    }
+}
+
+fn put_components(added: [Component], removed: [i32], mut out: std.bytes.Bytes) {
+    put_patch(added, removed, mut out)
+    for i in 0..added.len() {
+        put_var(mut out, added[i].id)
+        put_raw(mut out, added[i].data)
+    }
+    put_removed(removed, mut out)
+}
+
+pub fn Slot.put(p: Slot, mut out: std.bytes.Bytes) {
+    if p.count <= 0 {
+        put_var(mut out, 0)
+        return
+    }
+    put_var(mut out, p.count)
+    put_var(mut out, p.item)
+    put_components(p.added, p.removed, mut out)
+}
+
+pub fn Slot.get(mut r: std.bytes.Reader) -> Slot fails { Bad } {
+    let count = get_enum(mut r, 255)?
+    if count == 0 { return Slot.empty() }
+    let item = get_var(mut r)?
+    let adds = get_count(mut r, MAX_COMPONENTS)?
+    let removes = get_count(mut r, MAX_COMPONENTS)?
+    if adds + removes > MAX_COMPONENTS { fail bad(r) }
+    let added: Vec<Component> = []
+    for _ in 0..adds {
+        let id = get_var(mut r)?
+        let data = get_component_data(id, mut r)?
+        added.push(Component { id, data })
+    }
+    let removed: Vec<i32> = []
+    for _ in 0..removes {
+        removed.push(get_var(mut r)?)
+    }
+    Slot { count, item, added, removed }
+}
+
+pub fn Slot.sample() -> Slot {
+    Slot { count: 2, item: 1, added: [Component { id: ID_COMPONENT_DAMAGE, data: [5] }], removed: [4] }
+}
+
+// A creative mode slot from the client: every component is length prefixed.
+pub struct PrefixedSlot {
+    slot: Slot,
+}
+
+pub fn PrefixedSlot.put(p: PrefixedSlot, mut out: std.bytes.Bytes) {
+    if p.slot.count <= 0 {
+        put_var(mut out, 0)
+        return
+    }
+    put_var(mut out, p.slot.count)
+    put_var(mut out, p.slot.item)
+    put_patch(p.slot.added, p.slot.removed, mut out)
+    for i in 0..p.slot.added.len() {
+        put_var(mut out, p.slot.added[i].id)
+        put_bytes(mut out, p.slot.added[i].data)
+    }
+    put_removed(p.slot.removed, mut out)
+}
+
+pub fn PrefixedSlot.get(mut r: std.bytes.Reader) -> PrefixedSlot fails { Bad } {
+    let count = get_enum(mut r, 255)?
+    if count == 0 { return PrefixedSlot { slot: Slot.empty() } }
+    let item = get_var(mut r)?
+    let adds = get_count(mut r, MAX_COMPONENTS)?
+    let removes = get_count(mut r, MAX_COMPONENTS)?
+    if adds + removes > MAX_COMPONENTS { fail bad(r) }
+    let added: Vec<Component> = []
+    for _ in 0..adds {
+        let id = get_var(mut r)?
+        let n = get_count(mut r, r.remaining())?
+        let data = get_fixed(mut r, n)?
+        // The prefix must hold exactly one value of this component.
+        let inner = std.bytes.Reader.new(data)
+        skip_component(id, mut inner, 0)?
+        if inner.remaining() != 0 { fail bad(r) }
+        added.push(Component { id, data })
+    }
+    let removed: Vec<i32> = []
+    for _ in 0..removes {
+        removed.push(get_var(mut r)?)
+    }
+    PrefixedSlot { slot: Slot { count, item, added, removed } }
+}
+
+pub fn PrefixedSlot.sample() -> PrefixedSlot { PrefixedSlot { slot: Slot.sample() } }
+
+// A non-empty stack inside a component, recipe or advancement: item comes first.
+pub struct Template {
+    item: i32,
+    count: i32,
+    added: Vec<Component>,
+    removed: Vec<i32>,
+}
+
+pub fn Template.put(p: Template, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.item)
+    put_var(mut out, p.count)
+    put_components(p.added, p.removed, mut out)
+}
+
+pub fn Template.get(mut r: std.bytes.Reader) -> Template fails { Bad } {
+    let item = get_var(mut r)?
+    let count = get_var(mut r)?
+    if item <= 0 || count <= 0 { fail bad(r) }
+    let adds = get_count(mut r, MAX_COMPONENTS)?
+    let removes = get_count(mut r, MAX_COMPONENTS)?
+    if adds + removes > MAX_COMPONENTS { fail bad(r) }
+    let added: Vec<Component> = []
+    for _ in 0..adds {
+        let id = get_var(mut r)?
+        let data = get_component_data(id, mut r)?
+        added.push(Component { id, data })
+    }
+    let removed: Vec<i32> = []
+    for _ in 0..removes {
+        removed.push(get_var(mut r)?)
+    }
+    Template { item, count, added, removed }
+}
+
+pub fn Template.sample() -> Template { Template { item: 1, count: 1, added: [], removed: [] } }
+
+pub fn skip_template(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let item = get_var(mut r)?
+    let count = get_var(mut r)?
+    if item <= 0 || count <= 0 { fail bad(r) }
+    let adds = get_count(mut r, MAX_COMPONENTS)?
+    let removes = get_count(mut r, MAX_COMPONENTS)?
+    if adds + removes > MAX_COMPONENTS { fail bad(r) }
+    for _ in 0..adds {
+        let id = get_var(mut r)?
+        skip_component(id, mut r, depth + 1)?
+    }
+    for _ in 0..removes {
+        let _ = get_var(mut r)?
+    }
+}
+
+pub fn skip_slot(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let count = get_enum(mut r, 255)?
+    if count == 0 { return }
+    let _ = get_var(mut r)?
+    let adds = get_count(mut r, MAX_COMPONENTS)?
+    let removes = get_count(mut r, MAX_COMPONENTS)?
+    if adds + removes > MAX_COMPONENTS { fail bad(r) }
+    for _ in 0..adds {
+        let id = get_var(mut r)?
+        skip_component(id, mut r, depth + 1)?
+    }
+    for _ in 0..removes {
+        let _ = get_var(mut r)?
+    }
+}
+
+// A sound by registry id, or inline by name when the name is set.
+pub struct Sound {
+    id: i32,
+    name: str,
+    range: Option<f32>,
+}
+
+pub fn Sound.put(p: Sound, mut out: std.bytes.Bytes) {
+    if p.name.is_empty() {
+        put_var(mut out, p.id + 1)
+        return
+    }
+    put_var(mut out, 0)
+    put_str(mut out, p.name)
+    if p.range is .Some(range) {
+        put_bool(mut out, true)
+        put_f32(mut out, range)
+    } else {
+        put_bool(mut out, false)
+    }
+}
+
+pub fn Sound.get(mut r: std.bytes.Reader) -> Sound fails { Bad } {
+    let v = get_var(mut r)?
+    if v < 0 { fail bad(r) }
+    if v > 0 { return Sound { id: v - 1, name: "", range: .None } }
+    let name = get_str(mut r, 32767)?
+    if name.is_empty() { fail bad(r) }
+    let range: Option<f32> = .None
+    if get_bool(mut r)? { range = .Some(get_f32(mut r)?) }
+    Sound { id: 0, name, range }
+}
+
+pub fn Sound.sample() -> Sound { Sound { id: 0, name: "a", range: .Some(16.0) } }
+
+// A tag name, or an explicit list of registry ids when the tag is empty.
+pub struct IdSet {
+    tag: str,
+    ids: Vec<i32>,
+}
+
+pub fn IdSet.put(p: IdSet, mut out: std.bytes.Bytes) {
+    if !p.tag.is_empty() {
+        put_var(mut out, 0)
+        put_str(mut out, p.tag)
+        return
+    }
+    put_count(mut out, p.ids.len() + 1)
+    for id in p.ids {
+        put_var(mut out, id)
+    }
+}
+
+pub fn IdSet.get(mut r: std.bytes.Reader) -> IdSet fails { Bad } {
+    let v = get_var(mut r)?
+    if v < 0 { fail bad(r) }
+    let ids: Vec<i32> = []
+    if v == 0 {
+        let tag = get_str(mut r, 32767)?
+        if tag.is_empty() { fail bad(r) }
+        return IdSet { tag, ids }
+    }
+    let n = (v - 1).to_u64()
+    if n > r.remaining() { fail bad(r) }
+    for _ in 0..n {
+        ids.push(get_var(mut r)?)
+    }
+    IdSet { tag: "", ids }
+}
+
+pub fn IdSet.sample() -> IdSet { IdSet { tag: "", ids: [1, 2] } }
+
+// Particle id and its options.
+pub struct Particle {
+    id: i32,
+    data: Vec<u8>,
+}
+
+pub fn Particle.put(p: Particle, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.id)
+    put_raw(mut out, p.data)
+}
+
+pub fn Particle.get(mut r: std.bytes.Reader) -> Particle fails { Bad } {
+    let id = get_var(mut r)?
+    let probe = r
+    skip_particle(id, mut probe, 0)?
+    let n = probe.pos() - r.pos()
+    let data = get_fixed(mut r, n)?
+    Particle { id, data }
+}
+
+pub fn Particle.sample() -> Particle { Particle { id: 0, data: [] } }
+
+// Skips used by the component, particle and parser tables.
+
+pub fn skip_particle_value(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let id = get_var(mut r)?
+    skip_particle(id, mut r, depth + 1)?
+}
+
+pub fn skip_position_source(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let kind = get_enum(mut r, 1)?
+    if kind == 0 {
+        skip_bytes(mut r, 8)?
+    } else {
+        let _ = get_var(mut r)?
+        skip_bytes(mut r, 4)?
+    }
+}
+
+fn skip_range(mut r: std.bytes.Reader, width: u64) fails { Bad } {
+    let flags = get_u8(mut r)?
+    if (flags & 1) != 0 { skip_bytes(mut r, width)? }
+    if (flags & 2) != 0 { skip_bytes(mut r, width)? }
+}
+
+pub fn skip_range_f32(mut r: std.bytes.Reader, depth: u32) fails { Bad } { skip_range(mut r, 4)? }
+
+pub fn skip_range_i32(mut r: std.bytes.Reader, depth: u32) fails { Bad } { skip_range(mut r, 4)? }
+
+pub fn skip_range_f64(mut r: std.bytes.Reader, depth: u32) fails { Bad } { skip_range(mut r, 8)? }
+
+pub fn skip_range_i64(mut r: std.bytes.Reader, depth: u32) fails { Bad } { skip_range(mut r, 8)? }
+
+pub fn skip_idset(mut r: std.bytes.Reader, depth: u32) fails { Bad } { let _ = IdSet.get(mut r)? }
+
+pub fn skip_effect(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let _ = get_var(mut r)?
+    loop (level: u32 = 0) {
+        if level > 32 { fail bad(r) }
+        let _ = get_var(mut r)?
+        let _ = get_var(mut r)?
+        skip_bytes(mut r, 3)?
+        if !get_bool(mut r)? { break }
+        continue(level + 1)
+    }
+}
+
+pub fn skip_consume(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let kind = get_enum(mut r, 4)?
+    if kind == 0 {
+        for _ in 0..get_count(mut r, 256)? {
+            skip_effect(mut r, depth)?
+        }
+        skip_bytes(mut r, 4)?
+    } else if kind == 1 {
+        skip_idset(mut r, depth)?
+    } else if kind == 3 {
+        skip_bytes(mut r, 4)?
+    } else if kind == 4 {
+        let _ = Sound.get(mut r)?
+    }
+}
+
+pub fn skip_predicate(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    if get_bool(mut r)? { skip_idset(mut r, depth)? }
+    if get_bool(mut r)? {
+        for _ in 0..get_count(mut r, 64)? {
+            let _ = get_str(mut r, 32767)?
+            if get_bool(mut r)? {
+                let _ = get_str(mut r, 32767)?
+            } else {
+                if get_bool(mut r)? { let _ = get_str(mut r, 32767)? }
+                if get_bool(mut r)? { let _ = get_str(mut r, 32767)? }
+            }
+        }
+    }
+    if get_bool(mut r)? { skip_nbt(mut r)? }
+    // Exact component matches, then partial ones.
+    for _ in 0..get_count(mut r, 256)? {
+        let id = get_var(mut r)?
+        skip_component(id, mut r, depth + 1)?
+    }
+    for _ in 0..get_count(mut r, 256)? {
+        let _ = get_var(mut r)?
+    }
+}
+
+pub fn skip_modifier(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let _ = get_var(mut r)?
+    let _ = get_str(mut r, 32767)?
+    skip_bytes(mut r, 8)?
+    let _ = get_var(mut r)?
+    let _ = get_var(mut r)?
+    if get_enum(mut r, 2)? == 2 { skip_nbt(mut r)? }
+}
+
+pub fn skip_kinetic(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let _ = get_var(mut r)?
+    skip_bytes(mut r, 8)?
+}
+
+pub fn skip_instrument(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    if get_var(mut r)? > 0 { return }
+    let _ = Sound.get(mut r)?
+    skip_bytes(mut r, 8)?
+    skip_nbt(mut r)?
+}
+
+pub fn skip_trim_material(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    if get_var(mut r)? > 0 { return }
+    let _ = get_str(mut r, 32767)?
+    for _ in 0..get_count(mut r, 256)? {
+        let _ = get_str(mut r, 32767)?
+        let _ = get_str(mut r, 32767)?
+    }
+    skip_nbt(mut r)?
+}
+
+pub fn skip_jukebox(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let raw = get_var(mut r)?
+    if raw < 0 { fail bad(r) }
+    if raw > 0 { return }
+    if get_var(mut r)? == 0 {
+        let _ = get_str(mut r, 32767)?
+        if get_bool(mut r)? { skip_bytes(mut r, 4)? }
+    }
+    skip_nbt(mut r)?
+    skip_bytes(mut r, 4)?
+    let _ = get_var(mut r)?
+}
+
+pub fn skip_banner_layer(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    if get_var(mut r)? == 0 {
+        let _ = get_str(mut r, 32767)?
+        let _ = get_str(mut r, 32767)?
+    }
+    let _ = get_var(mut r)?
+}
+
+pub fn skip_tool_rule(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    skip_idset(mut r, depth)?
+    if get_bool(mut r)? { skip_bytes(mut r, 4)? }
+    if get_bool(mut r)? { skip_bytes(mut r, 1)? }
+}
+
+pub fn skip_reduction(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    skip_bytes(mut r, 4)?
+    if get_bool(mut r)? { skip_idset(mut r, depth)? }
+    skip_bytes(mut r, 8)?
+}
+
+pub fn skip_page(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let _ = get_str(mut r, 32767)?
+    if get_bool(mut r)? { let _ = get_str(mut r, 32767)? }
+}
+
+pub fn skip_written_page(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    skip_nbt(mut r)?
+    if get_bool(mut r)? { skip_nbt(mut r)? }
+}
+
+pub fn skip_bee(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    let _ = get_var(mut r)?
+    skip_nbt(mut r)?
+    let _ = get_var(mut r)?
+    let _ = get_var(mut r)?
+}
+
+pub fn skip_sign_lines(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    for _ in 0..4 {
+        skip_nbt(mut r)?
+    }
+}

@@ -1,0 +1,207 @@
+// Replays a scenario written by the Rust reference program, compares the light and
+// times this engine on it. Usage: blood run --release solar.main -- FILE
+namespace solar
+
+struct Reader { data: Vec<u8>, at: u64 }
+
+@derive(Copy)
+struct Short {}
+
+fn Reader.uint(mut r: Reader, bytes: u64) -> u64 fails { Short } {
+    if r.data.len() - r.at < bytes {
+        fail Short {}
+    }
+    let out: u64 = 0
+    for i in 0..bytes {
+        out |= r.data[r.at + i].to_u64() << (i * 8)
+    }
+    r.at += bytes
+    out
+}
+
+// A count that the rest of the file can hold, so it is safe to allocate.
+fn Reader.count(mut r: Reader, bytes: u64, size: u64) -> u64 fails { Short } {
+    let n = r.uint(bytes)?
+    if n > (r.data.len() - r.at) / size {
+        fail Short {}
+    }
+    n
+}
+
+fn Reader.signed(mut r: Reader) -> i32 fails { Short } {
+    r.uint(4)?.to_u32().to_i32()
+}
+
+fn Reader.table(mut r: Reader) -> States fails { Short } {
+    let n = r.count(4, 16)?
+    let t = States { opacity: [], emission: [], full: [], partial: [], face_mask: [], masks: [] }
+    for _ in 0..n {
+        t.opacity.push(r.uint(1)?.to_u8())
+        t.emission.push(r.uint(1)?.to_u8())
+        t.full.push(r.uint(1)?.to_u8())
+        t.partial.push(r.uint(1)?.to_u8())
+        for _ in 0..6 {
+            t.face_mask.push(r.uint(2)?.to_u16())
+        }
+    }
+    let words = r.count(4, 8)?
+    for _ in 0..words {
+        t.masks.push(r.uint(8)?)
+    }
+    t
+}
+
+struct Loaded { cx: i32, cz: i32, states: Vec<u16> }
+
+// Cells that differ from the file's light, block and sky.
+fn Reader.compare(mut r: Reader, w: Solar, chunks: Vec<Loaded>) -> (u64, u64) fails { Short } {
+    let block: u64 = 0
+    let sky: u64 = 0
+    for c in chunks {
+        for layer in 0..2 {
+            for i in 0..w.cells() {
+                let want = r.uint(1)?.to_u8()
+                let x = c.cx * 16 + (i % 16).to_i32()
+                let y = w.min_y.to_i32() + (i / 256).to_i32()
+                let z = c.cz * 16 + (i / 16 % 16).to_i32()
+                if w.light(layer, x, y, z) != .Some(want) {
+                    if layer == BLOCK {
+                        block += 1
+                    } else {
+                        sky += 1
+                    }
+                }
+            }
+        }
+    }
+    (block, sky)
+}
+
+fn fresh(t: States, min_y: i32, sections: u64) -> Option<Solar> {
+    Solar.new(States {
+        opacity: t.opacity.clone(),
+        emission: t.emission.clone(),
+        full: t.full.clone(),
+        partial: t.partial.clone(),
+        face_mask: t.face_mask.clone(),
+        masks: t.masks.clone(),
+    }, min_y, sections, true)
+}
+
+fn replay(mut r: Reader) -> str fails { Short } {
+    let out = ""
+    if r.uint(4)? != 0x524c4f53 {
+        fail Short {}
+    }
+    let t = r.table()?
+    let sections = r.uint(1)?
+    let min_y = r.uint(2)?.to_u16().to_i16().to_i32()
+    let count = r.count(4, 8)?
+    let chunks: Vec<Loaded> = []
+    for _ in 0..count {
+        let cx = r.signed()?
+        let cz = r.signed()?
+        let states: Vec<u16> = []
+        for _ in 0..std.num.min(sections, MAX_SECTIONS) * SECTION {
+            states.push(r.uint(2)?.to_u16())
+        }
+        chunks.push(Loaded { cx, cz, states })
+    }
+
+    // First lighting: the whole grid, several times.
+    let best = std.u64.MAX
+    for _ in 0..5 {
+        let .Some(w) = fresh(t, min_y, sections) else {
+            fail Short {}
+        }
+        let start = std.perf.now_ns()
+        for c in chunks {
+            let _ = w.add_chunk(c.cx, c.cz, c.states).black_box()
+        }
+        best = std.num.min(best, std.perf.now_ns() - start)
+    }
+    let per_chunk = best / std.num.max(chunks.len(), 1)
+    let line = "blood first lighting: $per_chunk ns per chunk (best of 5 grids)\n"
+    out.push(line)
+
+    let .Some(w) = fresh(t, min_y, sections) else {
+        fail Short {}
+    }
+    for c in chunks {
+        if !w.add_chunk(c.cx, c.cz, c.states) {
+            fail Short {}
+        }
+    }
+    let (block, sky) = r.compare(w, chunks)?
+    let first = "after loading: $block block cells and $sky sky cells differ\n"
+    out.push(first)
+
+    let batches = r.count(4, 4)?
+    let single: u64 = 0
+    let singles: u64 = 0
+    let grouped: u64 = 0
+    let groups: u64 = 0
+    for batch in 0..batches {
+        let n = r.count(4, 14)?
+        let changes: Vec<Change> = []
+        for _ in 0..n {
+            let x = r.signed()?
+            let y = r.signed()?
+            let z = r.signed()?
+            changes.push(Change { x, y, z, state: r.uint(2)?.to_u16() })
+        }
+        let start = std.perf.now_ns()
+        let _ = w.set_blocks(changes).black_box()
+        let took = std.perf.now_ns() - start
+        if n == 1 {
+            single += took
+            singles += 1
+        } else {
+            grouped += took
+            groups += 1
+        }
+        let (b, s) = r.compare(w, chunks)?
+        if b + s != 0 {
+            let differ = "batch $batch: $b block cells and $s sky cells differ\n"
+            out.push(differ)
+        }
+    }
+    let a = single / std.num.max(singles, 1)
+    let g = grouped / std.num.max(groups, 1)
+    let times = "blood batch of 1: $a ns mean over $singles\nblood batch of 64: $g ns mean over $groups\n"
+    out.push(times)
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: solar FILE")
+            return 2
+        }
+        let data = try {
+            std.sys.Fs.read(args[0])?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("cannot read the file")
+                return 1
+            }
+        }
+        let r = Reader { data, at: 0 }
+        let report = try {
+            replay(mut r)?
+        } catch {
+            Short => {
+                std.sys.Stdio.eprintln("the file is cut short or not a scenario")
+                return 1
+            }
+        }
+        try {
+            std.sys.Stdio.write_out(report)?
+        } catch {
+            std.sys.IoError { .. } => return 1
+        }
+    }
+    0
+}

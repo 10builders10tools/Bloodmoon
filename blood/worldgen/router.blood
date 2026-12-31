@@ -1,0 +1,154 @@
+namespace worldgen
+
+// The three component stacks of the overworld noise settings.
+
+pub struct Router {
+    noise: Graph
+    erosion: u64
+    depth: u64
+    barrier: u64
+    floodedness: u64
+    spread: u64
+    lava: u64
+    final_density: u64
+    vein: Graph
+    vein_toggle: u64
+    vein_ridged: u64
+    vein_gap: u64
+    surface: Graph
+    surface_level: u64
+    climate: Graph
+    // temperature, vegetation, continents, erosion, depth, ridges
+    climates: Vec<u64>
+    aquifer_random: Splitter
+    ore_random: Splitter
+}
+
+fn root(mut t: Tree, settings: str, keys: [str], fallback: str) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let cursor = std.json.Cursor.new(std.bytes.of_str(settings).view_of())
+    let found: Option<std.json.Cursor> = .None
+    if cursor.opt_field("noise_router")? is .Some(router) {
+        found = field(router, [keys[0].clone()])?
+    }
+    if found.is_none() {
+        if cursor.opt_field("aquifers")? is .Some(aquifers) {
+            found = field(aquifers, [keys[keys.len() - 1].clone()])?
+        }
+    }
+    let node: u64 = 0
+    if found is .Some(c) {
+        node = t.parse(c, 0)?
+    } else if fallback != "" {
+        node = t.load(fallback, 0)?
+    } else {
+        node = t.constant(0.0)?
+    }
+    t.optimize(node)
+    t.slice_axes(node, ALL)?
+    node
+}
+
+fn surface_root(mut t: Tree, settings: str) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let cursor = std.json.Cursor.new(std.bytes.of_str(settings).view_of())
+    let router = need(cursor, ["noise_router"])?
+    let found = field(router, ["preliminary_surface_level", "chunk_surface_level"])?
+    if found.is_none() {
+        if cursor.opt_field("aquifers")? is .Some(aquifers) {
+            found = field(aquifers, ["surface_level"])?
+        }
+    }
+    let node: u64 = 0
+    if found is .Some(c) {
+        node = t.parse(c, 0)?
+    } else {
+        node = t.constant(0.0)?
+    }
+    t.optimize(node)
+    t.slice_axes(node, ALL)?
+    node
+}
+
+/// Reads `noise_settings/<name>.json` below a datapack `worldgen` directory.
+pub fn Router.load(dir: str, name: str, seed: u64) -> Router needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let settings = std.sys.Fs.read_text("$dir/noise_settings/${safe_name(name)?}.json")?
+    let random = Xoroshiro.from_seed(seed)
+    let base = random.next_splitter()
+
+    let t = Tree { dir: dir.clone(), nodes: [] }
+    let noise = Graph {}
+    let roots: Vec<u64> = []
+    let wanted: Vec<(str, str, str)> = [
+        ("erosion", "erosion", ""),
+        ("depth", "depth", ""),
+        ("barrier", "barrier", ""),
+        ("fluid_level_floodedness", "fluid_level_floodedness", ""),
+        ("fluid_level_spread", "fluid_level_spread", ""),
+        ("lava", "lava", ""),
+        ("final_density", "final_density", ""),
+    ]
+    for (key, other, fallback) in wanted {
+        let node = root(mut t, settings, [key.clone(), other.clone()], fallback.clone())?
+        roots.push(noise.add(t, node, base)?)
+    }
+
+    let vein = Graph {}
+    let veins: Vec<u64> = []
+    let vein_roots: Vec<(str, str)> = [
+        ("vein_toggle", "overworld/ore_vein/toggle"),
+        ("vein_ridged", "overworld/ore_vein/mask"),
+        ("vein_gap", "overworld/ore_vein/gap"),
+    ]
+    for (key, fallback) in vein_roots {
+        let node = root(mut t, settings, [key.clone(), key.clone()], fallback.clone())?
+        veins.push(vein.add(t, node, base)?)
+    }
+
+    let surface = Graph { interpolate: false }
+    let level = surface_root(mut t, settings)?
+    let surface_level = surface.add(t, level, base)?
+
+    let climate = Graph { interpolate: false }
+    let climates: Vec<u64> = []
+    for key in ["temperature", "vegetation", "continents", "erosion", "depth", "ridges"] {
+        let node = root(mut t, settings, [key.clone(), key.clone()], "")?
+        climates.push(climate.add(t, node, base)?)
+    }
+
+    let named = base.split_string("minecraft:aquifer")
+    let aquifer_random = named.next_splitter()
+
+    let ore_named = base.split_string("minecraft:ore")
+    let ore_random = ore_named.next_splitter()
+
+    Router {
+        ore_random,
+        aquifer_random,
+        noise,
+        erosion: roots[0],
+        depth: roots[1],
+        barrier: roots[2],
+        floodedness: roots[3],
+        spread: roots[4],
+        lava: roots[5],
+        final_density: roots[6],
+        vein,
+        vein_toggle: veins[0],
+        vein_ridged: veins[1],
+        vein_gap: veins[2],
+        surface,
+        surface_level,
+        climate,
+        climates,
+    }
+}
+
+/// The climate target biome selection searches for, at one block position.
+pub fn Router.climate_at(r: Router, mut s: State, x: i32, y: i32, z: i32) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for c in r.climates {
+        out.push(quantize(r.climate.at(mut s, c, x, y, z)))
+    }
+    out
+}
+
+pub fn quantize(v: f32) -> i64 { (v * 10000.0).to_i64() }

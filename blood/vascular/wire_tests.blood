@@ -1,0 +1,74 @@
+namespace vascular
+
+fn var_of(v: i32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_var(mut out, v)
+    out.into_vec()
+}
+
+fn var_back(data: [u8]) -> i32 fails { Bad } {
+    let r = std.bytes.Reader.new(data)
+    get_var(mut r)?
+}
+
+// Known encodings from the protocol: 0, 1, 127, 128, 255, 25565, i32::MAX, -1, i32::MIN.
+test "var int known bytes" {
+    assert var_of(0) == [0]
+    assert var_of(127) == [127]
+    assert var_of(128) == [128, 1]
+    assert var_of(25565) == [221, 199, 1]
+    assert var_of(2147483647) == [255, 255, 255, 255, 7]
+    assert var_of(-1) == [255, 255, 255, 255, 15]
+    assert var_of(-2147483648) == [128, 128, 128, 128, 8]
+    assert var_back([255, 255, 255, 255, 15])? == -1
+    assert var_back([221, 199, 1])? == 25565
+}
+
+test "var int rejects long and cut off input" {
+    assert (var_back([255, 255, 255, 255, 31]) ?? 7) == 7
+    assert (var_back([255, 255, 255, 255, 255, 1]) ?? 7) == 7
+    assert (var_back([128]) ?? 7) == 7
+}
+
+fn nbt_ok(data: [u8]) -> bool {
+    let r = std.bytes.Reader.new(data)
+    try { skip_nbt(mut r)?; r.remaining() == 0 } catch { _ => false }
+}
+
+test "nbt bounds" {
+    assert nbt_ok([0])
+    assert nbt_ok([10, 0])
+    assert nbt_ok([8, 0, 2, 104, 105])
+    assert !nbt_ok([8, 0, 9, 104])
+    assert !nbt_ok([9, 0, 127, 255, 255, 255])
+    assert !nbt_ok([7, 255, 255, 255, 255])
+    assert !nbt_ok([13, 0])
+    let deep: Vec<u8> = []
+    for _ in 0..2000 {
+        deep.push(9)
+        deep.push(0)
+        deep.push(0)
+        deep.push(0)
+        deep.push(1)
+    }
+    let bytes: Vec<u8> = [9]
+    for b in deep {
+        bytes.push(b)
+    }
+    assert !nbt_ok(bytes)
+}
+
+test "lp vector known bytes and bounds" {
+    let out = std.bytes.Bytes.new()
+    put_lp(mut out, Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    assert out.len() == 1
+    put_lp(mut out, Vec3 { x: 10.0, y: -10.0, z: 0.0 })
+    let data = out.into_vec()
+    let r = std.bytes.Reader.new(data)
+    let zero = get_lp(mut r)?
+    assert zero.x == 0.0
+    let v = get_lp(mut r)?
+    assert v.x > 9.99 && v.x < 10.01
+    assert v.y < -9.99 && v.y > -10.01
+    assert r.remaining() == 0
+}

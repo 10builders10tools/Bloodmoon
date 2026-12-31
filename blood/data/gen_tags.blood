@@ -1,0 +1,183 @@
+namespace bloodmoon_data
+
+pub struct Registries {
+    pub blocks: Map<str, u16>
+    pub items: Map<str, u16>
+    pub entities: Map<str, u16>
+    pub fluids: Vec<Fluid>
+}
+
+/// File and directory names in byte order.
+priv fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.sys.Fs.list(dir)?
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// `*.json` file names without the extension, in the order the file names sort.
+pub fn json_files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in entries(dir)? {
+        if e.name.ends_with(".json") && e.name.len() > 5 {
+            out.push(e.name[..e.name.len() - 5].clone())
+        }
+    }
+    out
+}
+
+/// Reads the values of every tag file below `dir` into `raw`, keyed `registry` then `namespace:path`.
+priv fn walk(dir: str, rel: str, space: str, mut raw: Map<str, Map<str, Vec<str>>>) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    for e in entries(dir)? {
+        let path = "$dir/${e.name}"
+        let below = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+        if e.kind is .Dir {
+            walk(path, below, space, mut raw)?
+        } else if e.name.ends_with(".json") && e.name != "_list.json" {
+            add_tag(path, below, space, mut raw)?
+        }
+    }
+}
+
+priv fn add_tag(path: str, rel: str, space: str, mut raw: Map<str, Map<str, Vec<str>>>) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let stem = rel[..rel.len() - 5].clone()
+    let parts = stem.split("/")
+    if parts.len() < 2 {
+        fail Bad { what: "$path: tag outside a registry folder" }
+    }
+    let registry = parts[0].clone()
+    let skip: u64 = 1
+    if registry == "worldgen" {
+        let sub = parts[1].clone()
+        if sub == "biomes" {
+            sub = "biome"
+        } else if sub == "feature" {
+            sub = "configured_feature"
+        }
+        registry = "worldgen/$sub"
+        skip = 2
+    } else {
+        for plural in [("blocks", "block"), ("items", "item"), ("fluids", "fluid"), ("entity_types", "entity_type"), ("game_events", "game_event"), ("biomes", "biome")] {
+            if registry == plural.0 {
+                registry = plural.1.clone()
+            }
+        }
+    }
+    let name = "$space:${std.text.join(parts.slice(skip, parts.len()), "/")}"
+
+    let file = read_json(path)?
+    let list = field(file, "values", path)?
+    let values: Vec<str> = []
+    for i in 0..list.len() {
+        let v = item(list, i, path)?
+        values.push(if v.is_object() { text(v, "id", path)? } else { string(v, path)? })
+    }
+    let tags: Map<str, Vec<str>> = raw.remove(registry) ?? Map.new()
+    tags.insert(name, values)
+    raw.insert(registry, move tags)
+}
+
+/// Appends the values of `name` with nested `#` tags expanded. `path` breaks cycles.
+priv fn resolve(tags: Map<str, Vec<str>>, name: str, mut path: Vec<str>, mut out: Vec<str>, mut seen: Set<str>) {
+    let .Some(values) = tags.get_view(name) else {
+        return
+    }
+    if path.contains(name) {
+        return
+    }
+    path.push(name.clone())
+    for v in values {
+        let v = v.clone()
+        if v.starts_with("#") {
+            let sub = v[1..].clone()
+            let full = if sub.contains(":") { sub.clone() } else { "minecraft:$sub" }
+            resolve(tags, full, mut path, mut out, mut seen)
+        } else {
+            let clean = strip(v)
+            if seen.insert(clean.clone()) {
+                out.push(clean)
+            }
+        }
+    }
+    let _ = path.pop() ?? ""
+}
+
+/// The name to id table of a registry, empty when the registry has no numeric ids.
+priv fn registry_ids(assets: str, registry: str, known: Registries) -> Map<str, u16> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let out: Map<str, u16> = Map.new()
+    if registry == "block" {
+        out = known.blocks.clone()
+    } else if registry == "item" {
+        out = known.items.clone()
+    } else if registry == "entity_type" {
+        out = known.entities.clone()
+    } else if registry == "fluid" {
+        for f in known.fluids {
+            out.insert(f.name.clone(), f.id)
+            out.insert("minecraft:${f.name}", f.id)
+        }
+    } else if registry == "game_event" {
+        let events = read_json("$assets/game_event.json")?
+        let names: Vec<str> = []
+        for i in 0..events.len() {
+            names.push(text(item(events, i, "game_event.json")?, "name", "game_event.json")?)
+        }
+        out = names_to_ids(names)
+    } else if registry == "potion" || registry == "point_of_interest_type" {
+        let file = if registry == "potion" { "potion.json" } else { "poi_types.json" }
+        let root = read_json("$assets/$file")?
+        for name in sorted_keys(root, file)? {
+            let id = small(field(root, name, file)?, "id", file)?.to_u16()
+            out.insert(name.clone(), id)
+            out.insert("minecraft:$name", id)
+        }
+    } else {
+        let dir = "$assets/datapack/data/minecraft/$registry"
+        if std.sys.Fs.exists(dir)? {
+            out = names_to_ids(json_files(dir)?)
+        }
+    }
+    out
+}
+
+pub fn gen_tags(assets: str, known: Registries) -> Vec<Tag> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let roots: Vec<(str, str)> = []
+    for e in entries("$assets/datapack/data")? {
+        roots.push((e.name.clone(), "$assets/datapack/data/${e.name}/tags"))
+    }
+    // a fresh datapack has no conventional tags until the Rust build copies them
+    if !std.sys.Fs.exists("$assets/datapack/data/c")? {
+        roots.push(("c", "$assets/conventional_tags/data/c/tags"))
+    }
+    let raw: Map<str, Map<str, Vec<str>>> = Map.new()
+    for root in roots {
+        if std.sys.Fs.exists(root.1)? {
+            walk(root.1, "", root.0, mut raw)?
+        }
+    }
+
+    let registries: Vec<str> = []
+    raw.for_each { registry, _ => registries.push(registry.clone()) }
+    registries.sort()
+    let out: Vec<Tag> = []
+    for registry in registries {
+        let ids = registry_ids(assets, registry, known)?
+        let tags = raw.remove(registry) ?? Map.new()
+        let names: Vec<str> = []
+        tags.for_each { name, _ => names.push(name.clone()) }
+        names.sort()
+        for name in names {
+            let values: Vec<str> = []
+            let path: Vec<str> = []
+            let seen: Set<str> = Set.new()
+            resolve(tags, name, mut path, mut values, mut seen)
+            let numbers: Vec<u16> = []
+            for v in values {
+                if ids.lookup(v) is .Some(id) {
+                    numbers.push(id)
+                }
+            }
+            out.push(Tag { registry: registry.clone(), name: name.clone(), values, ids: numbers })
+        }
+    }
+    out
+}

@@ -1,0 +1,48 @@
+// Run with `blood bench` in this directory.
+namespace vascular
+
+fn section_values() -> Vec<u16> {
+    let values: Vec<u16> = []
+    for i in 0..4096 {
+        values.push(((i * 7) % 16).to_u16())
+    }
+    values
+}
+
+pub fn bench_pack_section_4bit(mut b: std.perf.Bencher) -> u64 {
+    let values = section_values()
+    let palette: Vec<u16> = []
+    for i in 0..16 {
+        palette.push(i.to_u16())
+    }
+    let total: u64 = 0
+    while b.step() {
+        let out = std.bytes.Bytes.new()
+        put_container(mut out, 4, palette.view_of(), values.view_of())
+        total = total.wrapping_add(out.into_vec().len())
+    }
+    total
+}
+
+pub fn bench_add_entity(mut b: std.perf.Bencher) -> u64 {
+    let total: u64 = 0
+    while b.step() {
+        let out = std.bytes.Bytes.new()
+        AddEntity.sample().encode_out_play_add_entity(mut out)
+        total = total.wrapping_add(out.into_vec().len())
+    }
+    total
+}
+
+pub fn bench_decode_move_player(mut b: std.perf.Bencher) -> u64 {
+    let out = std.bytes.Bytes.new()
+    PlayerPosRot.sample().put(mut out)
+    let data = out.into_vec()
+    let total: u64 = 0
+    while b.step() {
+        let r = std.bytes.Reader.new(data)
+        let p = PlayerPosRot.get(mut r) ?? PlayerPosRot.sample()
+        total = total.wrapping_add(p.flags.to_u64())
+    }
+    total
+}

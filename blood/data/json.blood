@@ -1,0 +1,110 @@
+namespace bloodmoon_data
+
+// Strict readers: a missing or mistyped field fails with the place it was expected.
+
+priv fn missing(at: str, key: str) -> Bad {
+    Bad { what: "$at: missing or wrong $key" }
+}
+
+pub fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    std.json.Value.parse_bytes(bytes) catch {
+        std.json.Bad { .. } => fail Bad { what: "$path: not valid JSON" },
+    }
+}
+
+pub fn opt_field(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    match v.get_view(key) {
+        .Some(x) => if x.is_null() { .None } else { .Some(x) }
+        .None => .None
+    }
+}
+
+pub fn field(v: std.json.Value, key: str, at: str) -> view std.json.Value fails { Bad } {
+    let .Some(x) = opt_field(v, key) else {
+        fail missing(at, key)
+    }
+    x
+}
+
+pub fn text(v: std.json.Value, key: str, at: str) -> str fails { Bad } {
+    let .Some(x) = field(v, key, at)?.as_str() else {
+        fail missing(at, key)
+    }
+    x
+}
+
+pub fn flag(v: std.json.Value, key: str, at: str) -> bool fails { Bad } {
+    let .Some(x) = field(v, key, at)?.as_bool() else {
+        fail missing(at, key)
+    }
+    x
+}
+
+pub fn int(v: std.json.Value, key: str, at: str, low: i64, high: i64) -> i64 fails { Bad } {
+    let .Some(x) = field(v, key, at)?.as_i64() else {
+        fail missing(at, key)
+    }
+    if x < low || x > high {
+        fail missing(at, key)
+    }
+    x
+}
+
+pub fn small(v: std.json.Value, key: str, at: str) -> u8 fails { Bad } {
+    int(v, key, at, 0, 255)?.to_u8()
+}
+
+pub fn short(v: std.json.Value, key: str, at: str) -> u16 fails { Bad } {
+    int(v, key, at, 0, 65535)?.to_u16()
+}
+
+pub fn double(v: std.json.Value, key: str, at: str) -> f64 fails { Bad } {
+    let .Some(x) = field(v, key, at)?.as_f64() else {
+        fail missing(at, key)
+    }
+    x
+}
+
+pub fn float(v: std.json.Value, key: str, at: str) -> f32 fails { Bad } {
+    double(v, key, at)?.to_f32()
+}
+
+pub fn length(v: std.json.Value, key: str, at: str) -> u64 fails { Bad } {
+    let x = field(v, key, at)?
+    if !x.is_array() {
+        fail missing(at, key)
+    }
+    x.len()
+}
+
+pub fn item(v: std.json.Value, i: u64, at: str) -> view std.json.Value fails { Bad } {
+    let .Some(x) = v.at_view(i) else {
+        fail Bad { what: "$at: short list" }
+    }
+    x
+}
+
+pub fn string(v: std.json.Value, at: str) -> str fails { Bad } {
+    let .Some(x) = v.as_str() else {
+        fail Bad { what: "$at: expected text" }
+    }
+    x
+}
+
+/// Member names of an object in byte order, the order a sorted map reads them.
+pub fn sorted_keys(v: std.json.Value, at: str) -> Vec<str> fails { Bad } {
+    let .Object { keys, .. } = v else {
+        fail Bad { what: "$at: expected an object" }
+    }
+    let out: Vec<str> = []
+    for i in 0..keys.len() {
+        out.push(keys[i].clone())
+    }
+    out.sort()
+    out
+}
+
+pub fn strip(name: str) -> str {
+    if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() }
+}

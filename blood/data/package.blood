@@ -1,0 +1,5 @@
+Package {
+    name: "bloodmoon_data"
+    caps: [.Fs, .Stdio, .Env]
+    entry: "bloodmoon_data.main"
+}

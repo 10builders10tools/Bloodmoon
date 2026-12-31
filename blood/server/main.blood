@@ -1,0 +1,288 @@
+/// Sockets: one thread, every socket non-blocking, one readiness queue. Chunks come from
+/// another thread, which spreads the work over the pool.
+namespace server
+
+/// Keep in step with `package.blood`.
+pub const VERSION: str = "0.0.5"
+pub const MAX_CONNECTIONS: u64 = 100
+pub const TICK: u64 = 50000000
+pub const READ_CHUNK: u64 = 65536
+/// How long a closing connection may take to accept its last bytes.
+pub const DRAIN_LIMIT: u64 = 5 * SECOND
+pub const LISTENER: u64 = 9223372036854775808
+
+struct Client {
+    conn: Conn,
+    closing_since: Option<u64>,
+    watching_write: bool,
+}
+
+struct Args {
+    assets: str,
+    data: str,
+    seed: u64,
+    bind: str,
+    port: u16,
+}
+
+fn parse_args(args: Vec<str>) -> Args fails { Bad } {
+    let out = Args { assets: "assets", data: "data.bin", seed: 0, bind: "127.0.0.1", port: 25565 }
+    loop (i: u64 = 0) {
+        if i >= args.len() { break }
+        if i + 1 >= args.len() { fail Bad { why: "usage: [--assets DIR] [--data FILE] [--seed N] [--bind IP] [--port N]" } }
+        let flag = args[i].clone()
+        let value = args[i + 1].clone()
+        if flag == "--assets" {
+            out.assets = move value
+        } else if flag == "--data" {
+            out.data = move value
+        } else if flag == "--seed" {
+            out.seed = try { std.num.parse_u64(value)? } catch { _ => fail Bad { why: "the seed must be a positive number" } }
+        } else if flag == "--bind" {
+            out.bind = move value
+        } else if flag == "--port" {
+            let n = try { std.num.parse_u64(value)? } catch { _ => fail Bad { why: "bad port" } }
+            if n == 0 || n > 65535 { fail Bad { why: "bad port" } }
+            out.port = n.to_u16()
+        } else {
+            fail Bad { why: "usage: [--assets DIR] [--data FILE] [--seed N] [--bind IP] [--port N]" }
+        }
+        continue(i + 2)
+    }
+    out
+}
+
+fn log(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(line)
+}
+
+fn close_fd(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+fn drop_client(mut clients: Map<i32, Client>, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Net, std.sys.Poll } {
+    let _ = clients.remove(fd)
+    std.sys.Poll.deregister(mut poll, fd) ?? ()
+    close_fd(fd)
+}
+
+/// Writes what the socket takes now; `false` when the connection is gone.
+fn flush(fd: i32, mut client: Client, mut poll: std.sys.Poller) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let sent: u64 = 0
+    let alive = true
+    let f = std.os.from_raw(fd)
+    while sent < client.conn.outbox.len() {
+        let n = try {
+            std.sys.Net.send_from(f, client.conn.outbox, sent)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                alive = kind == .WouldBlock
+                0
+            },
+        }
+        if n == 0 { break }
+        sent += n
+    }
+    let _ = std.os.into_raw(move f)
+    if !alive { return false }
+    client.conn.outbox.consume(sent)
+    let pending = !client.conn.outbox.is_empty()
+    if pending != client.watching_write {
+        client.watching_write = pending
+        let interest = if pending {
+            std.sys.Interest.of(.Readable).with(.Writable)
+        } else {
+            std.sys.Interest.of(.Readable)
+        }
+        try { std.sys.Poll.modify(mut poll, fd, std.sys.Token { raw: fd.to_u64() }, interest)? } catch { std.sys.IoError { .. } => return false }
+    }
+    true
+}
+
+/// Reads once and handles what arrived; `false` when the connection is gone.
+fn read(fd: i32, mut client: Client, assets: Assets, players: u64, now: u64) -> bool needs { std.sys.Net, std.sys.Stdio } {
+    let f = std.os.from_raw(fd)
+    let got: Option<u64> = try {
+        .Some(std.sys.Net.recv_upto(f, mut client.conn.inbox, READ_CHUNK)?)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind == .WouldBlock { .None } else { .Some(0) },
+    }
+    let _ = std.os.into_raw(move f)
+    let .Some(n) = got else { return true }
+    if n == 0 { return false }
+    if client.conn.closing {
+        client.conn.inbox.clear()
+        return true
+    }
+    try {
+        receive(mut client.conn, assets, players, now)?
+    } catch {
+        Bad { why } => {
+            log("dropping a connection: $why")
+            kick(mut client.conn, assets, why)
+        },
+    }
+    true
+}
+
+fn accept_all(mut clients: Map<i32, Client>, mut poll: std.sys.Poller, listener: std.os.Fd, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        let next: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.accept_nonblocking(listener)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        let .Some(socket) = next else { break }
+        if clients.len() >= MAX_CONNECTIONS {
+            std.sys.Net.close_quiet(move socket)
+            continue
+        }
+        let fd = std.os.into_raw(move socket)
+        let watched = try {
+            std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_u64() }, std.sys.Interest.of(.Readable))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if watched {
+            clients.insert(fd, Client { conn: Conn.new(now), closing_since: .None, watching_write: false })
+        } else {
+            close_fd(fd)
+        }
+        continue
+    }
+}
+
+fn playing(clients: Map<i32, Client>) -> u64 {
+    let n: u64 = 0
+    for fd in clients.keys_view() {
+        if clients.get_view(fd) is .Some(client) {
+            if client.conn.state == .Play && !client.conn.closing { n += 1 }
+        }
+    }
+    n
+}
+
+fn fds(clients: Map<i32, Client>) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for fd in clients.keys_view() { out.push(fd) }
+    out
+}
+
+fn serve(
+    assets: Assets,
+    listener: std.os.Fd,
+    mut poll: std.sys.Poller,
+    signals: std.sys.SignalWatcher,
+    requests: std.sync.Channel<(i64, i64)>,
+    ready_chunks: std.sync.Channel<Ready>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let clients: Map<i32, Client> = Map.new()
+    let ready = Vec.with_capacity(std.sys.POLL_BATCH)
+    let ticked: u64 = 0
+    let view = View.new()
+    while std.sys.Signals.try_recv(signals)? is .None {
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(TICK))?
+        let now = std.perf.now_ns()
+        for i in 0..ready.len() {
+            let event = ready[i]
+            if event.token.raw == LISTENER {
+                accept_all(mut clients, mut poll, listener, now)
+                continue
+            }
+            let fd = event.token.raw.to_i32()
+            let players = playing(clients)
+            let .Some(client) = clients.remove(fd) else { continue }
+            let alive = if event.readable || event.hangup || event.error {
+                read(fd, mut client, assets, players, now)
+            } else {
+                true
+            }
+            let alive = alive && flush(fd, mut client, mut poll)
+            clients.insert(fd, move client)
+            if !alive { drop_client(mut clients, mut poll, fd) }
+        }
+        if now - ticked >= TICK {
+            ticked = now
+            while ready_chunks.try_recv() is .Ok(one) { view.add(move one) }
+            for fd in fds(clients) {
+                let .Some(client) = clients.remove(fd) else { continue }
+                tick(mut client.conn, assets, mut view, now)
+                if client.conn.closing && client.closing_since is .None { client.closing_since = .Some(now) }
+                let alive = flush(fd, mut client, mut poll)
+                let done = client.conn.closing && client.conn.outbox.is_empty()
+                let stuck = client.conn.outbox.len() > MAX_OUTBOX ||
+                    now - (client.closing_since ?? now) > DRAIN_LIMIT
+                clients.insert(fd, move client)
+                if !alive || done || stuck { drop_client(mut clients, mut poll, fd) }
+            }
+            for at in view.wanted { let _ = requests.try_send(at) }
+            view.wanted.clear()
+        }
+    }
+    log("stopping")
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        kick(mut client.conn, assets, "Server closed")
+        let _ = flush(fd, mut client, mut poll)
+        clients.insert(fd, move client)
+        drop_client(mut clients, mut poll, fd)
+    }
+}
+
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Bad, std.Malformed } {
+    let args = parse_args(std.os.args())?
+    let assets = load_assets(args.assets)?
+    log("Preparing the world with seed ${args.seed}")
+    let (generator, world) = load_terrain(args.assets, args.data, args.seed, assets.biomes, assets.ids.level_chunk)?
+    assets.spawn = generator.spawn()
+    let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
+    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer std.sys.SignalWatcher.close(move signals) ?? ()
+    let socket = std.sys.Net.listen(address, std.sys.ListenOptions { reuse_addr: true })?
+    let listener_fd = std.os.into_raw(move socket)
+    let listener = std.os.from_raw(listener_fd)
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register(mut poll, listener_fd, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    if args.bind != "127.0.0.1" && args.bind != "::1" {
+        log("WARNING: offline mode on ${args.bind}: anyone who can reach this port can join under any name")
+    }
+    log("BloodMoon $VERSION for Minecraft ${assets.version} listening on ${args.bind}:${args.port} (offline mode, no encryption)")
+    let requests: std.sync.Channel<(i64, i64)> = std.sync.Channel.new(0)
+    let ready: std.sync.Channel<Ready> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move ready)
+    // Only the generator thread ever takes it.
+    let world = std.sync.Mutex.new(move world)
+    defer { let _ = std.sync.Mutex.into_inner(move world) }
+    scope {
+        let builder = fork { world.with { mut w => generate(generator, mut w, requests, ready) } }
+        defer std.tasks.Task.join_ok(move builder)
+        defer std.sync.Channel.close(requests)
+        serve(assets, listener, mut poll, signals, requests, ready)?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
+    try {
+        provide { std.tasks.PoolTasks } { run()? }
+        0
+    } catch {
+        std.sys.IoError { path, kind } => {
+            log("error: $path: $kind")
+            1
+        },
+        Bad { why } => {
+            log("error: $why")
+            1
+        },
+        std.Malformed { .. } => {
+            log("error: the bind address is not an IP address")
+            1
+        },
+    }
+}

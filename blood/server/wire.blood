@@ -1,0 +1,134 @@
+/// Java protocol primitives and framing. Every input here comes from the network.
+namespace server
+
+/// Packets of at least this many bytes are zlib compressed once compression is on.
+pub const THRESHOLD: u64 = 256
+
+@derive(Show)
+pub struct Bad { why: str }
+
+pub fn varint_len(v: u64) -> u64 {
+    if v < 128 { 1 } else if v < 16384 { 2 } else if v < 2097152 { 3 } else if v < 268435456 { 4 } else { 5 }
+}
+
+pub fn put_varint(mut out: std.bytes.Bytes, v: u64) {
+    loop (rest: u64 = v) {
+        if rest < 128 {
+            out.push_byte(rest.to_u8())
+            break
+        }
+        out.push_byte((rest % 128 + 128).to_u8())
+        continue(rest / 128)
+    }
+}
+
+pub fn put_string(mut out: std.bytes.Bytes, s: str) {
+    put_varint(mut out, s.len())
+    out.push_str(s)
+}
+
+/// Big endian two's complement.
+pub fn put_i32(mut out: std.bytes.Bytes, v: i64) {
+    let u = if v < 0 { 4294967296 + v } else { v }
+    out.push_u32_be(u.to_u64().to_u32())
+}
+
+pub fn put_f64(mut out: std.bytes.Bytes, v: f64) {
+    out.push_u64_be(std.f64.to_bits(v))
+}
+
+pub fn read_u8(mut r: std.bytes.Reader) -> u8 fails { Bad } {
+    let .Some(v) = r.u8() else { fail Bad { why: "packet too short" } }
+    v
+}
+
+pub fn read_u64(mut r: std.bytes.Reader) -> u64 fails { Bad } {
+    let .Some(v) = r.u64_be() else { fail Bad { why: "packet too short" } }
+    v
+}
+
+pub fn read_f64(mut r: std.bytes.Reader) -> f64 fails { Bad } {
+    std.f64.from_bits(read_u64(mut r)?)
+}
+
+/// A 32 bit VarInt, returned unsigned.
+pub fn read_varint(mut r: std.bytes.Reader) -> u64 fails { Bad } {
+    loop (value: u64 = 0, scale: u64 = 1, n: u64 = 1) {
+        let b = read_u8(mut r)?.to_u64()
+        if n == 5 && b > 15 { fail Bad { why: "VarInt too long" } }
+        let next = value + (b % 128) * scale
+        if b < 128 { break next }
+        continue(next, scale * 128, n + 1)
+    }
+}
+
+pub fn read_string(mut r: std.bytes.Reader, max: u64) -> str fails { Bad } {
+    let len = read_varint(mut r)?
+    if len > max * 3 { fail Bad { why: "string too long" } }
+    let .Some(bytes) = r.take(len) else { fail Bad { why: "packet too short" } }
+    let s = try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => fail Bad { why: "string is not UTF-8" } }
+    let chars: u64 = 0
+    for _ in s.chars() { chars += 1 }
+    if chars > max { fail Bad { why: "string too long" } }
+    s
+}
+
+/// Appends `body` (packet id and data) to `out` as one frame.
+pub fn put_frame(mut out: std.bytes.Bytes, body: [u8], compressed: bool) {
+    if !compressed {
+        put_varint(mut out, body.len())
+        out.push_bytes(body)
+    } else if body.len() < THRESHOLD {
+        put_varint(mut out, body.len() + 1)
+        out.push_byte(0)
+        out.push_bytes(body)
+    } else {
+        let data = std.compress.deflate.deflate_zlib_level(body, 1)
+        put_varint(mut out, varint_len(body.len()) + data.len())
+        put_varint(mut out, body.len())
+        out.push_bytes(data)
+    }
+}
+
+/// Removes the next whole frame from `inbox` and returns its packet id and data, or `.None`
+/// while the frame is incomplete. `max` bounds both the frame and its decompressed size.
+pub fn take_frame(mut inbox: std.bytes.Bytes, compressed: bool, max: u64) -> Option<std.bytes.Bytes> fails { Bad } {
+    let have = inbox.len()
+    let len: u64 = 0
+    let scale: u64 = 1
+    let at: u64 = 0
+    loop {
+        if at == 3 { fail Bad { why: "frame length too long" } }
+        if at == have { return .None }
+        let b = inbox.view_of()[at].to_u64()
+        at += 1
+        len += (b % 128) * scale
+        scale = scale * 128
+        if b < 128 { break }
+        continue
+    }
+    if len == 0 || len > max { fail Bad { why: "bad frame length" } }
+    if have - at < len { return .None }
+    let body = std.bytes.Bytes.new()
+    let frame = inbox.view_of()[at..at + len]
+    if !compressed {
+        body.push_bytes(frame)
+    } else {
+        let r = std.bytes.Reader.new(frame)
+        let size = read_varint(mut r)?
+        let rest = frame[r.pos()..frame.len()]
+        if size == 0 {
+            body.push_bytes(rest)
+        } else {
+            if size < THRESHOLD || size > max { fail Bad { why: "bad uncompressed size" } }
+            let options = std.compress.deflate.Options.default()
+            options.max_out = size
+            options.size_hint = size
+            let data = try { std.compress.deflate.inflate_zlib(rest, options)? } catch { _ => fail Bad { why: "bad zlib data" } }
+            if data.len() != size { fail Bad { why: "uncompressed size mismatch" } }
+            body.push_bytes(data)
+        }
+    }
+    inbox.consume(at + len)
+    .Some(move body)
+}

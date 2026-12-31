@@ -1,0 +1,164 @@
+namespace bloodmoon_data
+
+priv fn tiny() -> Data {
+    Data {
+        game_version: "t",
+        protocol_version: 1,
+        properties: [Property { name: "lit", values: ["true", "false"] }, Property { name: "age", values: ["0", "1", "2"] }],
+        blocks: [block("air", 0, 1, []), block("lamp", 1, 6, [0, 1])],
+        states: [state(0), state(1), state(1), state(1), state(1), state(1), state(1)],
+        shapes: [],
+        shape_lists: [[]],
+        sound_types: [],
+        sounds: [],
+        items: [],
+        tags: [Tag { registry: "block", name: "minecraft:lights", values: ["lamp"], ids: [1] }],
+        fluids: [],
+        biomes: [],
+        entities: [],
+        recipes: [],
+        packets: [],
+    }
+}
+
+priv fn block(name: str, first: u16, count: u16, properties: Vec<u16>) -> Block {
+    Block {
+        name: name.clone(),
+        first_state: first,
+        state_count: count,
+        default_state: first,
+        hardness: 0.0,
+        blast_resistance: 0.0,
+        slipperiness: 0.0,
+        velocity_multiplier: 0.0,
+        jump_velocity_multiplier: 0.0,
+        bounce_restitution: 0.0,
+        fall_distance_reduction: 0.0,
+        item_id: 0,
+        map_color: 0,
+        piston: 0,
+        block_entity_type: NONE,
+        flammable: false,
+        spread_chance: 0,
+        burn_chance: 0,
+        offset_type: 0,
+        max_horizontal_offset: 0.0,
+        max_vertical_offset: 0.0,
+        properties: properties.clone(),
+    }
+}
+
+priv fn state(block: u16) -> State {
+    State { block, flags: 0, sides: 2, luminance: 0, opacity: 0, sound_type: 255, collision: 0, outline: 0 }
+}
+
+priv fn refused(bytes: [u8]) -> bool {
+    try {
+        let _ = decode(bytes)?
+        false
+    } catch {
+        Bad { .. } => true,
+    }
+}
+
+test "state ids and properties convert both ways, last property fastest" {
+    let game = decode(encode(tiny()))?
+    // lamp: lit index 1, age index 2 is offset 1 * 3 + 2
+    assert game.state_of(1, [1, 2]) == .Some(6)
+    let values = game.property_values(6) ?? []
+    assert values.len() == 2 && values[0] == 1 && values[1] == 2
+    assert game.block_of(6) == .Some(1)
+    assert game.block_id("lamp") == .Some(1)
+    assert game.has_tag("block", "minecraft:lights", 1)
+    assert !game.has_tag("item", "minecraft:lights", 1)
+    assert game.data.states[1].side_solid(1) && !game.data.states[1].side_solid(0)
+}
+
+test "ids and values out of range answer none" {
+    let game = decode(encode(tiny()))?
+    assert game.block_of(7) == .None
+    assert game.block_of(NONE) == .None
+    assert game.property_values(7) is .None
+    assert game.state_of(2, []) == .None
+    assert game.state_of(1, [0]) == .None
+    assert game.state_of(1, [0, 3]) == .None
+}
+
+test "every truncation and a trailing byte are refused" {
+    let bytes = encode(tiny())
+    assert !refused(bytes)
+    for n in 0..bytes.len() {
+        assert refused(bytes[..n])
+    }
+    bytes.push(0)
+    assert refused(bytes)
+}
+
+test "changing any one byte never traps the loader or the lookups" {
+    let bytes = encode(tiny())
+    let refusals: u64 = 0
+    for i in 0..bytes.len() {
+        for value in [0u8, 1, 127, 128, 255] {
+            let damaged = bytes.clone()
+            damaged[i] = value
+            refusals += load_and_read(damaged)
+        }
+    }
+    // some damage only renames or rescales, the rest must be caught
+    assert refusals > 0 && refusals < 5 * bytes.len()
+}
+
+/// 1 when refused, 0 after running every lookup on what loaded.
+priv fn load_and_read(bytes: [u8]) -> u64 {
+    try {
+        let game = decode(bytes)?
+        for s in 0..16u16 {
+            let _ = game.property_values(s)
+            let _ = game.fluid_of(s)
+        }
+        0
+    } catch {
+        Bad { .. } => 1,
+    }
+}
+
+test "broken cross references are refused" {
+    let data = tiny()
+    data.states[3].block = 0
+    assert refused(encode(data))
+    data = tiny()
+    data.states[1].collision = 1
+    assert refused(encode(data))
+    data = tiny()
+    data.blocks[1].properties = [0, 7]
+    assert refused(encode(data))
+    data = tiny()
+    data.blocks[1].state_count = 5
+    assert refused(encode(data))
+}
+
+test "shrink drops the empty border of a pattern" {
+    let rows = shrink(["   ", " X ", " XX"])?
+    assert rows.len() == 2 && rows[0] == "X " && rows[1] == "XX"
+}
+
+// Reads the checkout's assets; the values are literals of pumpkin-data's generated source.
+test "generated data agrees with known Rust values" {
+    provide { std.sys.Host } {
+        let assets = "../assets"
+        if !std.sys.Fs.exists("$assets/datapack/data/minecraft")? {
+            let _ = dbg("skipped: no datapack in this checkout")
+        } else {
+            let bytes = encode(generate(assets)?)
+            assert bytes == encode(generate(assets)?)
+            let game = decode(bytes)?
+            assert game.data.states.len() == 37840 && game.data.blocks.len() == 1311
+            let stone = (game.block_id("stone") ?? NONE).to_u64()
+            assert stone == 1 && game.data.blocks[stone].hardness == 1.5 && game.data.blocks[stone].default_state == 1
+            assert game.data.states[1].flags == 3524 && game.data.states[1].sides == 255 && game.data.states[1].opacity == 15
+            assert game.data.items[(game.item_id("apple") ?? NONE).to_u64()].nutrition == 4
+            assert game.fluid_of(100) == .Some(1)
+            assert game.packet_id(false, "status", "ping_request") == .Some(1)
+        }
+    }
+}

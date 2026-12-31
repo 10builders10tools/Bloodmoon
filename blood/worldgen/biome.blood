@@ -1,0 +1,191 @@
+namespace worldgen
+
+// Multi noise biome selection, mirroring biome/mod.rs and multi_noise_sampler.rs.
+
+struct BiomeNode {
+    low: Vec<i64>
+    high: Vec<i64>
+    children: Vec<u64> = []
+    biome: u8 = 0
+}
+
+pub struct BiomeTree {
+    nodes: Vec<BiomeNode> = []
+    root: u64 = 0
+    // Biome names in id order.
+    names: Vec<str> = []
+}
+
+fn BiomeTree.node(mut t: BiomeTree, c: std.json.Cursor, depth: u64) -> u64 fails { DataError, std.json.Bad } {
+    if depth > 64 || t.nodes.len() >= MAX_NODES {
+        fail DataError { what: "biome tree too large" }
+    }
+    let low: Vec<i64> = []
+    let high: Vec<i64> = []
+    let parameters = need(c, ["parameters"])?
+    while parameters.next_elem()? is .Some(p) {
+        let a = need(p, ["min"])?.as_i64()?
+        let b = need(p, ["max"])?.as_i64()?
+        if low.len() >= 7 || a < -1000000000 || a > 1000000000 || b < -1000000000 || b > 1000000000 {
+            fail DataError { what: "bad biome parameters" }
+        }
+        low.push(a)
+        high.push(b)
+    }
+    if low.len() != 7 {
+        fail DataError { what: "a biome node needs seven parameters" }
+    }
+    let children: Vec<u64> = []
+    let biome: u8 = 0
+    if field(c, ["subTree"])? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(child) {
+            children.push(t.node(child, depth + 1)?)
+        }
+        if children.is_empty() {
+            fail DataError { what: "empty biome branch" }
+        }
+    } else {
+        let name = short(need(c, ["biome"])?.as_str()?)
+        let id: u64 = 0
+        while id < t.names.len() && t.names[id] != name {
+            id += 1
+        }
+        if id == t.names.len() || id > 255 {
+            fail DataError { what: "unknown biome $name" }
+        }
+        biome = id.to_u8()
+    }
+    t.nodes.push(BiomeNode { low, high, children, biome })
+    t.nodes.len() - 1
+}
+
+/// Biome names in id order: the files of `worldgen/biome` sorted by name.
+pub fn biome_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<str> = []
+    for entry in std.sys.Fs.list("$dir/biome")? {
+        if entry.name.ends_with(".json") {
+            files.push(entry.name.clone())
+        }
+    }
+    files.sort()
+    let names: Vec<str> = []
+    for file in files {
+        names.push(file[0..file.len() - 5].clone())
+    }
+    names
+}
+
+/// Reads one dimension's tree from `multi_noise_biome_tree.json`.
+pub fn BiomeTree.load(dir: str, tree_file: str, dimension: str) -> BiomeTree needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(tree_file)?
+    let root = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    let tree = BiomeTree { names: biome_names(dir)? }
+    tree.root = tree.node(need(root, [dimension.clone()])?, 0)?
+    tree
+}
+
+/// The last leaf found. Start a new one for every chunk.
+pub struct LastLeaf {
+    found: bool = false
+    leaf: u64 = 0
+    point: Vec<i64> = []
+}
+
+struct Best { distance: i64, node: u64 }
+
+fn BiomeTree.distance(t: BiomeTree, node: u64, point: [i64]) -> i64 {
+    let sum: i64 = 0
+    for k in 0..7u64 {
+        // The extra one is what the Rust code does.
+        let d = std.num.max(std.num.max(point[k] - t.nodes[node].high[k] + 1, t.nodes[node].low[k] - point[k]), 0)
+        sum += d * d
+    }
+    sum
+}
+
+fn BiomeTree.search(t: BiomeTree, node: u64, point: [i64], mut best: Best) {
+    for child in t.nodes[node].children {
+        let distance = t.distance(child, point)
+        if distance >= best.distance {
+            continue
+        }
+        if t.nodes[child].children.is_empty() {
+            best.distance = distance
+            best.node = child
+        } else {
+            t.search(child, point, mut best)
+        }
+        if best.distance == 0 {
+            return
+        }
+    }
+}
+
+/// `point` holds temperature, humidity, continentalness, erosion, depth, weirdness and 0.
+pub fn BiomeTree.find(t: BiomeTree, mut last: LastLeaf, move point: Vec<i64>) -> u8 {
+    for k in 0..point.len() {
+        point[k] = std.num.clamp(point[k], -1000000000, 1000000000)
+    }
+    let best = Best { distance: std.i64.MAX, node: t.root }
+    if last.found {
+        if point == last.point {
+            return t.nodes[last.leaf].biome
+        }
+        best.node = last.leaf
+        best.distance = t.distance(last.leaf, point.view_of())
+        if best.distance == 0 {
+            last.point = point
+            return t.nodes[best.node].biome
+        }
+    }
+    t.search(t.root, point.view_of(), mut best)
+    last.found = true
+    last.leaf = best.node
+    last.point = point
+    t.nodes[best.node].biome
+}
+
+fn Router.climate_column(r: Router, mut s: State, component: u64, volume: Volume) -> Vec<f32> {
+    let flat = volume
+    flat.sy = 1
+    flat.py = 1
+    if r.climate.comps[component].kind == SLICE && r.climate.comps[component].op == 1 {
+        flat.my = r.climate.comps[component].nums[0].to_i32()
+    } else if r.climate.comps[component].kind != CONST {
+        flat = volume
+    }
+    let out = zeros(flat.len())
+    r.climate.fill_vec(mut s, component, flat, mut out)
+    out
+}
+
+/// Biome ids of one chunk at `quart_y + (x + z * 4) * 96`, from quart y -16.
+pub fn Router.fill_biomes(r: Router, tree: BiomeTree, chunk_x: i32, chunk_z: i32) -> Vec<u8> {
+    let volume = Volume { sx: 4, sy: 96, sz: 4, mx: chunk_x * 16, my: MIN_Y, mz: chunk_z * 16, px: 4, py: 4, pz: 4 }
+    let state = r.climate.state()
+    let columns: Vec<Vec<f32>> = []
+    for component in r.climates {
+        columns.push(r.climate_column(mut state, component, volume))
+    }
+    let out = Vec.filled<u8>(volume.len(), 0)
+    let last = LastLeaf {}
+    // The search keeps the previous leaf, so the order matters.
+    for section in 0..24u64 {
+        for x in 0..4u64 {
+            for y in 0..4u64 {
+                for z in 0..4u64 {
+                    let index = volume.index(x, section * 4 + y, z)
+                    let point: Vec<i64> = []
+                    for c in 0..columns.len() {
+                        let at = if columns[c].len() == volume.len() { index } else { index / 96 }
+                        point.push(quantize(columns[c][at]))
+                    }
+                    point.push(0)
+                    out[index] = tree.find(mut last, move point)
+                }
+            }
+        }
+    }
+    out
+}

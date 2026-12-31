@@ -1,0 +1,811 @@
+namespace worldgen
+
+// Point and volume evaluation of a component stack, mirroring
+// generation/noise/router. Volume and point paths round differently, so both
+// follow the Rust code operation by operation.
+
+pub struct Slot {
+    has_key: bool = false
+    x: i32 = 0
+    y: i32 = 0
+    z: i32 = 0
+    value: f32 = 0.0
+    volume: Option<Volume> = .None
+    buffer: Vec<f32> = []
+}
+
+/// The caches of one stack. Start a new one for every chunk.
+pub struct State {
+    slots: Vec<Slot>
+    // Volume buffers kept for reuse.
+    pool: Vec<Vec<f32>> = []
+}
+
+pub fn Graph.state(g: Graph) -> State {
+    let slots: Vec<Slot> = []
+    for _ in 0..g.comps.len() {
+        slots.push(Slot {})
+    }
+    State { slots }
+}
+
+fn zeros(n: u64) -> Vec<f32> { Vec.filled<f32>(n, 0.0) }
+
+// A zeroed buffer of `n` values, reusing one that was given back.
+fn State.take(mut s: State, n: u64) -> Vec<f32> {
+    let buffer = s.pool.pop() ?? []
+    buffer.clear()
+    for _ in 0..n {
+        buffer.push(0.0)
+    }
+    buffer
+}
+
+fn State.give(mut s: State, move buffer: Vec<f32>) {
+    s.pool.push(move buffer)
+}
+
+fn whole(v: Vec<f32>) -> [f32] { v.view_of() }
+
+fn Graph.input(g: Graph, mut s: State, i: u64, k: u64, x: i32, y: i32, z: i32) -> f32 {
+    g.at(mut s, g.comps[i].inputs[k], x, y, z)
+}
+
+fn Graph.input_volume(g: Graph, mut s: State, i: u64, k: u64, v: Volume) -> Vec<f32> {
+    let out = s.take(v.len())
+    g.fill_vec(mut s, g.comps[i].inputs[k], v, mut out)
+    out
+}
+
+/// Fills a list that holds one value per point of `v`.
+pub fn Graph.fill_vec(g: Graph, mut s: State, i: u64, v: Volume, mut out: Vec<f32>) {
+    let n = out.len()
+    g.fill(mut s, i, v, mut out.items.slice_mut(0, n))
+}
+
+fn gradient(op_axis: u64, nums: [f64], x: i32, y: i32, z: i32) -> f32 {
+    let coordinate = if op_axis == 0 { x } else if op_axis == 1 { y } else { z }
+    let from = nums[0].to_i32()
+    let to = nums[1].to_i32()
+    let from_value = nums[2].to_f32()
+    let to_value = nums[3].to_f32()
+    let tiling = nums[4]
+    let range = to - from
+    let factor = (to_value - from_value) / range.to_f32()
+    if tiling == 0.0 {
+        let low = std.num.min(from, to)
+        let high = std.num.max(from, to)
+        let relative = std.num.clamp(coordinate, low, high) - from
+        return from_value + relative.to_f32() * factor
+    }
+    let relative = coordinate - from
+    let remainder = relative % range
+    if remainder < 0 {
+        remainder += range.abs()
+    }
+    if tiling == 1.0 {
+        return from_value + remainder.to_f32() * factor
+    }
+    // Euclidean division, as div_euclid rounds.
+    let tile = (relative - remainder) / range
+    let local = relative - tile * range
+    if (tile & 1) == 0 {
+        from_value + local.to_f32() * factor
+    } else {
+        from_value + (range - local).to_f32() * factor
+    }
+}
+
+fn distance(metric: u64, nums: [f64], x: i32, y: i32, z: i32) -> f32 {
+    let dx = (x - nums[0].to_i32()).to_f32()
+    let dy = (y - nums[1].to_i32()).to_f32()
+    let dz = (z - nums[2].to_i32()).to_f32()
+    if metric == 0 { return std.f32.sqrt(dx * dx + dy * dy + dz * dz) }
+    if metric == 1 { return dx * dx + dy * dy + dz * dz }
+    if metric == 2 { return dx.abs() + dy.abs() + dz.abs() }
+    std.f32.max(std.f32.max(dx.abs(), dy.abs()), dz.abs())
+}
+
+fn choice(main: f32) -> f32 {
+    let v = main + 0.5
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+
+fn mix(alpha: f32, first: f32, second: f32) -> f32 {
+    if alpha == 0.0 { first } else if alpha == 1.0 { second } else { first + alpha * (second - first) }
+}
+
+fn rounded(input: f32, multiple: f32, op: u64) -> f32 {
+    if multiple == 0.0 {
+        return input
+    }
+    let q = input / multiple
+    let r = if op == 0 { std.f32.floor(q) } else if op == 1 { std.f32.floor(q + 0.5) } else if op == 2 { std.f32.ceil(q) } else if q > 0.0 { std.f32.floor(q) } else { std.f32.ceil(q) }
+    r * multiple
+}
+
+fn combine(op: u64, a: f32, b: f32) -> f32 {
+    if op == OP_ADD { a + b } else if op == OP_SUB { a - b } else if op == OP_MUL { a * b } else if op == OP_DIV { a / b } else if op == OP_MIN { std.f32.min(a, b) } else { std.f32.max(a, b) }
+}
+
+fn Graph.threshold(g: Graph, i: u64, v: f32) -> u64 {
+    let n = g.comps[i].nums.len()
+    for k in 0..n {
+        if v < g.comps[i].nums[k].to_f32() {
+            return k
+        }
+    }
+    n
+}
+
+fn Graph.spline_at(g: Graph, mut s: State, part: u64, x: i32, y: i32, z: i32) -> f32 {
+    if g.splines[part].fixed {
+        return g.splines[part].value
+    }
+    let location = g.at(mut s, g.splines[part].coordinate, x, y, z)
+    let n = g.splines[part].locations.len()
+    let above: u64 = 0
+    while above < n && location >= g.splines[part].locations[above] {
+        above += 1
+    }
+    if above == 0 || above == n {
+        let p = if above == 0 { 0 } else { n - 1 }
+        let v = g.spline_at(mut s, g.splines[part].values[p], x, y, z)
+        return v + g.splines[part].derivatives[p] * (location - g.splines[part].locations[p])
+    }
+    let a = g.spline_at(mut s, g.splines[part].values[above - 1], x, y, z)
+    let b = g.spline_at(mut s, g.splines[part].values[above], x, y, z)
+    g.segment(part, above, location, a, b)
+}
+
+fn Graph.segment(g: Graph, part: u64, above: u64, location: f32, a: f32, b: f32) -> f32 {
+    let start = g.splines[part].locations[above - 1]
+    let delta = g.splines[part].locations[above] - start
+    let value_delta = b - a
+    let t = (location - start) / delta
+    let start_slope = g.splines[part].derivatives[above - 1] * delta - value_delta
+    let end_slope = -g.splines[part].derivatives[above] * delta + value_delta
+    (a + t * value_delta) + t * (1.0 - t) * (start_slope + t * (end_slope - start_slope))
+}
+
+// Coordinate buffers are filled on first use, as the Rust code does.
+struct Coordinates { index: Vec<u64>, buffers: Vec<Vec<f32>> }
+
+fn Graph.spline_sample(g: Graph, mut s: State, mut c: Coordinates, part: u64, v: Volume, at: u64) -> f32 {
+    if g.splines[part].fixed {
+        return g.splines[part].value
+    }
+    let wanted = g.splines[part].coordinate
+    let found: u64 = c.index.len()
+    for k in 0..c.index.len() {
+        if c.index[k] == wanted {
+            found = k
+            break
+        }
+    }
+    if found == c.index.len() {
+        let buffer = zeros(v.len())
+        g.fill_vec(mut s, wanted, v, mut buffer)
+        c.index.push(wanted)
+        c.buffers.push(move buffer)
+    }
+    let location = c.buffers[found][at]
+    let n = g.splines[part].locations.len()
+    let above: u64 = 0
+    while above < n && location >= g.splines[part].locations[above] {
+        above += 1
+    }
+    if above == 0 || above == n {
+        let p = if above == 0 { 0 } else { n - 1 }
+        let value = g.spline_sample(mut s, mut c, g.splines[part].values[p], v, at)
+        return value + g.splines[part].derivatives[p] * (location - g.splines[part].locations[p])
+    }
+    let a = g.spline_sample(mut s, mut c, g.splines[part].values[above - 1], v, at)
+    let b = g.spline_sample(mut s, mut c, g.splines[part].values[above], v, at)
+    g.segment(part, above, location, a, b)
+}
+
+fn Graph.blended_at(g: Graph, i: u64, x: i32, y: i32, z: i32) -> f32 {
+    let b = g.comps[i].res
+    let fx = x.to_f64()
+    let fy = y.to_f64()
+    let fz = z.to_f64()
+    let alpha = choice(stack_get(g.blended[b].main.view_of(), fx * g.blended[b].main_xz, fy * g.blended[b].main_y, fz * g.blended[b].main_xz))
+    let px = fx * g.blended[b].xz
+    let py = fy * g.blended[b].y
+    let pz = fz * g.blended[b].xz
+    if alpha == 0.0 {
+        return stack_get(g.blended[b].low.view_of(), px, py, pz)
+    }
+    if alpha == 1.0 {
+        return stack_get(g.blended[b].high.view_of(), px, py, pz)
+    }
+    lerp(alpha, stack_get(g.blended[b].low.view_of(), px, py, pz), stack_get(g.blended[b].high.view_of(), px, py, pz))
+}
+
+fn Graph.surface(g: Graph, mut s: State, i: u64, x: i32, z: i32, upper: f32) -> f32 {
+    let lower = g.comps[i].nums[0].to_i32()
+    let cell = g.comps[i].nums[1].to_i32()
+    // Saturate like the Rust cast, within the world height limit.
+    let cells = std.num.clamp(std.f32.floor(upper / cell.to_f32()).to_i32(), -100000, 100000)
+    let top = cells * cell
+    if top <= lower {
+        return lower.to_f32()
+    }
+    let y = top
+    while y >= lower {
+        if g.input(mut s, i, 0, x, y, z) > 0.0 {
+            return y.to_f32()
+        }
+        y -= cell
+    }
+    lower.to_f32()
+}
+
+/// Evaluates component `i` at one block position.
+pub fn Graph.at(g: Graph, mut s: State, i: u64, x: i32, y: i32, z: i32) -> f32 {
+    let kind = g.comps[i].kind
+    let op = g.comps[i].op
+    if kind == CONST { return g.comps[i].nums[0].to_f32() }
+    if kind == BLEND_ALPHA { return 1.0 }
+    if kind == BLEND_OFFSET || kind == BEARDIFIER { return 0.0 }
+    if kind == GRADIENT { return gradient(op, g.comps[i].nums.view_of(), x, y, z) }
+    if kind == DISTANCE { return distance(op, g.comps[i].nums.view_of(), x, y, z) }
+    if kind == NOISE {
+        let xz = g.comps[i].nums[0]
+        return g.noises[g.comps[i].res].get(x.to_f64() * xz, y.to_f64() * g.comps[i].nums[1], z.to_f64() * xz)
+    }
+    if kind == SHIFT_A {
+        return g.noises[g.comps[i].res].get(x.to_f64() * 0.25, y.to_f64() * 0.0, z.to_f64() * 0.25) * 4.0
+    }
+    if kind == SHIFT_B {
+        return g.noises[g.comps[i].res].get(z.to_f64() * 0.25, x.to_f64() * 0.25, 0.0) * 4.0
+    }
+    if kind == SHIFTED {
+        let sx = g.input(mut s, i, 0, x, y, z)
+        let sy = g.input(mut s, i, 1, x, y, z)
+        let sz = g.input(mut s, i, 2, x, y, z)
+        let xz = g.comps[i].nums[0]
+        return g.noises[g.comps[i].res].get(x.to_f64() * xz + sx.to_f64(), y.to_f64() * g.comps[i].nums[1] + sy.to_f64(), z.to_f64() * xz + sz.to_f64())
+    }
+    if kind == BLENDED { return g.blended_at(i, x, y, z) }
+    if kind == BLEND_DENSITY { return g.input(mut s, i, 0, x, y, z) }
+    if kind == LINEAR {
+        let v = g.input(mut s, i, 0, x, y, z)
+        let a = g.comps[i].nums[0].to_f32()
+        return if op == OP_ADD { v + a } else { v * a }
+    }
+    if kind == UNARY { return unary_apply(op, g.input(mut s, i, 0, x, y, z)) }
+    if kind == CLAMP {
+        let v = g.input(mut s, i, 0, x, y, z)
+        let low = g.comps[i].min
+        let high = g.comps[i].max
+        return if v < low { low } else if v > high { high } else { v }
+    }
+    if kind == BINARY {
+        let a = g.input(mut s, i, 0, x, y, z)
+        if (op == OP_MUL || op == OP_DIV) && a == 0.0 { return 0.0 }
+        if op == OP_MIN && a < g.comps[g.comps[i].inputs[1]].min { return a }
+        if op == OP_MAX && a > g.comps[g.comps[i].inputs[1]].max { return a }
+        return combine(op, a, g.input(mut s, i, 1, x, y, z))
+    }
+    if kind == LERP {
+        let alpha = g.input(mut s, i, 0, x, y, z)
+        if alpha == 0.0 { return g.input(mut s, i, 1, x, y, z) }
+        if alpha == 1.0 { return g.input(mut s, i, 2, x, y, z) }
+        let first = g.input(mut s, i, 1, x, y, z)
+        let second = g.input(mut s, i, 2, x, y, z)
+        return first + alpha * (second - first)
+    }
+    if kind == ROUNDING {
+        let v = g.input(mut s, i, 0, x, y, z)
+        return rounded(v, g.input(mut s, i, 1, x, y, z), op)
+    }
+    if kind == RANGE {
+        let v = g.input(mut s, i, 0, x, y, z)
+        let inside = g.comps[i].nums[0].to_f32() <= v && v < g.comps[i].nums[1].to_f32()
+        return g.input(mut s, i, if inside { 1 } else { 2 }, x, y, z)
+    }
+    if kind == INTERVAL {
+        let k = g.threshold(i, g.input(mut s, i, 0, x, y, z))
+        return g.input(mut s, i, k + 1, x, y, z)
+    }
+    if kind == SPLINE { return g.spline_at(mut s, g.comps[i].res, x, y, z) }
+    if kind == SLICE {
+        let c = g.comps[i].nums[0].to_i32()
+        return g.input(mut s, i, 0, if op == 0 { c } else { x }, if op == 1 { c } else { y }, if op == 2 { c } else { z })
+    }
+    if kind == TOP_SURFACE {
+        let upper = g.input(mut s, i, 1, x, 0, z)
+        return g.surface(mut s, i, x, z, upper)
+    }
+    if kind == CACHE {
+        if s.slots[i].has_key && s.slots[i].x == x && s.slots[i].y == y && s.slots[i].z == z {
+            return s.slots[i].value
+        }
+        if s.slots[i].volume is .Some(v) {
+            if v.index_of_block(x, y, z) is .Some(k) {
+                return s.slots[i].buffer[k]
+            }
+        }
+        let value = g.input(mut s, i, 0, x, y, z)
+        s.slots[i].has_key = true
+        s.slots[i].x = x
+        s.slots[i].y = y
+        s.slots[i].z = z
+        s.slots[i].value = value
+        return value
+    }
+    // Interpolated
+    if !g.interpolate { return g.input(mut s, i, 0, x, y, z) }
+    let cxz = g.comps[i].nums[0].to_i32()
+    let cy = g.comps[i].nums[1].to_i32()
+    let ix = rem_euclid(x, cxz)
+    let iy = rem_euclid(y, cy)
+    let iz = rem_euclid(z, cxz)
+    if ix == 0 && iy == 0 && iz == 0 {
+        return g.input(mut s, i, 0, x, y, z)
+    }
+    let cell = Volume { sx: 2, sy: 2, sz: 2, mx: x - ix, my: y - iy, mz: z - iz, px: cxz, py: cy, pz: cxz }
+    let c = g.input_volume(mut s, i, 0, cell)
+    let dx = ix.to_f32() / cxz.to_f32()
+    let dy = iy.to_f32() / cy.to_f32()
+    let dz = iz.to_f32() / cxz.to_f32()
+    lerp(
+        dz,
+        lerp(dy, lerp(dx, c[cell.index(0, 0, 0)], c[cell.index(1, 0, 0)]), lerp(dx, c[cell.index(0, 1, 0)], c[cell.index(1, 1, 0)])),
+        lerp(dy, lerp(dx, c[cell.index(0, 0, 1)], c[cell.index(1, 0, 1)]), lerp(dx, c[cell.index(0, 1, 1)], c[cell.index(1, 1, 1)])),
+    )
+}
+
+fn fill_column(mut out: [f32], value: f32) {
+    for slot in mut out {
+        slot = value
+    }
+}
+
+fn Graph.fill_points(g: Graph, mut s: State, i: u64, v: Volume, mut out: [f32]) {
+    let index: u64 = 0
+    for z in 0..v.sz {
+        for x in 0..v.sx {
+            for y in 0..v.sy {
+                out[index] = g.at(mut s, i, v.block_x(x), v.block_y(y), v.block_z(z))
+                index += 1
+            }
+        }
+    }
+}
+
+/// Evaluates component `i` over a volume into `out`, one value per point.
+pub fn Graph.fill(g: Graph, mut s: State, i: u64, v: Volume, mut out: [f32]) {
+    let kind = g.comps[i].kind
+    let op = g.comps[i].op
+    let n = out.len()
+    if kind == CONST {
+        fill_column(mut out, g.comps[i].nums[0].to_f32())
+        return
+    }
+    if kind == NOISE || kind == SHIFT_A {
+        fill_column(mut out, 0.0)
+        let r = g.comps[i].res
+        let xz = if kind == NOISE { g.comps[i].nums[0] } else { 0.25 }
+        let ys = if kind == NOISE { g.comps[i].nums[1] } else { 0.0 }
+        stack_add(g.noises[r].layers.view_of(), v, xz, ys, 1.0, mut out)
+        if kind == SHIFT_A {
+            for slot in mut out {
+                slot *= 4.0
+            }
+        }
+        return
+    }
+    if kind == SHIFT_B {
+        let t = Volume { sx: v.sz, sy: v.sx, sz: 1, mx: v.mz, my: v.mx, mz: 0, px: v.pz, py: v.px, pz: 1 }
+        let columns = s.take(t.len())
+        let r = g.comps[i].res
+        stack_add(g.noises[r].layers.view_of(), t, 0.25, 0.25, 4.0, mut columns.items.slice_mut(0, t.len()))
+        for z in 0..v.sz {
+            for x in 0..v.sx {
+                let at = v.index(x, 0, z)
+                fill_column(mut out[at..at + v.sy], columns[t.index(z, x, 0)])
+            }
+        }
+        s.give(move columns)
+        return
+    }
+    if kind == SHIFTED {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+        let ys = g.input_volume(mut s, i, 1, v)
+        let zs = g.input_volume(mut s, i, 2, v)
+        let xz = g.comps[i].nums[0]
+        let y_scale = g.comps[i].nums[1]
+        let r = g.comps[i].res
+        let index: u64 = 0
+        let last_x: u32 = 0
+        let last_y: u32 = 0
+        let last_z: u32 = 0
+        let last: f32 = 0.0
+        for z in 0..v.sz {
+            let base_z = v.block_z(z).to_f64() * xz
+            for x in 0..v.sx {
+                let base_x = v.block_x(x).to_f64() * xz
+                for y in 0..v.sy {
+                    let sx = out[index]
+                    let sy = ys[index]
+                    let sz = zs[index]
+                    // A flat noise repeats down a column while the shifts do.
+                    if y_scale != 0.0 || y == 0 || sx.to_bits() != last_x || sy.to_bits() != last_y || sz.to_bits() != last_z {
+                        last_x = sx.to_bits()
+                        last_y = sy.to_bits()
+                        last_z = sz.to_bits()
+                        let ny = v.block_y(y).to_f64() * y_scale + sy.to_f64()
+                        last = g.noises[r].get(base_x + sx.to_f64(), ny, base_z + sz.to_f64())
+                    }
+                    out[index] = last
+                    index += 1
+                }
+            }
+        }
+        s.give(move ys)
+        s.give(move zs)
+        return
+    }
+    if kind == BLENDED {
+        fill_column(mut out, 0.0)
+        let b = g.comps[i].res
+        stack_add(g.blended[b].main.view_of(), v, g.blended[b].main_xz, g.blended[b].main_y, 1.0, mut out)
+        for slot in mut out {
+            slot = choice(slot)
+        }
+        let low = s.take(n)
+        stack_add(g.blended[b].low.view_of(), v, g.blended[b].xz, g.blended[b].y, 1.0, mut low.items.slice_mut(0, n))
+        let high = s.take(n)
+        stack_add(g.blended[b].high.view_of(), v, g.blended[b].xz, g.blended[b].y, 1.0, mut high.items.slice_mut(0, n))
+        for k in 0..n {
+            let alpha = out[k]
+            out[k] = if alpha == 0.0 { low[k] } else if alpha == 1.0 { high[k] } else { lerp(alpha, low[k], high[k]) }
+        }
+        s.give(move low)
+        s.give(move high)
+        return
+    }
+    if kind == BLEND_DENSITY || (kind == INTERPOLATED && !g.interpolate) {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+        return
+    }
+    if kind == LINEAR {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+        let a = g.comps[i].nums[0].to_f32()
+        for slot in mut out {
+            slot = if op == OP_ADD { slot + a } else { slot * a }
+        }
+        return
+    }
+    if kind == UNARY {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+        for slot in mut out {
+            slot = unary_apply(op, slot)
+        }
+        return
+    }
+    if kind == CLAMP {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+        let low = g.comps[i].min
+        let high = g.comps[i].max
+        for slot in mut out {
+            if slot < low {
+                slot = low
+            } else if slot > high {
+                slot = high
+            }
+        }
+        return
+    }
+    if kind == BINARY {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+        let other = g.comps[i].inputs[1]
+        let skip = true
+        for k in 0..n {
+            let a = out[k]
+            let keeps = if op == OP_MUL { a == 0.0 } else if op == OP_MIN { a < g.comps[other].min } else if op == OP_MAX { a > g.comps[other].max } else { false }
+            if !keeps {
+                skip = false
+                break
+            }
+        }
+        if skip {
+            if op == OP_MUL {
+                fill_column(mut out, 0.0)
+            }
+            return
+        }
+        let b = g.input_volume(mut s, i, 1, v)
+        for k in 0..n {
+            out[k] = combine(op, out[k], b[k])
+        }
+        s.give(move b)
+        return
+    }
+    if kind == LERP {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+        let first = g.input_volume(mut s, i, 1, v)
+        let second = g.input_volume(mut s, i, 2, v)
+        for k in 0..n {
+            out[k] = mix(out[k], first[k], second[k])
+        }
+        s.give(move first)
+        s.give(move second)
+        return
+    }
+    if kind == ROUNDING {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+        let multiple = g.input_volume(mut s, i, 1, v)
+        for k in 0..n {
+            out[k] = rounded(out[k], multiple[k], op)
+        }
+        s.give(move multiple)
+        return
+    }
+    if kind == RANGE {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+        let low = g.comps[i].nums[0].to_f32()
+        let high = g.comps[i].nums[1].to_f32()
+        let any_in = false
+        let any_out = false
+        for k in 0..n {
+            if low <= out[k] && out[k] < high {
+                any_in = true
+            } else {
+                any_out = true
+            }
+            if any_in && any_out {
+                break
+            }
+        }
+        if !any_out || !any_in {
+            let which: u64 = if !any_out { 1 } else { 2 }
+            g.fill(mut s, g.comps[i].inputs[which], v, mut out)
+            return
+        }
+        let inside = g.input_volume(mut s, i, 1, v)
+        let outside_values = g.input_volume(mut s, i, 2, v)
+        for k in 0..n {
+            let a = out[k]
+            out[k] = if low <= a && a < high { inside[k] } else { outside_values[k] }
+        }
+        s.give(move inside)
+        s.give(move outside_values)
+        return
+    }
+    if kind == INTERVAL {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+        let functions: Vec<Vec<f32>> = []
+        for k in 1..g.comps[i].inputs.len() {
+            functions.push(g.input_volume(mut s, i, k, v))
+        }
+        for k in 0..n {
+            let pick = g.threshold(i, out[k])
+            out[k] = functions[pick][k]
+        }
+        return
+    }
+    if kind == SPLINE {
+        let c = Coordinates { index: [], buffers: [] }
+        let root = g.comps[i].res
+        let value: f32 = 0.0
+        for k in 0..n {
+            if k > 0 {
+                let same = true
+                for b in 0..c.buffers.len() {
+                    if c.buffers[b][k].to_bits() != c.buffers[b][k - 1].to_bits() {
+                        same = false
+                        break
+                    }
+                }
+                if same {
+                    out[k] = value
+                    continue
+                }
+            }
+            value = g.spline_sample(mut s, mut c, root, v, k)
+            out[k] = value
+        }
+        return
+    }
+    if kind == SLICE {
+        g.fill_slice(mut s, i, v, mut out)
+        return
+    }
+    if kind == TOP_SURFACE {
+        if v.sy != 1 || v.my != 0 {
+            let flat = Volume { sx: v.sx, sy: 1, sz: v.sz, mx: v.mx, my: 0, mz: v.mz, px: v.px, py: v.py, pz: v.pz }
+            let columns = s.take(flat.len())
+            g.fill_vec(mut s, i, flat, mut columns)
+            for z in 0..v.sz {
+                for x in 0..v.sx {
+                    let at = v.index(x, 0, z)
+                    fill_column(mut out[at..at + v.sy], columns[flat.index(x, 0, z)])
+                }
+            }
+            s.give(move columns)
+            return
+        }
+        g.fill(mut s, g.comps[i].inputs[1], v, mut out)
+        let index: u64 = 0
+        for z in 0..v.sz {
+            for x in 0..v.sx {
+                let upper = out[index]
+                out[index] = g.surface(mut s, i, v.block_x(x), v.block_z(z), upper)
+                index += 1
+            }
+        }
+        return
+    }
+    if kind == CACHE {
+        let hit = if s.slots[i].volume is .Some(held) { held == v } else { false }
+        if !hit {
+            s.slots[i].volume = .None
+            s.give(std.mem.take(mut s.slots[i].buffer))
+            let cached = g.input_volume(mut s, i, 0, v)
+            s.slots[i].volume = .Some(v)
+            s.slots[i].buffer = cached
+        }
+        for k in 0..n {
+            out[k] = s.slots[i].buffer[k]
+        }
+        return
+    }
+    if kind == INTERPOLATED {
+        g.fill_interpolated(mut s, i, v, mut out)
+        return
+    }
+    // Gradient, distance and the blend constants.
+    g.fill_points(mut s, i, v, mut out)
+}
+
+fn Graph.fill_slice(g: Graph, mut s: State, i: u64, v: Volume, mut out: [f32]) {
+    let axis = g.comps[i].op
+    let c = g.comps[i].nums[0].to_i32()
+    let input = g.comps[i].inputs[0]
+    let flat = v
+    let single = false
+    if axis == 0 {
+        flat.sx = 1
+        flat.mx = c
+        flat.px = 1
+        single = v.sx == 1
+    } else if axis == 1 {
+        flat.sy = 1
+        flat.my = c
+        flat.py = 1
+        single = v.sy == 1
+    } else {
+        flat.sz = 1
+        flat.mz = c
+        flat.pz = 1
+        single = v.sz == 1
+    }
+    if single {
+        g.fill(mut s, input, flat, mut out)
+        return
+    }
+    let values = s.take(flat.len())
+    g.fill_vec(mut s, input, flat, mut values)
+    let index: u64 = 0
+    for z in 0..v.sz {
+        for x in 0..v.sx {
+            for y in 0..v.sy {
+                out[index] = values[flat.index(if axis == 0 { 0 } else { x }, if axis == 1 { 0 } else { y }, if axis == 2 { 0 } else { z })]
+                index += 1
+            }
+        }
+    }
+    s.give(move values)
+}
+
+fn rem_euclid(a: i32, b: i32) -> i32 {
+    let r = a % b
+    if r < 0 { r + b.abs() } else { r }
+}
+
+fn floor_div(a: i32, b: i32) -> i32 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+fn Graph.fill_interpolated(g: Graph, mut s: State, i: u64, v: Volume, mut out: [f32]) {
+    let cxz = g.comps[i].nums[0].to_i32()
+    let cy = g.comps[i].nums[1].to_i32()
+    let aligned = (v.px == cxz || v.sx == 1) && (v.py == cy || v.sy == 1) && (v.pz == cxz || v.sz == 1) && rem_euclid(v.mx, cxz) == 0 && rem_euclid(v.my, cy) == 0 && rem_euclid(v.mz, cxz) == 0
+    if aligned {
+        g.fill(mut s, g.comps[i].inputs[0], v, mut out)
+    } else if v.px == 1 && v.py == 1 && v.pz == 1 {
+        g.fill_cells(mut s, i, v, mut out)
+    } else {
+        let blocks = Volume { sx: v.sx * v.px.to_u64(), sy: v.sy * v.py.to_u64(), sz: v.sz * v.pz.to_u64(), mx: v.mx, my: v.my, mz: v.mz, px: 1, py: 1, pz: 1 }
+        let values = s.take(blocks.len())
+        g.fill_cells(mut s, i, blocks, mut values.items.slice_mut(0, blocks.len()))
+        for z in 0..v.sz {
+            for x in 0..v.sx {
+                for y in 0..v.sy {
+                    out[v.index(x, y, z)] = values[blocks.index(x * v.px.to_u64(), y * v.py.to_u64(), z * v.pz.to_u64())]
+                }
+            }
+        }
+        s.give(move values)
+    }
+}
+
+fn ramp(mut out: [f32], start: f32, step: f32) {
+    let value = start
+    for slot in mut out {
+        slot = value
+        value += step
+    }
+}
+
+// Trilinear interpolation of cell corners onto a block step volume.
+fn Graph.fill_cells(g: Graph, mut s: State, i: u64, v: Volume, mut out: [f32]) {
+    let cxz = g.comps[i].nums[0].to_i32()
+    let cy = g.comps[i].nums[1].to_i32()
+    let inv_xz = 1.0f32 / cxz.to_f32()
+    let inv_y = 1.0f32 / cy.to_f32()
+    let min_x = floor_div(v.mx, cxz)
+    let min_y = floor_div(v.my, cy)
+    let min_z = floor_div(v.mz, cxz)
+    let max_x = v.mx + v.sx.to_i32() * v.px - 1
+    let max_y = v.my + v.sy.to_i32() * v.py - 1
+    let max_z = v.mz + v.sz.to_i32() * v.pz - 1
+    let nx = (floor_div(max_x, cxz) - min_x + 1).to_u64()
+    let ny = (floor_div(max_y, cy) - min_y + 1).to_u64()
+    let nz = (floor_div(max_z, cxz) - min_z + 1).to_u64()
+    let cells = Volume {
+        sx: if rem_euclid(max_x, cxz) == 0 { nx } else { nx + 1 },
+        sy: if rem_euclid(max_y, cy) == 0 { ny } else { ny + 1 },
+        sz: if rem_euclid(max_z, cxz) == 0 { nz } else { nz + 1 },
+        mx: min_x * cxz, my: min_y * cy, mz: min_z * cxz, px: cxz, py: cy, pz: cxz,
+    }
+    let c = g.input_volume(mut s, i, 0, cells)
+    for cz in 0..nz {
+        let nz1 = std.num.min(cz + 1, cells.sz - 1)
+        for cx in 0..nx {
+            let nx1 = std.num.min(cx + 1, cells.sx - 1)
+            for cy_at in 0..ny {
+                let ny1 = std.num.min(cy_at + 1, cells.sy - 1)
+                let v000 = c[cells.index(cx, cy_at, cz)]
+                let v100 = c[cells.index(nx1, cy_at, cz)]
+                let v010 = c[cells.index(cx, ny1, cz)]
+                let v110 = c[cells.index(nx1, ny1, cz)]
+                let v001 = c[cells.index(cx, cy_at, nz1)]
+                let v101 = c[cells.index(nx1, cy_at, nz1)]
+                let v011 = c[cells.index(cx, ny1, nz1)]
+                let v111 = c[cells.index(nx1, ny1, nz1)]
+                let ox = cells.block_x(cx) - v.mx
+                let oy = cells.block_y(cy_at) - v.my
+                let oz = cells.block_z(cz) - v.mz
+                let x0 = std.num.max(0, -ox)
+                let y0 = std.num.max(0, -oy)
+                let z0 = std.num.max(0, -oz)
+                let x1 = std.num.min(cxz, v.sx.to_i32() - ox) - 1
+                let y1 = std.num.min(cy, v.sy.to_i32() - oy) - 1
+                let z1 = std.num.min(cxz, v.sz.to_i32() - oz) - 1
+                for z in z0..=z1 {
+                    let az = z.to_f32() * inv_xz
+                    let v00 = lerp(az, v000, v001)
+                    let v01 = lerp(az, v010, v011)
+                    let v10 = lerp(az, v100, v101)
+                    let v11 = lerp(az, v110, v111)
+                    for x in x0..=x1 {
+                        let ax = x.to_f32() * inv_xz
+                        let low = lerp(ax, v00, v10)
+                        let high = lerp(ax, v01, v11)
+                        let step = (high - low) * inv_y
+                        let value = low + step * y0.to_f32()
+                        let start = v.index((ox + x).to_u64(), (oy + y0).to_u64(), (oz + z).to_u64())
+                        ramp(mut out[start..start + (y1 - y0 + 1).to_u64()], value, step)
+                    }
+                }
+            }
+        }
+    }
+    s.give(move c)
+}

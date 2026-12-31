@@ -1,0 +1,106 @@
+namespace worldgen
+
+// Random sources, mirroring crates/pumpkin-util/src/random.
+@derive(Copy)
+pub struct Xoroshiro { lo: u64, hi: u64 }
+
+pub fn Xoroshiro.new(lo: u64, hi: u64) -> Xoroshiro {
+    if (lo | hi) == 0 {
+        Xoroshiro { lo: 0x9E3779B97F4A7C15, hi: 0x6A09E667F3BCC909 }
+    } else {
+        Xoroshiro { lo, hi }
+    }
+}
+
+@overflow(wrap)
+fn mix_stafford(v: u64) -> u64 {
+    let a = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9
+    let b = (a ^ (a >> 27)) * 0x94D049BB133111EB
+    b ^ (b >> 31)
+}
+
+@overflow(wrap)
+pub fn Xoroshiro.from_seed(seed: u64) -> Xoroshiro {
+    let l = seed ^ 0x6A09E667F3BCC909
+    Xoroshiro.new(mix_stafford(l), mix_stafford(l + 0x9E3779B97F4A7C15))
+}
+
+@overflow(wrap)
+pub fn Xoroshiro.next_u64(mut r: Xoroshiro) -> u64 {
+    let l = r.lo
+    let m = r.hi
+    let n = std.u64.rotate_left(l + m, 17) + l
+    let x = m ^ l
+    r.lo = std.u64.rotate_left(l, 49) ^ x ^ (x << 21)
+    r.hi = std.u64.rotate_left(x, 28)
+    n
+}
+
+@overflow(wrap)
+pub fn Xoroshiro.next_bounded(mut r: Xoroshiro, bound: i32) -> i32 {
+    let b = bound.to_u64()
+    let m = (r.next_u64() & 0xFFFFFFFF) * b
+    let n = m & 0xFFFFFFFF
+    if n < b {
+        let i = (~bound + 1).to_u64() % b
+        while n < i {
+            m = (r.next_u64() & 0xFFFFFFFF) * b
+            n = m & 0xFFFFFFFF
+        }
+    }
+    (m >> 32).to_i32()
+}
+
+pub fn Xoroshiro.next_f32(mut r: Xoroshiro) -> f32 {
+    // 2^-24
+    (r.next_u64() >> 40).to_f32() * std.f32.from_bits(0x33800000)
+}
+
+pub fn Xoroshiro.next_f64(mut r: Xoroshiro) -> f64 {
+    // 2^-53
+    (r.next_u64() >> 11).to_f64() * std.f32.from_bits(0x25000000).to_f64()
+}
+
+@derive(Copy)
+pub struct Splitter { lo: u64, hi: u64 }
+
+pub fn Xoroshiro.next_splitter(mut r: Xoroshiro) -> Splitter {
+    let lo = r.next_u64()
+    let hi = r.next_u64()
+    Splitter { lo, hi }
+}
+
+fn be_u64(b: [u8]) -> u64 {
+    let v: u64 = 0
+    for i in 0..8 {
+        v = (v << 8) | b[i].to_u64()
+    }
+    v
+}
+
+pub struct SeedPair { lo: u64, hi: u64 }
+
+/// The two words of the MD5 digest that key a name.
+pub fn name_seed(name: str) -> SeedPair {
+    let d = std.crypto.md5(std.bytes.of_str(name).view_of())
+    SeedPair { lo: be_u64(d[0..8]), hi: be_u64(d[8..16]) }
+}
+
+pub fn Splitter.split_string(s: Splitter, name: str) -> Xoroshiro {
+    let k = name_seed(name)
+    Xoroshiro.new(k.lo ^ s.lo, k.hi ^ s.hi)
+}
+
+pub fn Splitter.from_words(s: Splitter, lo: u64, hi: u64) -> Xoroshiro {
+    Xoroshiro.new(lo ^ s.lo, hi ^ s.hi)
+}
+
+@overflow(wrap)
+pub fn hash_block_pos(x: i32, y: i32, z: i32) -> i64 {
+    let l = (x * 3129871).to_i64() ^ (z.to_i64() * 116129781) ^ y.to_i64()
+    (l * l * 42317861 + l * 11) >> 16
+}
+
+pub fn Splitter.split_pos(s: Splitter, x: i32, y: i32, z: i32) -> Xoroshiro {
+    Xoroshiro.new(hash_block_pos(x, y, z).to_u64() ^ s.lo, s.hi)
+}

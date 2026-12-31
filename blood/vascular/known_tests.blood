@@ -1,0 +1,57 @@
+namespace vascular
+
+test "text component bytes" {
+    assert Text.plain("hi").to_nbt() == [8, 0, 2, 104, 105]
+    let t = Text.plain("a")
+    t.bold = .Some(true)
+    assert t.to_nbt() == [10, 8, 0, 4, 116, 101, 120, 116, 0, 1, 97, 1, 0, 4, 98, 111, 108, 100, 1, 0]
+    // NUL and an astral character in Java's encoding.
+    assert Text.plain("\0").to_nbt() == [8, 0, 2, 192, 128]
+    assert Text.plain("😀").to_nbt() == [8, 0, 6, 237, 160, 189, 237, 184, 128]
+    let probe = std.bytes.Reader.new(t.to_nbt())
+    skip_nbt(mut probe) ?? assert false
+    assert probe.remaining() == 0
+}
+
+test "packed containers" {
+    let out = std.bytes.Bytes.new()
+    let values: Vec<u16> = []
+    for i in 0..17 {
+        values.push((i % 3).to_u16())
+    }
+    put_container(mut out, 4, [5, 6, 7], values.view_of())
+    let got = out.into_vec()
+    assert got.len() == container_len(4, [5, 6, 7], 17)
+    // Sixteen 4 bit values fill the first long, the seventeenth starts the second.
+    assert got == [4, 3, 5, 6, 7, 2, 16, 33, 2, 16, 33, 2, 16, 0, 0, 0, 0, 0, 0, 0, 1]
+    let single = std.bytes.Bytes.new()
+    put_container(mut single, 0, [9], [])
+    assert single.into_vec() == [0, 9]
+}
+
+test "slot known bytes" {
+    let out = std.bytes.Bytes.new()
+    Slot.empty().put(mut out)
+    Slot.sample().put(mut out)
+    assert out.into_vec() == [0, 2, 1, 1, 1, 3, 5, 4]
+}
+
+test "cut off and oversized lengths fail" {
+    // A count far beyond the remaining bytes, and a component nest that is too deep.
+    let r = std.bytes.Reader.new([1, 1, 255, 255, 3, 0])
+    let slot = Slot.get(mut r) ?? Slot.empty()
+    assert slot.count == 0
+}
+
+// The same bytes as the tests in the Rust crate.
+test "rust crate known bytes" {
+    let pos = std.bytes.Bytes.new()
+    TestHighlight { position: pack_pos(1, 2, 3), relative: pack_pos(4, 5, 6) }.put(mut pos)
+    assert pos.into_vec() == [0, 0, 0, 64, 0, 0, 48, 2, 0, 0, 1, 0, 0, 0, 96, 5]
+    let step = MinecartStep { x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, yaw: 64, pitch: 224, weight: 1.0 }
+    let cart = std.bytes.Bytes.new()
+    Minecart { entity_id: 5, steps: [step] }.put(mut cart)
+    let bytes = cart.into_vec()
+    assert bytes.len() == 56
+    assert bytes[50] == 64 && bytes[51] == 224 && bytes[52] == 63 && bytes[53] == 128 && bytes[54] == 0 && bytes[55] == 0
+}

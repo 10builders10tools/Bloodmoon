@@ -1,0 +1,516 @@
+namespace worldgen
+
+// Density function JSON to node trees, mirroring tools/pumpkin-codegen/src/noise_router.rs
+// (parse, optimize, slice_uniform_axes).
+
+pub struct DataError { what: str }
+
+const CONST: u64 = 0
+const GRADIENT: u64 = 1
+const DISTANCE: u64 = 2
+const LERP: u64 = 3
+const ROUNDING: u64 = 4
+const SLICE: u64 = 5
+const BLENDED: u64 = 6
+const LINEAR: u64 = 7
+const BINARY: u64 = 8
+const UNARY: u64 = 9
+const CLAMP: u64 = 10
+const RANGE: u64 = 11
+const INTERVAL: u64 = 12
+const SPLINE: u64 = 13
+const NOISE: u64 = 14
+const SHIFTED: u64 = 15
+const SHIFT_A: u64 = 16
+const SHIFT_B: u64 = 17
+const BLEND_ALPHA: u64 = 18
+const BLEND_OFFSET: u64 = 19
+const BLEND_DENSITY: u64 = 20
+const BEARDIFIER: u64 = 21
+const INTERPOLATED: u64 = 22
+const CACHE: u64 = 23
+const TOP_SURFACE: u64 = 24
+const SPLINE_POINTS: u64 = 25
+const SPLINE_FIXED: u64 = 26
+
+const OP_ADD: u64 = 0
+const OP_MUL: u64 = 1
+const OP_MIN: u64 = 2
+const OP_MAX: u64 = 3
+const OP_SUB: u64 = 4
+const OP_DIV: u64 = 5
+
+const ABS: u64 = 0
+const SQUARE: u64 = 1
+const CUBE: u64 = 2
+const HALF_NEGATIVE: u64 = 3
+const QUARTER_NEGATIVE: u64 = 4
+const SQUEEZE: u64 = 5
+const INVERT: u64 = 6
+const NEGATE: u64 = 7
+const SIGN: u64 = 8
+
+const X: u8 = 1
+const Y: u8 = 2
+const Z: u8 = 4
+const ALL: u8 = 7
+
+const MAX_DEPTH: u64 = 200
+const MAX_NODES: u64 = 100000
+
+/// `op` selects among the operations of a kind, or is the axis of a gradient or slice.
+pub struct Node {
+    kind: u64
+    op: u64 = 0
+    kids: Vec<u64> = []
+    nums: Vec<f64> = []
+    name: str = ""
+}
+
+pub struct Tree { dir: str, nodes: Vec<Node> }
+
+fn bad(what: str) -> DataError { DataError { what: what.clone() } }
+
+fn Tree.push(mut t: Tree, move n: Node) -> u64 fails { DataError } {
+    if t.nodes.len() >= MAX_NODES {
+        fail bad("too many density function nodes")
+    }
+    t.nodes.push(n)
+    t.nodes.len() - 1
+}
+
+fn Tree.constant(mut t: Tree, v: f32) -> u64 fails { DataError } {
+    t.push(Node { kind: CONST, nums: [v.to_f64()] })?
+}
+
+fn short(name: str) -> str {
+    if name.starts_with("minecraft:") { name[10..name.len()].clone() } else { name.clone() }
+}
+
+// Names come from data files, so keep them inside their directory.
+fn safe_name(name: str) -> str fails { DataError } {
+    let s = short(name)
+    if s.contains("..") || s.starts_with("/") {
+        fail bad("bad resource name $name")
+    }
+    s
+}
+
+fn field(c: std.json.Cursor, keys: [str]) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    for key in keys {
+        if c.opt_field(key)? is .Some(v) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+fn need(c: std.json.Cursor, keys: [str]) -> std.json.Cursor fails { std.json.Bad, DataError } {
+    let .Some(v) = field(c, keys)? else {
+        fail bad("missing field ${keys[0]}")
+    }
+    v
+}
+
+fn num_or(c: std.json.Cursor, keys: [str], fallback: f64) -> f64 fails { std.json.Bad } {
+    if field(c, keys)? is .Some(v) { v.as_f64()? } else { fallback }
+}
+
+fn int_of(c: std.json.Cursor) -> f64 fails { std.json.Bad, DataError } {
+    let v = c.as_f64()?
+    if v.abs() > 100000000.0 || std.f64.floor(v) != v {
+        fail bad("integer out of range")
+    }
+    v
+}
+
+fn cell_size(v: f64) -> bool { v >= 1.0 && v <= 4096.0 }
+
+// The f32 the generated constants hold, kept exactly in an f64.
+fn single(v: f64) -> f64 { v.to_f32().to_f64() }
+
+fn axis_of(name: str) -> u64 fails { DataError } {
+    if name == "x" { return 0 }
+    if name == "y" { return 1 }
+    if name == "z" { return 2 }
+    fail bad("unknown axis $name")
+}
+
+fn Tree.load(mut t: Tree, name: str, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("${t.dir}/density_function/${safe_name(name)?}.json")?
+    t.parse(std.json.Cursor.new(std.bytes.of_str(text).view_of()), depth)?
+}
+
+fn Tree.child(mut t: Tree, c: std.json.Cursor, keys: [str], depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    t.parse(need(c, keys)?, depth + 1)?
+}
+
+/// Parses one density function and returns its node.
+pub fn Tree.parse(mut t: Tree, c: std.json.Cursor, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if depth > MAX_DEPTH {
+        fail bad("density functions nest too deeply")
+    }
+    let kind = c.kind()?
+    if kind is .Number {
+        return t.constant(c.as_f64()?.to_f32())?
+    }
+    if kind is .Str {
+        let name = c.as_str()?
+        if name == "minecraft:y" {
+            return t.push(Node { kind: GRADIENT, op: 1, nums: [-4064.0, 4062.0, -4064.0, 4062.0, 0.0] })?
+        }
+        if name == "minecraft:zero" {
+            return t.constant(0.0)?
+        }
+        return t.load(name, depth + 1)?
+    }
+    let type_name = short(need(c, ["type"])?.as_str()?)
+    if type_name == "constant" {
+        return t.constant(num_or(c, ["value", "argument"], 0.0)?.to_f32())?
+    }
+    if type_name == "gradient" || type_name == "y_clamped_gradient" {
+        let clamped = type_name == "y_clamped_gradient"
+        let axis: u64 = 1
+        let tiling: f64 = 0.0
+        if !clamped {
+            if field(c, ["axis"])? is .Some(a) {
+                axis = axis_of(a.as_str()?)?
+            }
+            if field(c, ["tiling"])? is .Some(v) {
+                let mode = v.as_str()?
+                tiling = if mode == "repeat" { 1.0 } else if mode == "mirrored_repeat" { 2.0 } else { 0.0 }
+            }
+        }
+        let from = int_of(need(c, ["from_coordinate", "from_y"])?)?
+        let to = int_of(need(c, ["to_coordinate", "to_y"])?)?
+        let a = single(need(c, ["from_value"])?.as_f64()?)
+        let b = single(need(c, ["to_value"])?.as_f64()?)
+        if from == to {
+            fail bad("empty gradient range")
+        }
+        return t.push(Node { kind: GRADIENT, op: axis, nums: [from, to, a, b, tiling] })?
+    }
+    if type_name == "distance_to_point" {
+        let point = need(c, ["point"])?
+        let nums: Vec<f64> = []
+        for i in 0..3u64 {
+            nums.push(int_of(point.index(i)?)?)
+        }
+        let metric: u64 = 0
+        if field(c, ["metric"])? is .Some(v) {
+            let m = v.as_str()?
+            metric = if m == "euclidean_squared" { 1 } else if m == "manhattan" { 2 } else if m == "chebyshev" { 3 } else { 0 }
+        }
+        return t.push(Node { kind: DISTANCE, op: metric, nums })?
+    }
+    if type_name == "lerp" {
+        let a = t.child(c, ["alpha"], depth)?
+        let first = t.child(c, ["first"], depth)?
+        let second = t.child(c, ["second"], depth)?
+        return t.push(Node { kind: LERP, kids: [a, first, second] })?
+    }
+    if type_name == "floor" || type_name == "round" || type_name == "ceil" || type_name == "truncate" {
+        let op: u64 = if type_name == "floor" { 0 } else if type_name == "round" { 1 } else if type_name == "ceil" { 2 } else { 3 }
+        let input = t.child(c, ["input", "argument"], depth)?
+        let multiple = if field(c, ["multiple"])? is .Some(m) { t.parse(m, depth + 1)? } else { t.constant(1.0)? }
+        return t.push(Node { kind: ROUNDING, op, kids: [input, multiple] })?
+    }
+    if type_name == "slice" {
+        let axis = axis_of(need(c, ["axis"])?.as_str()?)?
+        let coordinate = int_of(need(c, ["coordinate"])?)?
+        let input = t.child(c, ["input"], depth)?
+        return t.push(Node { kind: SLICE, op: axis, kids: [input], nums: [coordinate] })?
+    }
+    if type_name == "old_blended_noise" {
+        let nums: Vec<f64> = [
+            num_or(c, ["xz_scale"], 0.25)?,
+            num_or(c, ["y_scale"], 0.125)?,
+            num_or(c, ["xz_factor"], 80.0)?,
+            num_or(c, ["y_factor"], 160.0)?,
+            num_or(c, ["smear_scale_multiplier"], 8.0)?,
+        ]
+        return t.push(Node { kind: BLENDED, nums })?
+    }
+    let binary: u64 = if type_name == "add" { OP_ADD } else if type_name == "mul" { OP_MUL } else if type_name == "min" { OP_MIN } else if type_name == "max" { OP_MAX } else if type_name == "sub" { OP_SUB } else if type_name == "div" { OP_DIV } else { 99 }
+    if binary != 99 {
+        let a = t.child(c, ["left", "argument1", "base"], depth)?
+        let b = t.child(c, ["right", "argument2", "exponent"], depth)?
+        let low = single(num_or(c, ["min_value"], std.f64.NEG_INFINITY)?)
+        let high = single(num_or(c, ["max_value"], std.f64.INFINITY)?)
+        if binary == OP_ADD || binary == OP_MUL {
+            if t.nodes[a].kind == CONST {
+                return t.push(Node { kind: LINEAR, op: binary, kids: [b], nums: [t.nodes[a].nums[0], low, high] })?
+            }
+            if t.nodes[b].kind == CONST {
+                return t.push(Node { kind: LINEAR, op: binary, kids: [a], nums: [t.nodes[b].nums[0], low, high] })?
+            }
+        }
+        return t.push(Node { kind: BINARY, op: binary, kids: [a, b], nums: [low, high] })?
+    }
+    let unary: u64 = if type_name == "abs" { ABS } else if type_name == "square" { SQUARE } else if type_name == "cube" { CUBE } else if type_name == "half_negative" { HALF_NEGATIVE } else if type_name == "quarter_negative" { QUARTER_NEGATIVE } else if type_name == "squeeze" { SQUEEZE } else if type_name == "invert" || type_name == "reciprocal" { INVERT } else if type_name == "negate" { NEGATE } else if type_name == "sign" { SIGN } else { 99 }
+    if unary != 99 {
+        let input = t.child(c, ["argument", "input"], depth)?
+        let low = single(num_or(c, ["min_value"], std.f64.NEG_INFINITY)?)
+        let high = single(num_or(c, ["max_value"], std.f64.INFINITY)?)
+        return t.push(Node { kind: UNARY, op: unary, kids: [input], nums: [low, high] })?
+    }
+    if type_name == "clamp" {
+        let input = t.child(c, ["input", "argument"], depth)?
+        let low = single(num_or(c, ["min", "min_value"], std.f64.NEG_INFINITY)?)
+        let high = single(num_or(c, ["max", "max_value"], std.f64.INFINITY)?)
+        if !(low <= high) {
+            fail bad("clamp range is empty")
+        }
+        return t.push(Node { kind: CLAMP, kids: [input], nums: [low, high] })?
+    }
+    if type_name == "range_choice" {
+        let input = t.child(c, ["input"], depth)?
+        let low = single(num_or(c, ["min_inclusive"], std.f64.NEG_INFINITY)?)
+        let high = single(num_or(c, ["max_exclusive"], std.f64.INFINITY)?)
+        let inside = t.child(c, ["when_in_range"], depth)?
+        let outside = t.child(c, ["when_out_of_range"], depth)?
+        return t.push(Node { kind: RANGE, kids: [input, inside, outside], nums: [low, high] })?
+    }
+    if type_name == "interval_select" {
+        let kids: Vec<u64> = [t.child(c, ["input"], depth)?]
+        let nums: Vec<f64> = []
+        let thresholds = need(c, ["thresholds"])?
+        while thresholds.next_elem()? is .Some(v) {
+            nums.push(single(v.as_f64()?))
+        }
+        let functions = need(c, ["functions"])?
+        while functions.next_elem()? is .Some(v) {
+            kids.push(t.parse(v, depth + 1)?)
+        }
+        if kids.len() != nums.len() + 2 {
+            fail bad("interval_select needs one more function than thresholds")
+        }
+        return t.push(Node { kind: INTERVAL, kids, nums })?
+    }
+    if type_name == "spline" {
+        let spline = t.spline(need(c, ["spline"])?, depth + 1)?
+        let low = single(num_or(c, ["min_value"], std.f64.NEG_INFINITY)?)
+        let high = single(num_or(c, ["max_value"], std.f64.INFINITY)?)
+        return t.push(Node { kind: SPLINE, kids: [spline], nums: [low, high] })?
+    }
+    if type_name == "noise" || type_name == "shifted_noise" {
+        let name = safe_name(need(c, ["noise"])?.as_str()?)?
+        let xz = num_or(c, ["xz_scale"], 1.0)?
+        let y = num_or(c, ["y_scale"], 1.0)?
+        let shifted = type_name == "shifted_noise" || field(c, ["shift_x", "shift_y", "shift_z"])?.is_some()
+        if !shifted {
+            return t.push(Node { kind: NOISE, name, nums: [xz, y] })?
+        }
+        let kids: Vec<u64> = []
+        for key in ["shift_x", "shift_y", "shift_z"] {
+            kids.push(if field(c, [key.clone()])? is .Some(v) { t.parse(v, depth + 1)? } else { t.constant(0.0)? })
+        }
+        return t.push(Node { kind: SHIFTED, kids, name, nums: [xz, y] })?
+    }
+    if type_name == "shift_a" || type_name == "shift_b" || type_name == "shift" {
+        let name = safe_name(need(c, ["noise", "argument"])?.as_str()?)?
+        return t.push(Node { kind: if type_name == "shift_b" { SHIFT_B } else { SHIFT_A }, name })?
+    }
+    if type_name == "blend_alpha" { return t.push(Node { kind: BLEND_ALPHA })? }
+    if type_name == "blend_offset" { return t.push(Node { kind: BLEND_OFFSET })? }
+    if type_name == "beardifier" { return t.push(Node { kind: BEARDIFIER })? }
+    if type_name == "blend_density" {
+        let input = t.child(c, ["input", "argument"], depth)?
+        return t.push(Node { kind: BLEND_DENSITY, kids: [input] })?
+    }
+    if type_name == "upscale" {
+        let input = t.child(c, ["input"], depth)?
+        let sizes: Vec<f64> = []
+        for key in ["x", "y", "z"] {
+            let axis = need(c, [key.clone()])?
+            if need(axis, ["mode"])?.as_str()? != "interpolate_linear" {
+                fail bad("unsupported upscale mode")
+            }
+            sizes.push(int_of(need(axis, ["cell_size"])?)?)
+        }
+        if sizes[0] != sizes[2] || !cell_size(sizes[0]) || !cell_size(sizes[1]) {
+            fail bad("unsupported upscale cell sizes")
+        }
+        return t.push(Node { kind: INTERPOLATED, kids: [input], nums: [sizes[0], sizes[1]] })?
+    }
+    if type_name == "interpolated" {
+        let input = t.child(c, ["input", "argument"], depth)?
+        let xz = int_of(need(c, ["cell_size_xz"])?)?
+        let y = int_of(need(c, ["cell_size_y"])?)?
+        if !cell_size(xz) || !cell_size(y) {
+            fail bad("bad cell size")
+        }
+        return t.push(Node { kind: INTERPOLATED, kids: [input], nums: [xz, y] })?
+    }
+    if type_name == "cache" || type_name == "flat_cache" || type_name == "cache_flat" || type_name == "cache_2d" || type_name == "cache_once" || type_name == "cache_all_in_cell" {
+        let input = t.child(c, ["input", "argument"], depth)?
+        return t.push(Node { kind: CACHE, kids: [input] })?
+    }
+    if type_name == "find_top_surface" {
+        let density = t.child(c, ["density"], depth)?
+        let upper = t.child(c, ["upper_bound"], depth)?
+        let lower = num_or(c, ["lower_bound"], -64.0)?
+        let cell = num_or(c, ["cell_height"], 8.0)?
+        if !(cell >= 1.0 && cell <= 4096.0 && lower.abs() <= 100000.0) {
+            fail bad("bad find_top_surface bounds")
+        }
+        return t.push(Node { kind: TOP_SURFACE, kids: [density, upper], nums: [lower, cell] })?
+    }
+    fail bad("unsupported density function type $type_name")
+}
+
+// SPLINE_POINTS keeps the coordinate then one value per point. `nums` holds the
+// locations followed by the derivatives.
+fn Tree.spline(mut t: Tree, c: std.json.Cursor, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if depth > MAX_DEPTH {
+        fail bad("splines nest too deeply")
+    }
+    if c.kind()? is .Number {
+        return t.push(Node { kind: SPLINE_FIXED, nums: [single(c.as_f64()?)] })?
+    }
+    if field(c, ["points"])?.is_none() {
+        return t.spline(need(c, ["value"])?, depth + 1)?
+    }
+    let kids: Vec<u64> = [t.child(c, ["coordinate"], depth)?]
+    let locations: Vec<f64> = []
+    let derivatives: Vec<f64> = []
+    let points = need(c, ["points"])?
+    while points.next_elem()? is .Some(p) {
+        locations.push(single(need(p, ["location"])?.as_f64()?))
+        kids.push(t.spline(need(p, ["value"])?, depth + 1)?)
+        derivatives.push(single(need(p, ["derivative"])?.as_f64()?))
+    }
+    if locations.is_empty() {
+        fail bad("spline without points")
+    }
+    for d in derivatives {
+        locations.push(d)
+    }
+    t.push(Node { kind: SPLINE_POINTS, kids, nums: locations })?
+}
+
+pub fn unary_apply(op: u64, v: f32) -> f32 {
+    if op == ABS { return v.abs() }
+    if op == SQUARE { return v * v }
+    if op == CUBE { return v * v * v }
+    if op == HALF_NEGATIVE { return if v > 0.0 { v } else { v * 0.5 } }
+    if op == QUARTER_NEGATIVE { return if v > 0.0 { v } else { v * 0.25 } }
+    if op == SQUEEZE {
+        let c = if v < -1.0 { -1.0 } else if v > 1.0 { 1.0 } else { v }
+        return c / 2.0 - c * c * c / 24.0
+    }
+    if op == INVERT { return if v == 0.0 { std.f32.INFINITY } else { 1.0 / v } }
+    if op == NEGATE { return -v }
+    if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 }
+}
+
+fn clamp32(v: f32, low: f32, high: f32) -> f32 {
+    if v < low { low } else if v > high { high } else { v }
+}
+
+/// Folds constants. Like the Rust codegen it does not look inside splines.
+pub fn Tree.optimize(mut t: Tree, i: u64) {
+    let kind = t.nodes[i].kind
+    if kind == SPLINE {
+        return
+    }
+    for k in 0..t.nodes[i].kids.len() {
+        t.optimize(t.nodes[i].kids[k])
+    }
+    if kind != LINEAR && kind != BINARY && kind != UNARY && kind != CLAMP {
+        return
+    }
+    for k in t.nodes[i].kids {
+        if t.nodes[k].kind != CONST {
+            return
+        }
+    }
+    let op = t.nodes[i].op
+    let a = t.nodes[t.nodes[i].kids[0]].nums[0].to_f32()
+    let result: f32 = 0.0
+    if kind == LINEAR {
+        let b = t.nodes[i].nums[0].to_f32()
+        result = if op == OP_ADD { a + b } else { a * b }
+    } else if kind == UNARY {
+        result = unary_apply(op, a)
+    } else if kind == CLAMP {
+        result = clamp32(a, t.nodes[i].nums[0].to_f32(), t.nodes[i].nums[1].to_f32())
+    } else {
+        let b = t.nodes[t.nodes[i].kids[1]].nums[0].to_f32()
+        result = if op == OP_ADD { a + b } else if op == OP_MUL { a * b } else if op == OP_MIN { std.f32.min(a, b) } else if op == OP_MAX { std.f32.max(a, b) } else if op == OP_SUB { a - b } else if b == 0.0 { 0.0 } else { a / b }
+    }
+    t.nodes[i] = Node { kind: CONST, nums: [result.to_f64()] }
+}
+
+fn axis_bit(axis: u64) -> u8 {
+    if axis == 0 { X } else if axis == 1 { Y } else { Z }
+}
+
+// The axes the value of a node can vary along.
+fn Tree.axes(t: Tree, i: u64) -> u8 {
+    let kind = t.nodes[i].kind
+    if kind == CONST || kind == SPLINE_FIXED { return 0 }
+    if kind == BLEND_ALPHA || kind == BLEND_OFFSET || kind == SHIFT_A || kind == SHIFT_B { return X | Z }
+    if kind == BEARDIFIER || kind == BLENDED || kind == DISTANCE { return ALL }
+    if kind == GRADIENT { return axis_bit(t.nodes[i].op) }
+    let axes: u8 = 0
+    if kind == NOISE || kind == SHIFTED {
+        axes = ALL
+        if t.nodes[i].nums[1] == 0.0 { axes &= X | Z }
+        if t.nodes[i].nums[0] == 0.0 { axes &= Y }
+        if kind == NOISE { return axes }
+    }
+    for k in t.nodes[i].kids {
+        axes |= t.axes(k)
+    }
+    if kind == SLICE { axes &= ALL ^ axis_bit(t.nodes[i].op) }
+    if kind == TOP_SURFACE { axes &= X | Z }
+    axes
+}
+
+fn Tree.remove_axes(mut t: Tree, i: u64, axes: u8) fails { DataError } {
+    let removed: u8 = 0
+    let at = i
+    while t.nodes[at].kind == SLICE {
+        removed |= axis_bit(t.nodes[at].op)
+        at = t.nodes[at].kids[0]
+    }
+    for axis in [0u64, 2, 1] {
+        if axes & (ALL ^ removed) & axis_bit(axis) != 0 {
+            let moved = std.mem.replace(mut t.nodes[i], Node { kind: SLICE, op: axis, nums: [0.0] })
+            let j = t.push(move moved)?
+            t.nodes[i].kids.push(j)
+        }
+    }
+}
+
+fn Tree.slice_spline(mut t: Tree, i: u64, axes: u8) fails { DataError } {
+    if t.nodes[i].kind == SPLINE_POINTS {
+        t.slice_axes(t.nodes[i].kids[0], axes)?
+        for k in 1..t.nodes[i].kids.len() {
+            t.slice_spline(t.nodes[i].kids[k], axes)?
+        }
+    }
+}
+
+/// Evaluates subtrees that ignore an axis on a single slice of it.
+pub fn Tree.slice_axes(mut t: Tree, i: u64, parent: u8) fails { DataError } {
+    let kind = t.nodes[i].kind
+    if kind == CONST || kind == GRADIENT {
+        return
+    }
+    let axes = t.axes(i)
+    if kind == TOP_SURFACE {
+        t.slice_axes(t.nodes[i].kids[0], axes | Y)?
+        t.slice_axes(t.nodes[i].kids[1], axes)?
+    } else if kind == SPLINE {
+        t.slice_spline(t.nodes[i].kids[0], axes)?
+    } else {
+        for k in 0..t.nodes[i].kids.len() {
+            t.slice_axes(t.nodes[i].kids[k], axes)?
+        }
+    }
+    if parent != axes {
+        t.remove_axes(i, parent & (ALL ^ axes))?
+    }
+}

@@ -1,0 +1,94 @@
+namespace bloodmoon_data
+
+pub fn gen_sounds(assets: str) -> Vec<str> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let root = read_json("$assets/sounds.json")?
+    let out: Vec<str> = []
+    for i in 0..root.len() {
+        out.push(string(item(root, i, "sounds.json")?, "sounds.json")?)
+    }
+    if out.len() >= NONE.to_u64() {
+        fail Bad { what: "sounds.json: too many sounds" }
+    }
+    out
+}
+
+/// Names ordered by the `id` field of each member, which must count up from 0.
+pub fn by_id(root: std.json.Value, at: str) -> Vec<str> fails { Bad } {
+    let names = sorted_keys(root, at)?
+    if names.len() >= NONE.to_u64() {
+        fail Bad { what: "$at: too many entries" }
+    }
+    let out: Vec<str> = Vec.filled(names.len(), "")
+    for name in names {
+        let id = short(field(root, name, at)?, "id", at)?.to_u64()
+        if id >= out.len() || !out[id].is_empty() {
+            fail Bad { what: "$at: ids do not count up from 0" }
+        }
+        out[id] = name.clone()
+    }
+    out
+}
+
+/// The Rust generator prints saturation with one decimal, so the last bits are dropped here too.
+priv fn one_decimal(x: f64) -> f32 {
+    (std.f64.round(x.to_f32().to_f64() * 10.0) / 10.0).to_f32()
+}
+
+pub fn gen_items(assets: str, blocks: [Block]) -> Vec<Item> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let at = "items.json"
+    let root = read_json("$assets/items.json")?
+    let names = by_id(root, at)?
+    let ids = names_to_ids(names)
+    // the first block of an item wins
+    let block_of: Map<u16, u16> = Map.new()
+    for i in 0..blocks.len() {
+        if !block_of.contains(blocks[i].item_id) {
+            block_of.insert(blocks[i].item_id, i.to_u16())
+        }
+    }
+    let out: Vec<Item> = []
+    for id in 0..names.len() {
+        let entry = field(root, names[id], at)?
+        let parts = field(entry, "components", at)?
+        let value = Item {
+            name: names[id].clone(),
+            max_stack_size: small(parts, "minecraft:max_stack_size", at)?,
+            max_damage: if opt_field(parts, "minecraft:max_damage") is .Some(_) {
+                int(parts, "minecraft:max_damage", at, 0, 65535)?.to_u64().to_u32()
+            } else {
+                0
+            },
+            food: false,
+            nutrition: 0,
+            saturation: 0.0,
+            can_always_eat: false,
+            crafting_remainder: NONE,
+            block: block_of.lookup(id.to_u16()) ?? NONE,
+        }
+        if opt_field(parts, "minecraft:food") is .Some(food) {
+            value.food = true
+            value.nutrition = small(food, "nutrition", at)?.to_u32()
+            value.saturation = one_decimal(double(food, "saturation", at)?)
+            value.can_always_eat = if opt_field(food, "can_always_eat") is .Some(_) { flag(food, "can_always_eat", at)? } else { false }
+        }
+        if opt_field(entry, "crafting_remainder") is .Some(rest) {
+            let name = strip(text(rest, "id", at)?)
+            let .Some(other) = ids.lookup(name) else {
+                fail Bad { what: "$at: unknown remainder $name" }
+            }
+            value.crafting_remainder = other
+        }
+        out.push(move value)
+    }
+    out
+}
+
+/// Both `name` and `minecraft:name` map to the index of `name`.
+pub fn names_to_ids(names: [str]) -> Map<str, u16> {
+    let out: Map<str, u16> = Map.new()
+    for i in 0..names.len() {
+        out.insert(names[i].clone(), i.to_u16())
+        out.insert("minecraft:${names[i]}", i.to_u16())
+    }
+    out
+}

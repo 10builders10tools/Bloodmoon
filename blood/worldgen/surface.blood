@@ -1,0 +1,896 @@
+namespace worldgen
+
+// Surface rules, badlands pillars and icebergs, mirroring generation/surface.
+
+const R_BLOCK: u64 = 0
+const R_SEQUENCE: u64 = 1
+const R_CONDITION: u64 = 2
+const R_BADLANDS: u64 = 3
+const R_ORE_VEIN: u64 = 4
+
+const C_BIOME: u64 = 0
+const C_NOISE: u64 = 1
+const C_GRADIENT: u64 = 2
+const C_Y_ABOVE: u64 = 3
+const C_WATER: u64 = 4
+const C_STEEP: u64 = 5
+const C_NOT: u64 = 6
+const C_HOLE: u64 = 7
+const C_ABOVE_SURFACE: u64 = 8
+const C_STONE_DEPTH: u64 = 9
+
+const MAX_RULE_DEPTH: u64 = 64
+
+struct Rule {
+    kind: u64
+    state: u16 = 0
+    kids: Vec<u64> = []
+    condition: u64 = 0
+    iron: bool = false
+    raw: u16 = 0
+    filler: u16 = 0
+    chance: f32 = 0.0
+}
+
+// `a` and `b` are the integer parameters of a kind, `flag` and `other` its booleans.
+struct Condition {
+    kind: u64
+    biomes: Vec<u8> = []
+    noise: u64 = 0
+    low: f64 = 0.0
+    high: f64 = 0.0
+    a: i32 = 0
+    b: i32 = 0
+    c: i32 = 0
+    flag: bool = false
+    other: bool = false
+    invert: u64 = 0
+    random: Splitter
+}
+
+pub struct Surface {
+    rules: Vec<Rule> = []
+    conditions: Vec<Condition> = []
+    root: u64 = 0
+    noises: Vec<NormalNoise> = []
+    noise_names: Map<str, u64> = []
+    base: Splitter
+    mixer: i64
+    stone: u16
+    water: u16
+    snow: u16
+    ice: u16
+    lava: u16
+    bands: Vec<u16> = []
+    surface_noise: u64 = 0
+    secondary_noise: u64 = 0
+    clay_offset: u64 = 0
+    badlands_pillar: u64 = 0
+    badlands_surface: u64 = 0
+    badlands_roof: u64 = 0
+    iceberg_pillar: u64 = 0
+    iceberg_roof: u64 = 0
+    iceberg_surface: u64 = 0
+    eroded_badlands: u8 = 0
+    frozen_ocean: u8 = 0
+    deep_frozen_ocean: u8 = 0
+    frozen_temperature: Vec<f32> = []
+    frozen_noise: Vec<Simplex> = []
+    foliage_noise: Vec<Simplex> = []
+}
+
+fn Surface.noise(mut s: Surface, dir: str, name: str) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let key = safe_name(name)?
+    if s.noise_names.lookup(key) is .Some(found) {
+        return found
+    }
+    let noise = load_noise(dir, key, s.base)?
+    let at = s.noises.len()
+    s.noises.push(move noise)
+    s.noise_names.insert(move key, at)
+    at
+}
+
+struct Loader { dir: str, states: Map<str, u16>, biomes: Vec<str> }
+
+fn Loader.biome(l: Loader, name: str) -> u8 fails { DataError } {
+    let key = short(name)
+    for id in 0..l.biomes.len() {
+        if l.biomes[id] == key && id < 256 {
+            return id.to_u8()
+        }
+    }
+    fail DataError { what: "unknown biome $name" }
+}
+
+fn integer(c: std.json.Cursor, key: str) -> i32 fails { std.json.Bad, DataError } {
+    int_of(need(c, [key.clone()])?)?.to_i32()
+}
+
+fn boolean(c: std.json.Cursor, key: str) -> bool fails { std.json.Bad, DataError } {
+    need(c, [key.clone()])?.as_bool()?
+}
+
+// The world is y -64 to 319.
+fn anchor(c: std.json.Cursor) -> i32 fails { std.json.Bad, DataError } {
+    if field(c, ["absolute"])? is .Some(v) {
+        return int_of(v)?.to_i32()
+    }
+    if field(c, ["above_bottom"])? is .Some(v) {
+        return MIN_Y + int_of(v)?.to_i32()
+    }
+    MIN_Y + HEIGHT - 1 - integer(c, "below_top")?
+}
+
+fn Surface.rule(mut s: Surface, l: Loader, c: std.json.Cursor, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if depth > MAX_RULE_DEPTH || s.rules.len() >= MAX_NODES {
+        fail DataError { what: "surface rules too large" }
+    }
+    if c.kind()? is .Str {
+        let text = std.sys.Fs.read_text("${l.dir}/material_rule/${safe_name(c.as_str()?)?}.json")?
+        return s.rule(l, std.json.Cursor.new(std.bytes.of_str(text).view_of()), depth + 1)?
+    }
+    let type_name = short(need(c, ["type"])?.as_str()?)
+    let rule = Rule { kind: R_BLOCK }
+    if type_name == "block" {
+        let result = need(c, ["result_state"])?
+        let name = if result.kind()? is .Str { result.as_str()? } else { need(result, ["Name"])?.as_str()? }
+        rule.state = state_of(l.states, name)?
+    } else if type_name == "sequence" {
+        rule.kind = R_SEQUENCE
+        let list = need(c, ["sequence"])?
+        while list.next_elem()? is .Some(child) {
+            rule.kids.push(s.rule(l, child, depth + 1)?)
+        }
+    } else if type_name == "condition" {
+        rule.kind = R_CONDITION
+        rule.condition = s.condition(l, need(c, ["if_true"])?, depth + 1)?
+        rule.kids.push(s.rule(l, need(c, ["then_run"])?, depth + 1)?)
+    } else if type_name == "bandlands" {
+        rule.kind = R_BADLANDS
+    } else if type_name == "ore_vein" {
+        rule.kind = R_ORE_VEIN
+        rule.iron = need(c, ["density"])?.as_str()?.contains("iron")
+        rule.state = state_of(l.states, need(c, ["ore_block"])?.as_str()?)?
+        rule.raw = state_of(l.states, need(c, ["raw_ore_block"])?.as_str()?)?
+        rule.filler = state_of(l.states, need(c, ["filler_block"])?.as_str()?)?
+        rule.chance = need(c, ["raw_ore_chance"])?.as_f64()?.to_f32()
+    } else {
+        fail DataError { what: "unsupported material rule $type_name" }
+    }
+    s.rules.push(move rule)
+    s.rules.len() - 1
+}
+
+fn Surface.condition(mut s: Surface, l: Loader, c: std.json.Cursor, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if depth > MAX_RULE_DEPTH || s.conditions.len() >= MAX_NODES {
+        fail DataError { what: "surface conditions too large" }
+    }
+    if c.kind()? is .Str {
+        let text = std.sys.Fs.read_text("${l.dir}/material_condition/${safe_name(c.as_str()?)?}.json")?
+        return s.condition(l, std.json.Cursor.new(std.bytes.of_str(text).view_of()), depth + 1)?
+    }
+    let type_name = short(need(c, ["type"])?.as_str()?)
+    let out = Condition { kind: C_BIOME, random: s.base }
+    if type_name == "biome" {
+        let which = need(c, ["biome_is"])?
+        if which.kind()? is .Str {
+            out.biomes.push(l.biome(which.as_str()?)?)
+        } else {
+            while which.next_elem()? is .Some(name) {
+                out.biomes.push(l.biome(name.as_str()?)?)
+            }
+        }
+    } else if type_name == "noise_threshold" {
+        out.kind = C_NOISE
+        out.noise = s.noise(l.dir, need(c, ["noise"])?.as_str()?)?
+        out.low = need(c, ["min_threshold"])?.as_f64()?
+        out.high = need(c, ["max_threshold"])?.as_f64()?
+    } else if type_name == "vertical_gradient" {
+        out.kind = C_GRADIENT
+        let key = name_seed(need(c, ["random_name"])?.as_str()?)
+        let named = s.base.from_words(key.lo, key.hi)
+        out.random = named.next_splitter()
+        out.a = anchor(need(c, ["true_at_and_below"])?)?
+        out.b = anchor(need(c, ["false_at_and_above"])?)?
+    } else if type_name == "y_above" {
+        out.kind = C_Y_ABOVE
+        out.a = anchor(need(c, ["anchor"])?)?
+        out.b = integer(c, "surface_depth_multiplier")?
+        out.flag = boolean(c, "add_stone_depth")?
+    } else if type_name == "water" {
+        out.kind = C_WATER
+        out.a = integer(c, "offset")?
+        out.b = integer(c, "surface_depth_multiplier")?
+        out.flag = boolean(c, "add_stone_depth")?
+    } else if type_name == "steep" {
+        out.kind = C_STEEP
+    } else if type_name == "not" {
+        out.kind = C_NOT
+        out.invert = s.condition(l, need(c, ["invert"])?, depth + 1)?
+    } else if type_name == "hole" {
+        out.kind = C_HOLE
+    } else if type_name == "above_preliminary_surface" {
+        out.kind = C_ABOVE_SURFACE
+    } else if type_name == "stone_depth" {
+        out.kind = C_STONE_DEPTH
+        out.a = integer(c, "offset")?
+        out.b = integer(c, "secondary_depth_range")?
+        out.flag = boolean(c, "add_surface_depth")?
+        out.other = need(c, ["surface_type"])?.as_str()? == "ceiling"
+    } else {
+        fail DataError { what: "unsupported material condition $type_name" }
+    }
+    s.conditions.push(move out)
+    s.conditions.len() - 1
+}
+
+fn terracotta_bands(mut random: Xoroshiro, states: Map<str, u16>) -> Vec<u16> fails { DataError } {
+    let bands = Vec.filled<u16>(192, state_of(states, "terracotta")?)
+    let orange = state_of(states, "orange_terracotta")?
+    let i: u64 = 0
+    while i < 192 {
+        i += random.next_bounded(5).to_u64() + 1
+        if i >= 192 {
+            break
+        }
+        bands[i] = orange
+        i += 1
+    }
+    add_bands(mut random, mut bands, 1, state_of(states, "yellow_terracotta")?)
+    add_bands(mut random, mut bands, 2, state_of(states, "brown_terracotta")?)
+    add_bands(mut random, mut bands, 1, state_of(states, "red_terracotta")?)
+
+    let white = state_of(states, "white_terracotta")?
+    let gray = state_of(states, "light_gray_terracotta")?
+    let count = random.next_bounded(7) + 9
+    let band: i32 = 0
+    let at: u64 = 0
+    while band < count && at < 192 {
+        bands[at] = white
+        if at > 1 && (random.next_u64() & 1) != 0 {
+            bands[at - 1] = gray
+        }
+        if at + 1 < 192 && (random.next_u64() & 1) != 0 {
+            bands[at + 1] = gray
+        }
+        at += random.next_bounded(16).to_u64() + 4
+        band += 1
+    }
+    bands
+}
+
+fn add_bands(mut random: Xoroshiro, mut bands: Vec<u16>, smallest: i32, state: u16) {
+    let count = random.next_bounded(10) + 6
+    for _ in 0..count {
+        let width = smallest + random.next_bounded(3)
+        let start = random.next_bounded(192)
+        for m in 0..width {
+            if start + m < 192 {
+                bands[(start + m).to_u64()] = state
+            }
+        }
+    }
+}
+
+/// Reads the material rule of `noise_settings/<name>.json` and everything it names.
+pub fn Surface.load(dir: str, name: str, blocks_file: str, biomes: Vec<str>, seed: u64) -> Surface needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let random = Xoroshiro.from_seed(seed)
+    let base = random.next_splitter()
+    let l = Loader { dir: dir.clone(), states: block_states(blocks_file)?, biomes: biomes.clone() }
+    let mixer = biome_mixer_seed(seed)
+    let s = Surface {
+        base,
+        mixer,
+        stone: state_of(l.states, "stone")?,
+        water: state_of(l.states, "water")?,
+        snow: state_of(l.states, "snow_block")?,
+        ice: state_of(l.states, "packed_ice")?,
+        lava: state_of(l.states, "lava")?,
+    }
+
+    let settings = std.sys.Fs.read_text("$dir/noise_settings/${safe_name(name)?}.json")?
+    let root = std.json.Cursor.new(std.bytes.of_str(settings).view_of())
+    s.root = s.rule(l, need(root, ["material_rule", "surface_rule"])?, 0)?
+
+    s.surface_noise = s.noise(dir, "surface")?
+    s.secondary_noise = s.noise(dir, "surface_secondary")?
+    s.clay_offset = s.noise(dir, "clay_bands_offset")?
+    s.badlands_pillar = s.noise(dir, "badlands_pillar")?
+    s.badlands_surface = s.noise(dir, "badlands_surface")?
+    s.badlands_roof = s.noise(dir, "badlands_pillar_roof")?
+    s.iceberg_pillar = s.noise(dir, "iceberg_pillar")?
+    s.iceberg_roof = s.noise(dir, "iceberg_pillar_roof")?
+    s.iceberg_surface = s.noise(dir, "iceberg_surface")?
+    let clay = base.split_string("minecraft:clay_bands")
+    s.bands = terracotta_bands(mut clay, l.states)?
+
+    s.eroded_badlands = l.biome("eroded_badlands")?
+    s.frozen_ocean = l.biome("frozen_ocean")?
+    s.deep_frozen_ocean = l.biome("deep_frozen_ocean")?
+    for biome in ["frozen_ocean", "deep_frozen_ocean"] {
+        let text = std.sys.Fs.read_text("$dir/biome/$biome.json")?
+        let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+        s.frozen_temperature.push(need(c, ["temperature"])?.as_f64()?.to_f32())
+    }
+    s.frozen_noise = simplex_octaves(3456, 3)
+    s.foliage_noise = simplex_octaves(2345, 1)
+    s
+}
+
+// The first eight bytes of the SHA-256 of the seed, both little endian.
+fn biome_mixer_seed(seed: u64) -> i64 {
+    let bytes: Vec<u8> = []
+    for k in 0..8u32 {
+        bytes.push((seed >> (k * 8)).to_u8())
+    }
+    let digest = std.crypto.sha256(bytes.view_of())
+    let out: u64 = 0
+    for k in 0..8u64 {
+        out |= digest[k].to_u64() << (k.to_u32() * 8)
+    }
+    out.to_i64()
+}
+
+@overflow(wrap)
+fn salt_mix(seed: i64, salt: i64) -> i64 {
+    seed * (seed * 6364136223846793005 + 1442695040888963407) + salt
+}
+
+fn scale_mix(l: i64) -> f64 {
+    let d = ((l >> 24) & 1023).to_f64() / 1024.0
+    (d - 0.5) * 0.9
+}
+
+/// How far vanilla moves a quart corner before it looks for the nearest one.
+fn corner_offset(seed: i64, cx: i32, cy: i32, cz: i32) -> [f64; 3] {
+    let mix = salt_mix(seed, cx.to_i64())
+    mix = salt_mix(mix, cy.to_i64())
+    mix = salt_mix(mix, cz.to_i64())
+    mix = salt_mix(mix, cx.to_i64())
+    mix = salt_mix(mix, cy.to_i64())
+    mix = salt_mix(mix, cz.to_i64())
+    let dx = scale_mix(mix)
+    mix = salt_mix(mix, seed)
+    let dy = scale_mix(mix)
+    mix = salt_mix(mix, seed)
+    [dx, dy, scale_mix(mix)]
+}
+
+/// The quart position whose biome a block takes, blurred as the client does it.
+fn blend_biome(seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+    let ox = x - 2
+    let oy = y - 2
+    let oz = z - 2
+    let bx = ox >> 2
+    let by = oy >> 2
+    let bz = oz >> 2
+    let fx = (ox & 3).to_f64() * 0.25
+    let fy = (oy & 3).to_f64() * 0.25
+    let fz = (oz & 3).to_f64() * 0.25
+    let best: u32 = 0
+    let score = std.f64.INFINITY
+    for p in 0..8u32 {
+        let cx = if (p & 4) == 0 { bx } else { bx + 1 }
+        let cy = if (p & 2) == 0 { by } else { by + 1 }
+        let cz = if (p & 1) == 0 { bz } else { bz + 1 }
+        let offset = corner_offset(seed, cx, cy, cz)
+        let a = (if (p & 4) == 0 { fx } else { fx - 1.0 }) + offset[0]
+        let b = (if (p & 2) == 0 { fy } else { fy - 1.0 }) + offset[1]
+        let c = (if (p & 1) == 0 { fz } else { fz - 1.0 }) + offset[2]
+        let d = c * c + b * b + a * a
+        if score > d {
+            score = d
+            best = p
+        }
+    }
+    (
+        if (best & 4) == 0 { bx } else { bx + 1 },
+        if (best & 2) == 0 { by } else { by + 1 },
+        if (best & 1) == 0 { bz } else { bz + 1 },
+    )
+}
+
+// Everything the rules read and change while building one chunk.
+struct Chunk {
+    start_x: i32
+    start_z: i32
+    // Biomes of the 3x3 chunks around, in x then z order.
+    around: Vec<Vec<u8>>
+    present: Vec<bool>
+    // Highest non air y of each column, x + z * 16.
+    heights: Vec<i32>
+    terrain: State
+    estimates: Map<u64, i32> = []
+    vein: State
+    toggle: Vec<f32>
+    ridged: Vec<f32> = []
+    ore_random: Splitter
+
+    x: i32 = 0
+    z: i32 = 0
+    y: i32 = 0
+    run_depth: i32 = 0
+    has_secondary: bool = false
+    secondary: f32 = 0.0
+    has_surface: bool = false
+    surface_y: i32 = 0
+    above: i32 = 0
+    below: i32 = 0
+    fluid: i32 = 0
+    biome: i32 = -1
+}
+
+const VEIN_MIN_Y: i32 = -60
+
+fn vein_volume(c: Chunk) -> Volume {
+    Volume { sx: 16, sy: 112, sz: 16, mx: c.start_x, my: VEIN_MIN_Y, mz: c.start_z, px: 1, py: 1, pz: 1 }
+}
+
+fn block_at(x: i32, y: i32, z: i32) -> u64 {
+    ((y - MIN_Y) + ((x & 15) + (z & 15) * 16) * HEIGHT).to_u64()
+}
+
+fn inside(y: i32) -> bool { y >= MIN_Y && y < MIN_Y + HEIGHT }
+
+// Writes a block and keeps the height of its column.
+fn place(mut c: Chunk, mut blocks: Vec<u16>, x: i32, y: i32, z: i32, state: u16) {
+    if !inside(y) {
+        return
+    }
+    let at = block_at(x, y, z)
+    blocks[at] = state
+    let column = ((x & 15) + (z & 15) * 16).to_u64()
+    if state != AIR {
+        if y > c.heights[column] {
+            c.heights[column] = y
+        }
+    } else if y == c.heights[column] {
+        let top = y
+        while top >= MIN_Y && blocks[block_at(x, top, z)] == AIR {
+            top -= 1
+        }
+        c.heights[column] = top
+    }
+}
+
+fn height_of(c: Chunk, x: i32, z: i32) -> i32 {
+    c.heights[((x & 15) + (z & 15) * 16).to_u64()] + 1
+}
+
+fn Surface.biome_at(s: Surface, c: Chunk, x: i32, y: i32, z: i32) -> u8 {
+    let (bx, by, bz) = blend_biome(s.mixer, x, y, z)
+    let qy = std.num.clamp(by, MIN_Y >> 2, (MIN_Y >> 2) + (HEIGHT >> 2) - 1)
+    let cx = (bx >> 2) - (c.start_x >> 4) + 1
+    let cz = (bz >> 2) - (c.start_z >> 4) + 1
+    let chunk = (cx * 3 + cz).to_u64()
+    c.around[chunk][((qy - (MIN_Y >> 2)) + ((bx & 3) + (bz & 3) * 4) * 96).to_u64()]
+}
+
+/// Quarts per axis that the blocks of a chunk can take their biome from: its own four and one
+/// on each side.
+const WIDE: u64 = 6
+const TALL: u64 = 98
+
+fn wide(x: u64, y: u64, z: u64) -> u64 { y + (x + z * WIDE) * TALL }
+
+/// The biome of every block of a chunk in y, z, x order, as `CachedChunkBiomeResolver` sends it
+/// to the client. `around` holds the 3x3 chunks, by x and then z.
+pub fn Surface.block_biomes(s: Surface, around: Vec<Vec<u8>>, chunk_x: i32, chunk_z: i32) -> Vec<u8> {
+    let quarts: Vec<u8> = Vec.with_capacity(WIDE * WIDE * TALL)
+    let mixed = false
+    for z in 3..9u64 {
+        for x in 3..9u64 {
+            for y in 0..TALL {
+                let inner = std.num.clamp(y, 1, TALL - 2) - 1
+                let id = around[x / 4 * 3 + z / 4][inner + (x % 4 + z % 4 * 4) * 96]
+                quarts.push(id)
+                mixed = mixed || id != quarts[0]
+            }
+        }
+    }
+    let out = Vec.filled<u8>(98304, quarts[0])
+    if !mixed { return out }
+
+    let offsets: Vec<[f64; 3]> = Vec.with_capacity(quarts.len())
+    for z in 0..6i32 {
+        for x in 0..6i32 {
+            for y in 0..98i32 {
+                offsets.push(corner_offset(s.mixer, chunk_x * 4 + x - 1, (MIN_Y >> 2) + y - 1, chunk_z * 4 + z - 1))
+            }
+        }
+    }
+    // Block b of an axis lies between quarts (b + 2) / 4 and the next.
+    for qy in 0..TALL - 1 {
+        for qz in 0..WIDE - 1 {
+            for qx in 0..WIDE - 1 {
+                let corners: [u64; 8] = [0; 8]
+                let uniform = true
+                for p in 0..8u64 {
+                    corners[p] = wide(qx + p / 4, qy + p / 2 % 2, qz + p % 2)
+                    uniform = uniform && quarts[corners[p]] == quarts[corners[0]]
+                }
+                for y in std.num.max(qy * 4, 2) - 2..std.num.min(qy * 4 + 2, 384) {
+                    for z in std.num.max(qz * 4, 2) - 2..std.num.min(qz * 4 + 2, 16) {
+                        for x in std.num.max(qx * 4, 2) - 2..std.num.min(qx * 4 + 2, 16) {
+                            let best = corners[0]
+                            if !uniform {
+                                let fx = ((x + 2) % 4).to_f64() / 4.0
+                                let fy = ((y + 2) % 4).to_f64() / 4.0
+                                let fz = ((z + 2) % 4).to_f64() / 4.0
+                                let score = std.f64.INFINITY
+                                for p in 0..8u64 {
+                                    let offset = offsets[corners[p]]
+                                    let a = (if p < 4 { fx } else { fx - 1.0 }) + offset[0]
+                                    let b = (if p / 2 % 2 == 0 { fy } else { fy - 1.0 }) + offset[1]
+                                    let c = (if p % 2 == 0 { fz } else { fz - 1.0 }) + offset[2]
+                                    // Summed x, y, z here, but z, y, x in `blend_biome`.
+                                    let d = a * a + b * b + c * c
+                                    if score > d {
+                                        score = d
+                                        best = corners[p]
+                                    }
+                                }
+                            }
+                            out[y * 256 + z * 16 + x] = quarts[best]
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn Surface.biome(s: Surface, mut c: Chunk) -> u8 {
+    if c.biome < 0 {
+        c.biome = s.biome_at(c, c.x, c.y, c.z).to_i32()
+    }
+    c.biome.to_u8()
+}
+
+fn Surface.sample(s: Surface, noise: u64, x: f64, z: f64) -> f32 {
+    s.noises[noise].get(x, 0.0, z)
+}
+
+fn Surface.steep(s: Surface, c: Chunk) -> bool {
+    let lx = c.x & 15
+    let lz = c.z & 15
+    if height_of(c, lx, std.num.min(15, lz + 1)) >= height_of(c, lx, std.num.max(0, lz - 1)) + 4 {
+        return true
+    }
+    height_of(c, std.num.max(0, lx - 1), lz) >= height_of(c, std.num.min(15, lx + 1), lz) + 4
+}
+
+fn Router.preliminary_surface(r: Router, mut c: Chunk) -> i32 {
+    if !c.has_surface {
+        c.has_surface = true
+        let sx = (c.x >> 4) << 4
+        let sz = (c.z >> 4) << 4
+        let a = r.estimate(mut c.terrain, mut c.estimates, sx, sz).to_f64()
+        let b = r.estimate(mut c.terrain, mut c.estimates, sx + 16, sz).to_f64()
+        let d = r.estimate(mut c.terrain, mut c.estimates, sx, sz + 16).to_f64()
+        let e = r.estimate(mut c.terrain, mut c.estimates, sx + 16, sz + 16).to_f64()
+        let tx = ((c.x & 15).to_f32() / 16.0).to_f64()
+        let tz = ((c.z & 15).to_f32() / 16.0).to_f64()
+        let low = a + tx * (b - a)
+        let high = d + tx * (e - d)
+        let surface = std.f64.floor(low + tz * (high - low)).to_i32()
+        c.surface_y = surface + c.run_depth - 8
+    }
+    c.surface_y
+}
+
+fn Surface.test(s: Surface, r: Router, mut c: Chunk, at: u64) -> bool {
+    let kind = s.conditions[at].kind
+    let a = s.conditions[at].a
+    let b = s.conditions[at].b
+    if kind == C_BIOME {
+        let biome = s.biome(mut c)
+        return s.conditions[at].biomes.contains(biome)
+    }
+    if kind == C_NOISE {
+        let v = s.sample(s.conditions[at].noise, c.x.to_f64(), c.z.to_f64()).to_f64()
+        return v >= s.conditions[at].low && v <= s.conditions[at].high
+    }
+    if kind == C_GRADIENT {
+        if c.y <= a { return true }
+        if c.y >= b { return false }
+        let progress = (c.y.to_f32() - a.to_f32()) / (b.to_f32() - a.to_f32())
+        let mapped = 1.0 + progress * (0.0 - 1.0)
+        let random = s.conditions[at].random.split_pos(c.x, c.y, c.z)
+        return random.next_f32() < mapped
+    }
+    if kind == C_Y_ABOVE {
+        let depth = if s.conditions[at].flag { c.above } else { 0 }
+        return c.y + depth >= a + c.run_depth * b
+    }
+    if kind == C_WATER {
+        let depth = if s.conditions[at].flag { c.above } else { 0 }
+        return c.fluid == std.i32.MIN || c.y + depth >= c.fluid + a + c.run_depth * b
+    }
+    if kind == C_STEEP { return s.steep(c) }
+    if kind == C_NOT { return !s.test(r, mut c, s.conditions[at].invert) }
+    if kind == C_HOLE { return c.run_depth <= 0 }
+    if kind == C_ABOVE_SURFACE { return c.y >= r.preliminary_surface(mut c) }
+    let depth = if s.conditions[at].other { c.below } else { c.above }
+    let surface = if s.conditions[at].flag { c.run_depth } else { 0 }
+    let secondary: i32 = 0
+    if b != 0 {
+        if !c.has_secondary {
+            c.has_secondary = true
+            c.secondary = s.sample(s.secondary_noise, c.x.to_f64(), c.z.to_f64())
+        }
+        let v = c.secondary.to_f64()
+        secondary = ((v / 2.0 + 1.0 / 2.0) * b.to_f64()).to_i32()
+    }
+    depth <= 1 + a + surface + secondary
+}
+
+fn Surface.band(s: Surface, x: i32, y: i32, z: i32) -> u16 {
+    let offset = std.f32.round(s.sample(s.clay_offset, x.to_f64(), z.to_f64()) * 4.0).to_i32()
+    let at = (y + offset) % 192
+    if at < 0 { s.bands[(at + 192).to_u64()] } else { s.bands[at.to_u64()] }
+}
+
+fn Surface.ore(s: Surface, r: Router, mut c: Chunk, at: u64) -> Option<u16> {
+    let iron = s.rules[at].iron
+    let low: i32 = if iron { -60 } else { 0 }
+    let high: i32 = if iron { -8 } else { 50 }
+    if c.y < low || c.y >= high {
+        return .None
+    }
+    let volume = vein_volume(c)
+    let index = volume.index_of_block(c.x, c.y, c.z)?
+    let toggle = c.toggle[index]
+    let closest = std.num.min(high - c.y, c.y - low).to_f32()
+    let edge = std.num.clamp(closest, 0.0, 20.0) * 0.01 - 0.2
+    let input = if iron { -toggle - 0.4 + edge } else { toggle - 0.4 + edge }
+    if input < 0.0 {
+        return .None
+    }
+    if c.ridged.is_empty() {
+        let ridged = zeros(volume.len())
+        r.vein.fill_vec(mut c.vein, r.vein_ridged, volume, mut ridged)
+        c.ridged = ridged
+    }
+    if c.ridged[index] < 0.0 {
+        return .None
+    }
+    let random = c.ore_random.split_pos(c.x, c.y, c.z)
+    if random.next_f32() > 0.7 {
+        return .None
+    }
+    let richness = std.num.clamp(toggle.abs(), 0.4, 0.6) - 0.3
+    if random.next_f32() < richness && r.vein.at(mut c.vein, r.vein_gap, c.x, c.y, c.z) < 0.0 {
+        return .Some(if random.next_f32() < s.rules[at].chance { s.rules[at].raw } else { s.rules[at].state })
+    }
+    .Some(s.rules[at].filler)
+}
+
+fn Surface.apply(s: Surface, r: Router, mut c: Chunk, at: u64) -> Option<u16> {
+    let kind = s.rules[at].kind
+    if kind == R_BLOCK { return .Some(s.rules[at].state) }
+    if kind == R_BADLANDS { return .Some(s.band(c.x, c.y, c.z)) }
+    if kind == R_ORE_VEIN { return s.ore(r, mut c, at) }
+    if kind == R_CONDITION {
+        if s.test(r, mut c, s.rules[at].condition) {
+            return s.apply(r, mut c, s.rules[at].kids[0])
+        }
+        return .None
+    }
+    for k in 0..s.rules[at].kids.len() {
+        let found = s.apply(r, mut c, s.rules[at].kids[k])
+        if found.is_some() {
+            return found
+        }
+    }
+    .None
+}
+
+fn Surface.badlands_pillar(s: Surface, mut c: Chunk, mut blocks: Vec<u16>, x: i32, z: i32, surface_y: i32) {
+    let fx = x.to_f64()
+    let fz = z.to_f64()
+    let surface = (s.sample(s.badlands_surface, fx, fz) * 8.25).abs()
+    let pillar = s.sample(s.badlands_pillar, fx * 0.2, fz * 0.2) * 15.0
+    let threshold = std.f32.min(surface, pillar)
+    if !(threshold > 0.0) {
+        return
+    }
+    let roof = (s.sample(s.badlands_roof, fx * 0.75, fz * 0.75) * 1.5).abs()
+    let scaled = threshold * threshold * 2.5
+    let top = std.f32.floor(64.0 + std.f32.min(scaled, std.f32.ceil(roof * 50.0) + 24.0)).to_i32()
+    if surface_y > top {
+        return
+    }
+    let y = top
+    while y >= MIN_Y {
+        if inside(y) {
+            let block = blocks[block_at(x, y, z)]
+            if block == s.stone { break }
+            if block == s.water { return }
+        }
+        y -= 1
+    }
+    y = top
+    while y >= MIN_Y {
+        if inside(y) {
+            if blocks[block_at(x, y, z)] != AIR { break }
+            place(mut c, mut blocks, x, y, z, s.stone)
+        }
+        y -= 1
+    }
+}
+
+// The temperature of a frozen ocean at sea level, where only the modifier applies.
+fn Surface.frozen_at(s: Surface, biome: u8, x: f64, z: f64) -> f32 {
+    let base = s.frozen_temperature[if biome == s.frozen_ocean { 0u64 } else { 1u64 }]
+    let threshold = simplex_sum(s.frozen_noise, x * 0.05, z * 0.05) * 7.0 + simplex_sum(s.foliage_noise, x * 0.2, z * 0.2)
+    if threshold < 0.3 && simplex_sum(s.foliage_noise, x * 0.09, z * 0.09) < 0.8 {
+        return 0.2
+    }
+    base
+}
+
+fn Surface.iceberg(s: Surface, mut c: Chunk, mut blocks: Vec<u16>, biome: u8, x: i32, z: i32, surface_y: i32, top: i32) {
+    let sea_level: i32 = 63
+    let fx = x.to_f64()
+    let fz = z.to_f64()
+    let surface = (s.sample(s.iceberg_surface, fx, fz) * 8.25).abs()
+    let pillar = s.sample(s.iceberg_pillar, fx * 1.28, fz * 1.28) * 15.0
+    let threshold = std.f32.min(surface, pillar)
+    if !(threshold > 1.8) {
+        return
+    }
+    let roof = (s.sample(s.iceberg_roof, fx * 1.17, fz * 1.17) * 1.5).abs()
+    let height = std.f32.min(threshold * threshold * 1.2, std.f32.ceil(roof * 40.0) + 14.0)
+    if s.frozen_at(biome, fx, fz) > 0.1 {
+        height -= 2.0
+    }
+    let ice_top: i32 = 0
+    let ice_bottom: i32 = 0
+    if height > 2.0 {
+        ice_bottom = (sea_level.to_f32() - height - 7.0).to_i32()
+        ice_top = height.to_i32() + sea_level
+    }
+    let random = s.base.split_pos(x, 0, z)
+    let snow_count = 2 + random.next_bounded(4)
+    let snow_bottom = sea_level + 18 + random.next_bounded(10)
+    let snow: i32 = 0
+    let y = std.num.max(top, ice_top + 1)
+    while y >= surface_y {
+        let inside_world = inside(y)
+        let block = if inside_world { blocks[block_at(x, y, z)] } else { AIR }
+        // Outside the world is void air, which counts as air.
+        if (block == AIR && y < ice_top && random.next_f64() > 0.01) || (block == s.water && y > ice_bottom && y < sea_level && ice_bottom != 0 && random.next_f64() > 0.15) {
+            if snow <= snow_count && y > snow_bottom {
+                place(mut c, mut blocks, x, y, z, s.snow)
+                snow += 1
+            } else {
+                place(mut c, mut blocks, x, y, z, s.ice)
+            }
+        }
+        y -= 1
+    }
+}
+
+/// The surface stage: applies the material rules to the noise stage blocks of one chunk.
+pub fn Router.build_surface(r: Router, s: Surface, tree: BiomeTree, chunk_x: i32, chunk_z: i32, mut blocks: Vec<u16>) {
+    let around: Vec<Vec<u8>> = []
+    for dx in 0..3i32 {
+        for dz in 0..3i32 {
+            around.push(r.fill_biomes(tree, chunk_x + dx - 1, chunk_z + dz - 1))
+        }
+    }
+    r.build_surface_around(s, move around, chunk_x, chunk_z, mut blocks)
+}
+
+/// `build_surface` with the biomes of the 3x3 chunks around it, by x and then z.
+pub fn Router.build_surface_around(r: Router, s: Surface, move around: Vec<Vec<u8>>, chunk_x: i32, chunk_z: i32, mut blocks: Vec<u16>) {
+    let present = Vec.filled<bool>(256, false)
+    for biomes in around {
+        for id in biomes {
+            present[id.to_u64()] = true
+        }
+    }
+
+    let heights: Vec<i32> = []
+    for column in 0..256u64 {
+        let top = HEIGHT - 1
+        while top >= 0 && blocks[top.to_u64() + column * 384] == AIR {
+            top -= 1
+        }
+        heights.push(top + MIN_Y)
+    }
+
+    let c = Chunk {
+        start_x: chunk_x * 16,
+        start_z: chunk_z * 16,
+        around,
+        present,
+        heights,
+        terrain: r.surface.state(),
+        vein: r.vein.state(),
+        toggle: [],
+        ore_random: r.ore_random,
+    }
+    let volume = vein_volume(c)
+    let toggle = zeros(volume.len())
+    r.vein.fill_vec(mut c.vein, r.vein_toggle, volume, mut toggle)
+    c.toggle = toggle
+
+    let has_eroded = c.present[s.eroded_badlands.to_u64()]
+    let has_frozen = c.present[s.frozen_ocean.to_u64()] || c.present[s.deep_frozen_ocean.to_u64()]
+
+    for lx in 0..16i32 {
+        for lz in 0..16i32 {
+            let x = c.start_x + lx
+            let z = c.start_z + lz
+            let here: i32 = -1
+            if has_eroded || has_frozen {
+                let top = height_of(c, x, z)
+                let biome = s.biome_at(c, x, top, z)
+                here = biome.to_i32()
+                if biome == s.eroded_badlands {
+                    s.badlands_pillar(mut c, mut blocks, x, z, top)
+                }
+            }
+            let top = height_of(c, x, z)
+
+            c.x = x
+            c.z = z
+            let random = s.base.split_pos(x, 0, z)
+            let noise = s.sample(s.surface_noise, x.to_f64(), z.to_f64()).to_f64()
+            c.run_depth = (noise * 2.75 + 3.0 + random.next_f64() * 0.25).to_i32()
+            c.has_secondary = false
+            c.has_surface = false
+
+            let above: i32 = 0
+            let lowest = std.i32.MAX
+            let fluid = std.i32.MIN
+            let y = top
+            while y >= MIN_Y {
+                let state = if inside(y) { blocks[block_at(x, y, z)] } else { AIR }
+                if state == AIR {
+                    above = 0
+                    fluid = std.i32.MIN
+                } else if state == s.water || state == s.lava {
+                    if fluid == std.i32.MIN {
+                        fluid = y + 1
+                    }
+                } else {
+                    if lowest >= y {
+                        lowest = -32512
+                        let below = y - 1
+                        while below >= MIN_Y {
+                            let found = blocks[block_at(x, below, z)]
+                            if found == AIR || found == s.water || found == s.lava {
+                                lowest = below + 1
+                                break
+                            }
+                            below -= 1
+                        }
+                    }
+                    above += 1
+                    c.above = above
+                    c.below = y - lowest + 1
+                    c.y = y
+                    c.fluid = fluid
+                    c.biome = -1
+                    if s.apply(r, mut c, s.root) is .Some(found) {
+                        place(mut c, mut blocks, x, y, z, found)
+                    }
+                }
+                y -= 1
+            }
+
+            if here >= 0 {
+                let biome = here.to_u8()
+                if biome == s.frozen_ocean || biome == s.deep_frozen_ocean {
+                    let estimate = r.preliminary_surface(mut c)
+                    s.iceberg(mut c, mut blocks, biome, x, z, estimate, top)
+                }
+            }
+        }
+    }
+}

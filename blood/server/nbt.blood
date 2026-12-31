@@ -1,0 +1,99 @@
+/// Turns the datapack's JSON into network NBT, the same way the Rust code generator does.
+namespace server
+
+pub const TAG_END: u8 = 0
+pub const TAG_BYTE: u8 = 1
+pub const TAG_INT: u8 = 3
+pub const TAG_LONG: u8 = 4
+pub const TAG_DOUBLE: u8 = 6
+pub const TAG_STRING: u8 = 8
+pub const TAG_LIST: u8 = 9
+pub const TAG_COMPOUND: u8 = 10
+
+pub fn nbt_type(node: std.json.DocNode) -> u8 {
+    match node.kind() {
+        .Null => TAG_END,
+        .Bool => TAG_BYTE,
+        .Str => TAG_STRING,
+        .Array => TAG_LIST,
+        .Object => TAG_COMPOUND,
+        .Number => {
+            let raw = node.raw_bytes()
+            for b in raw {
+                if b == '.' || b == 'e' || b == 'E' { return TAG_DOUBLE }
+            }
+            if node.as_i64() is .Some(i) {
+                if i >= -2147483648 && i <= 2147483647 { TAG_INT } else { TAG_LONG }
+            } else {
+                TAG_DOUBLE
+            }
+        },
+    }
+}
+
+fn put_nbt_name(mut out: std.bytes.Bytes, s: [u8]) {
+    // shortcut: plain UTF-8, not Java's modified form; they differ only for NUL and non-BMP text
+    out.push_u16_be(s.len().to_u16())
+    out.push_bytes(s)
+}
+
+/// Writes a root compound: its type byte and payload, without a name.
+pub fn put_nbt(mut out: std.bytes.Bytes, node: std.json.DocNode) {
+    let tag = nbt_type(node)
+    out.push_byte(tag)
+    put_payload(mut out, node, tag)
+}
+
+fn put_payload(mut out: std.bytes.Bytes, node: std.json.DocNode, tag: u8) {
+    if tag == TAG_BYTE {
+        out.push_byte(if node.as_bool() ?? false { 1 } else { 0 })
+    } else if tag == TAG_INT {
+        put_i32(mut out, node.as_i64() ?? 0)
+    } else if tag == TAG_LONG {
+        let v = node.as_i64() ?? 0
+        out.push_u64_be(if v < 0 { std.u64.MAX - (-(v + 1)).to_u64() } else { v.to_u64() })
+    } else if tag == TAG_DOUBLE {
+        put_f64(mut out, node.as_f64() ?? 0.0)
+    } else if tag == TAG_STRING {
+        let text = node.as_str() ?? ""
+        put_nbt_name(mut out, std.bytes.of_str(text))
+    } else if tag == TAG_LIST {
+        put_list(mut out, node)
+    } else if tag == TAG_COMPOUND {
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            let kind = nbt_type(field.value)
+            if kind == TAG_END { continue }
+            out.push_byte(kind)
+            put_nbt_name(mut out, field.key())
+            put_payload(mut out, field.value, kind)
+        }
+        out.push_byte(TAG_END)
+    }
+}
+
+fn put_list(mut out: std.bytes.Bytes, node: std.json.DocNode) {
+    let kind: u8 = TAG_END
+    let count: u64 = 0
+    let scan = node.elems()
+    while scan.next(node) is .Some(item) {
+        let t = nbt_type(item)
+        if count == 0 { kind = t } else if kind != t { kind = TAG_COMPOUND }
+        count += 1
+    }
+    out.push_byte(kind)
+    put_i32(mut out, count.to_i64())
+    let items = node.elems()
+    while items.next(node) is .Some(item) {
+        let t = nbt_type(item)
+        if kind == TAG_COMPOUND && t != TAG_COMPOUND {
+            // Vanilla wraps the odd ones of a mixed list in a compound with an empty key.
+            out.push_byte(t)
+            out.push_u16_be(0)
+            put_payload(mut out, item, t)
+            out.push_byte(TAG_END)
+        } else {
+            put_payload(mut out, item, kind)
+        }
+    }
+}

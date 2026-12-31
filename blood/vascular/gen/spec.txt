@@ -1,0 +1,491 @@
+# type Name field:type ...
+# in|out state wire_name Name field:type ...   (a repeated Name reuses the first layout)
+# comp name type ...   meta name type ...      (layouts that are validated and kept as raw bytes)
+# Version branches of older protocols are left out; layouts follow crates/pumpkin-protocol.
+
+type KnownPack ns:str id:str version:str
+type Property name:str value:str signature:opt<str>
+type Pair key:str value:str
+type Tag name:str ids:list<var,65536>
+type TagRegistry registry:str tags:list<Tag,4096>
+type RegistryEntry id:str data:opt<nbt>
+
+in handshake intention Intention protocol_version:var address:str port:u16 next_state:var(3)
+
+in status status_request Empty
+in status ping_request Ping payload:i64
+out status status_response StatusResponse json:str
+out status pong_response Ping payload:i64
+
+# login key packets are encryption and are left out
+in login hello LoginStart name:str(16) uuid:uuid
+in login custom_query_answer LoginQueryAnswer id:var data:opt<rest(1048576)>
+in login login_acknowledged Empty
+in login cookie_response CookieResponse key:str payload:opt<bytes(5120)>
+in login options_applied Empty
+out login login_disconnect JsonText json:str
+out login login_finished LoginFinished uuid:uuid name:str(16) properties:list<Property,16> session_id:uuid options:u8
+out login setup_compression SetCompression threshold:var
+out login custom_query LoginQuery id:var channel:str data:rest(1048576)
+out login cookie_request CookieRequest key:str
+out login apply_options ApplyOptions options:u8
+
+in config client_information ClientInformation locale:str view_distance:i8 chat_mode:var chat_colors:bool skin_parts:u8 main_hand:var text_filtering:bool server_listing:bool
+in config cookie_response CookieResponse
+in config custom_payload CustomPayload channel:str data:rest(1048576)
+in config finish_configuration Empty
+in config keep_alive KeepAlive id:i64
+in config pong Pong id:i32
+in config resource_pack ResourcePackResponse uuid:uuid result:var
+in config select_known_packs KnownPacks packs:list<KnownPack,64>
+in config custom_click_action CustomClickAction action:str payload:bytes(65536)
+in config accept_code_of_conduct Empty
+
+out config cookie_request CookieRequest
+out config custom_payload CustomPayload
+out config disconnect TextPacket text:nbt
+out config finish_configuration Empty
+out config keep_alive KeepAlive
+out config ping Pong
+out config reset_chat Empty
+out config registry_data RegistryData registry:str entries:list<RegistryEntry,4096>
+out config resource_pack_pop ResourcePackPop uuid:opt<uuid>
+out config resource_pack_push ResourcePackPush uuid:uuid url:str hash:str(40) forced:bool prompt:opt<nbt>
+out config post_effects PostEffects effects:list<str,1024>
+out config store_cookie StoreCookie key:str payload:bytes(5120)
+out config transfer Transfer host:str port:var cookies:var
+out config update_enabled_features FeatureFlags features:list<str,1024>
+out config commands Commands nodes:list<Node,65536> root:var
+out config update_tags UpdateTags registries:list<TagRegistry,256>
+out config select_known_packs KnownPacks
+out config custom_report_details ReportDetails details:list<Pair,32>
+out config server_links ServerLinks links:list<Link,64>
+out config clear_dialog Empty
+out config show_dialog ShowDialog dialog:DialogRef
+out config code_of_conduct CodeOfConduct text:str
+
+type Enchant id:var level:var
+type FireworkExplosion shape:var colors:list<i32,256> fade_colors:list<i32,256> trail:bool twinkle:bool
+type ProfileFull uuid:uuid name:str(16)
+type ProfilePartial name:opt<str(16)> uuid:opt<uuid>
+type ProfileProperty name:str(64) value:str signature:opt<str(1024)>
+type GlobalPos dimension:str position:pos
+
+comp custom_data nbt
+comp max_stack_size var
+comp max_damage var
+comp damage var
+comp unbreakable
+comp use_effects bool bool f32
+comp custom_name nbt
+comp minimum_attack_charge f32
+comp damage_type var
+comp item_name nbt
+comp item_model str
+comp lore list<nbt,256>
+comp rarity var
+comp enchantments list<Enchant,1024>
+comp can_place_on list<predicate,64>
+comp can_break list<predicate,64>
+comp attribute_modifiers list<modifier,256>
+comp custom_model_data list<f32,65536> list<bool,65536> list<str,65536> list<i32,65536>
+comp tooltip_display bool bool list<var,256>
+comp repair_cost var
+comp creative_slot_lock
+comp enchantment_glint_override bool
+comp intangible_projectile nbt
+comp food var f32 bool
+comp consumable f32 var opt<Sound> bool list<consume,64>
+comp use_remainder template
+comp use_cooldown f32 opt<str>
+comp damage_resistant idset
+comp tool list<tool_rule,1024> f32 var bool
+comp weapon var f32
+comp attack_range f32 f32 f32 f32 f32 f32
+comp enchantable var
+comp equippable var opt<Sound> opt<str> opt<str> opt<IdSet> bool bool bool bool bool opt<Sound>
+comp repairable idset
+comp glider
+comp tooltip_style str
+comp death_protection list<consume,64>
+comp blocks_attacks f32 f32 list<reduction,64> f32 f32 f32 opt<IdSet> opt<Sound> opt<Sound>
+comp piercing_weapon bool bool opt<Sound> opt<Sound>
+comp kinetic_weapon var var opt<kinetic> opt<kinetic> opt<kinetic> f32 f32 opt<Sound> opt<Sound>
+comp attack_animation var var
+comp interact_animation var var
+comp additional_trade_cost var
+comp block_transformer var
+comp villager_food var
+comp dispense_behavior nbt
+comp stored_enchantments list<Enchant,1024>
+comp dye var
+comp dyed_color i32
+comp map_id var
+comp map_decorations
+comp map_post_processing var
+comp charged_projectiles list<template,64>
+comp bundle_contents list<template,256>
+comp potion_contents opt<var> opt<i32> list<effect,256> opt<str>
+comp potion_duration_scale f32
+comp suspicious_stew_effects list<Enchant,256>
+comp writable_book_content list<page,100>
+comp written_book_content str opt<str> str var list<written_page,100> bool
+comp trim var var
+comp debug_stick_state
+comp entity_data var nbt
+comp bucket_entity_data nbt
+comp block_entity_data var nbt
+comp instrument instrument
+comp provides_trim_material trim_material
+comp ominous_bottle_amplifier var
+comp jukebox_playable jukebox
+comp provides_banner_patterns str
+comp recipes
+comp lodestone_tracker opt<GlobalPos> bool
+comp firework_explosion FireworkExplosion
+comp fireworks var list<FireworkExplosion,256>
+comp profile either<ProfileFull,ProfilePartial> list<ProfileProperty,16> opt<str> opt<str> opt<str> opt<bool>
+comp note_block_sound str
+comp banner_patterns list<banner_layer,256>
+comp base_color var
+comp pot_decorations opt<template> opt<template> opt<template> opt<template>
+comp container list<opt<template>,256>
+comp block_state list<Pair,1024>
+comp bees list<bee,256>
+comp sulfur_cube_content template
+comp lock nbt
+comp container_loot
+comp break_sound Sound
+comp compostable either<i32,str>
+comp cooking_fuel either<i32,str> either<f32,str>
+comp brewing_fuel either<i32,str> either<f32,str>
+comp mob_visibility idset f32
+comp villager/variant var
+comp wolf/variant var
+comp wolf/sound_variant var
+comp wolf/collar var
+comp fox/variant var
+comp salmon/size var
+comp parrot/variant var
+comp tropical_fish/pattern var
+comp tropical_fish/base_color var
+comp tropical_fish/pattern_color var
+comp mooshroom/variant var
+comp rabbit/variant var
+comp pig/variant var
+comp pig/sound_variant var
+comp cow/variant var
+comp cow/sound_variant var
+comp chicken/variant var
+comp chicken/sound_variant var
+comp zombie_nautilus/variant var
+comp frog/variant var
+comp horse/variant var
+comp painting/variant var
+comp llama/variant var
+comp axolotl/variant var
+comp cat/variant var
+comp cat/sound_variant var
+comp cat/collar var
+comp sheep/color var
+comp shulker/color var
+comp provides_pottery_pattern var
+comp sign_text_front nbt nbt nbt nbt opt<sign_lines> var bool
+comp sign_text_back nbt nbt nbt nbt opt<sign_lines> var bool
+comp waxed
+comp cushion/color var
+
+meta byte u8
+meta int var
+meta long varlong
+meta float f32
+meta string str
+meta component nbt
+meta optional_component opt<nbt>
+meta item_stack slot
+meta boolean bool
+meta rotations f32 f32 f32
+meta block_pos pos
+meta optional_block_pos opt<pos>
+meta direction var
+meta optional_living_entity_reference opt<uuid>
+meta block_state var
+meta optional_block_state var
+meta particle particle_value
+meta particles list<particle_value,256>
+meta villager_data var var var
+meta optional_unsigned_int var
+meta pose var
+meta cat_variant var
+meta cat_sound_variant var
+meta cow_variant var
+meta cow_sound_variant var
+meta wolf_variant var
+meta wolf_sound_variant var
+meta frog_variant var
+meta pig_variant var
+meta pig_sound_variant var
+meta chicken_variant var
+meta chicken_sound_variant var
+meta zombie_nautilus_variant var
+meta optional_global_pos opt<GlobalPos>
+meta painting_variant var
+meta sniffer_state var
+meta armadillo_state var
+meta copper_golem_state var
+meta weathering_copper_state var
+meta vector3 f32 f32 f32
+meta quaternion f32 f32 f32 f32
+meta resolvable_profile either<ProfileFull,ProfilePartial> list<ProfileProperty,16> opt<str> opt<str> opt<str> opt<bool>
+meta humanoid_arm var
+meta dye_color var
+
+type Stat category:var statistic:var value:var
+type Suggestion text:str tooltip:opt<nbt>
+type ChunkBiome x:i32 z:i32 data:bytes(2097152)
+type Vec3d x:f64 y:f64 z:f64
+type Velocity x:var y:var z:var
+type Heightmap kind:var data:list<i64,64>
+type ChunkBlockEntity xz:u8 y:i16 kind:var data:nbt
+type LightData sky_mask:bytes(64) block_mask:bytes(64) empty_sky_mask:bytes(64) empty_block_mask:bytes(64) sky:list<bytes(2048),64> block:list<bytes(2048),64>
+type SpawnInfo dimension_type:var dimension:str gamemode:u8 previous_gamemode:i8 flat:bool death:opt<GlobalPos> portal_cooldown:var sea_level:var
+type MinecartStep x:f64 y:f64 z:f64 vx:f64 vy:f64 vz:f64 yaw:u8 pitch:u8 weight:f32
+type MerchantOffer cost:ItemCost output:Slot second_cost:opt<ItemCost> out_of_stock:bool uses:i32 max_uses:i32 xp:i32 special_price:i32 price_multiplier:f32 demand:i32
+type ItemCost item:var count:var components:list<Component,256>
+type LookAtEntity entity:var anchor:var
+type Attribute id:var value:f64 modifiers:list<AttributeModifier,1024>
+type AttributeModifier id:str amount:f64 operation:u8
+type ClockUpdate clock:var ticks:varlong partial:f32 rate:f32
+type TestSize x:var y:var z:var
+type AdvancementProgress id:str criteria:list<Criterion,4096>
+type Criterion name:str achieved:opt<i64>
+type Advancement id:str parent:opt<str> display:opt<AdvancementDisplay> requirements:list<Names,1024> telemetry:bool x:f32 y:f32
+type Names names:list<str,1024>
+type RecipeEntry id:var display:RecipeDisplay group:var category:var requirements:opt<Ingredients> flags:u8
+type Ingredients sets:list<IdSet,1024>
+type Trade slot:var
+
+# play, clientbound, roughly in the order a joining player needs them
+out play login Login entity_id:i32 hardcore:bool dimensions:list<str,1024> max_players:var view_distance:var simulation_distance:var reduced_debug_info:bool respawn_screen:bool limited_crafting:bool spawn:SpawnInfo online_mode:bool enforces_secure_chat:bool
+out play change_difficulty ChangeDifficulty difficulty:var locked:bool
+out play player_abilities PlayerAbilities flags:i8 flying_speed:f32 field_of_view:f32
+out play set_held_slot VarPacket value:var
+out play update_recipes RawPacket data:rest(2097152)
+out play entity_event EntityEvent entity_id:i32 status:i8
+out play commands Commands
+out play recipe_book_settings RecipeBookSettings crafting_open:bool crafting_filtering:bool furnace_open:bool furnace_filtering:bool blast_open:bool blast_filtering:bool smoker_open:bool smoker_filtering:bool
+out play recipe_book_add RecipeBookAdd entries:list<RecipeEntry,65536> replace:bool
+out play recipe_book_remove VarList values:list<var,65536>
+out play player_position PlayerPosition teleport_id:var position:Vec3d delta:Vec3d yaw:f32 pitch:f32 relative:i32
+out play server_data ServerData motd:nbt icon:opt<bytes(1048576)>
+out play system_chat SystemChat content:nbt overlay:bool
+out play player_info_update PlayerInfoUpdate
+out play initialize_border InitBorder x:f64 z:f64 old_size:f64 new_size:f64 lerp_millis:varlong max_size:var warning_blocks:var warning_time:var
+out play set_time SetTime game_time:i64 clocks:list<ClockUpdate,256>
+out play set_default_spawn_position DefaultSpawn dimension:str position:pos yaw:f32 pitch:f32
+out play game_event GameEvent event:u8 value:f32
+out play ticking_state TickingState rate:f32 frozen:bool
+out play ticking_step VarPacket
+out play set_chunk_cache_center ChunkPos x:var z:var
+out play set_chunk_cache_radius VarPacket
+out play set_simulation_distance VarPacket
+out play chunk_batch_start Empty
+out play chunk_batch_finished VarPacket
+out play level_chunk_with_light ChunkData x:i32 z:i32 heightmaps:list<Heightmap,8> data:bytes(2097152) block_entities:list<ChunkBlockEntity,65536> light:LightData
+out play light_update LightUpdate x:var z:var light:LightData
+out play chunks_biomes ChunksBiomes chunks:list<ChunkBiome,4096>
+out play forget_level_chunk ForgetChunk key:i64
+out play container_set_content ContainerContent window:var state:var slots:list<Slot,1024> carried:Slot
+out play container_set_slot ContainerSlot window:var state:var slot:i16 item:Slot
+out play container_set_data ContainerData window:var property:i16 value:i16
+out play container_close VarPacket
+out play set_cursor_item CursorItem item:Slot
+out play set_player_inventory PlayerInventory slot:var item:Slot
+out play set_equipment Equipment
+out play set_health Health health:f32 food:var saturation:f32
+out play set_experience Experience progress:f32 level:var total:var
+out play update_attributes Attributes entity_id:var attributes:list<Attribute,1024>
+out play update_mob_effect MobEffect entity_id:var effect:var amplifier:var duration:var flags:i8
+out play remove_mob_effect EntityEffect entity_id:var effect:var
+out play add_entity AddEntity entity_id:var uuid:uuid kind:var x:f64 y:f64 z:f64 velocity:lp pitch:u8 yaw:u8 head_yaw:u8 data:var
+out play set_entity_data EntityData
+out play remove_entities VarList
+out play set_entity_motion EntityVelocity entity_id:var velocity:lp
+out play add_entity_motion EntityVelocity
+out play move_entity_pos MovePos entity_id:var on_ground:var dx:i16 dy:i16 dz:i16
+out play move_entity_pos_rot MovePosRot entity_id:var on_ground:var dx:i16 dy:i16 dz:i16 yaw:u8 pitch:u8
+out play move_entity_rot MoveRot entity_id:var on_ground:bool yaw:u8 pitch:u8
+out play rotate_head RotateHead entity_id:var head_yaw:u8
+out play entity_position_sync PositionSync entity_id:var path:var position:Vec3d yaw:f32 pitch:f32 head_yaw:f32 on_ground:bool
+out play teleport_entity TeleportEntity entity_id:var position:Vec3d delta:Vec3d yaw:f32 pitch:f32 relative:i32 on_ground:bool
+out play move_minecart_along_track Minecart entity_id:var steps:list<MinecartStep,1024>
+out play move_vehicle VehicleMove x:f64 y:f64 z:f64 yaw:f32 pitch:f32
+out play set_passengers Passengers vehicle:var passengers:list<var,4096>
+out play set_entity_link EntityLink attached:i32 holder:i32
+out play take_item_entity TakeItem collected:var collector:var count:var
+out play animate Animate entity_id:var action:u8
+out play swing_animation Swing entity_id:var hand:var kind:var duration:var
+out play hurt_animation HurtAnimation entity_id:var yaw:f32
+out play damage_event DamageEvent entity_id:var source_type:var source_cause:var source_direct:var position:opt<Vec3d>
+out play set_camera VarPacket
+out play projectile_power ProjectilePower entity_id:var power:f64
+out play block_changed_ack VarPacket
+out play block_update BlockUpdate position:pos state:var
+out play section_blocks_update SectionUpdate section:i64 updates:list<varlong,4096>
+out play block_entity_data BlockEntityData position:pos kind:var data:nbt
+out play block_event BlockEvent position:pos action:u8 parameter:u8 block:var
+out play block_destruction BlockDestruction entity_id:var position:pos stage:i8
+out play level_event LevelEvent event:i32 position:pos data:i32 global:bool
+out play level_particles LevelParticles particle:Particle force:bool important:bool x:f64 y:f64 z:f64 offset_x:f32 offset_y:f32 offset_z:f32 speed_x:f32 speed_y:f32 speed_z:f32 count:var randomization:var
+out play explode Explode x:f64 y:f64 z:f64 radius:f32 blocks:i32 particle:opt<Particle> sound:opt<Sound> pool_size:var
+out play sound SoundEffect sound:Sound category:var x:i32 y:i32 z:i32 volume:f32 pitch:f32 seed:i64
+out play sound_entity EntitySound sound:Sound category:var entity_id:var volume:f32 pitch:f32 seed:i64
+out play stop_sound StopSound
+out play keep_alive KeepAlive
+out play ping Pong
+out play pong_response Ping
+out play disconnect TextPacket
+out play bundle_delimiter Empty
+out play respawn Respawn spawn:SpawnInfo data_kept:u8
+out play start_configuration Empty
+out play cookie_request CookieRequest
+out play store_cookie StoreCookie
+out play custom_payload CustomPayload
+out play transfer Transfer
+out play resource_pack_push ResourcePackPush
+out play resource_pack_pop ResourcePackPop
+out play update_tags UpdateTags
+out play post_effects PostEffects
+out play custom_report_details ReportDetails
+out play server_links ServerLinks
+out play show_dialog ShowDialogInline dialog:DialogRef
+out play clear_dialog Empty
+out play low_disk_space_warning Empty
+out play custom_chat_completions ChatCompletions action:var entries:list<str,4096>
+out play delete_chat DeleteChat
+out play player_chat PlayerChat
+out play disguised_chat DisguisedChat message:nbt chat_type:var sender:nbt target:opt<nbt>
+out play set_action_bar_text TextPacket
+out play set_title_text TextPacket
+out play set_subtitle_text TextPacket
+out play set_titles_animation TitleTimes fade_in:i32 stay:i32 fade_out:i32
+out play clear_titles ClearTitles reset:bool
+out play tab_list TabList header:nbt footer:nbt
+out play boss_event BossEvent
+out play player_combat_end VarPacket
+out play player_combat_enter Empty
+out play player_combat_kill CombatKill player_id:var message:nbt
+out play player_info_remove PlayerRemove players:list<uuid,4096>
+out play player_look_at LookAt anchor:var target:Vec3d entity:opt<LookAtEntity>
+out play player_rotation PlayerRotation yaw:f32 relative_yaw:bool pitch:f32 relative_pitch:bool
+out play command_suggestions Suggestions id:var start:var length:var matches:list<Suggestion,4096>
+out play cooldown Cooldown group:str ticks:var
+out play award_stats Statistics stats:list<Stat,65536>
+out play open_screen OpenScreen window:var kind:var title:nbt
+out play mount_screen_open MountScreen window:u8 columns:var entity_id:i32
+out play open_book VarPacket
+out play open_sign_editor SignEditor position:pos front:bool
+out play merchant_offers MerchantOffers window:var offers:list<MerchantOffer,256> level:var experience:var regular_villager:bool can_restock:bool
+out play place_ghost_recipe GhostRecipe window:var recipe:str
+out play map_item_data MapData
+out play set_objective Objective
+out play set_display_objective DisplayObjective position:var name:str
+out play set_score Score owner:str objective:str value:var display:opt<nbt> format:opt<NumberFormat>
+out play reset_score ResetScore owner:str objective:opt<str>
+out play set_player_team Team
+out play set_border_center BorderCenter x:f64 z:f64
+out play set_border_lerp_size BorderLerp old_size:f64 new_size:f64 millis:varlong
+out play set_border_size BorderSize size:f64
+out play set_border_warning_delay VarPacket
+out play set_border_warning_distance VarPacket
+out play update_advancements Advancements reset:bool added:list<Advancement,8192> removed:list<str,8192> progress:list<AdvancementProgress,8192> show:bool
+out play select_advancements_tab SelectTab tab:opt<str>
+out play tag_query TagQuery id:var data:nbt
+out play test_instance_block_status TestStatus status:nbt size:opt<TestSize>
+out play game_rule_values GameRules rules:list<Pair,1024>
+out play game_test_highlight_pos TestHighlight position:pos relative:pos
+out play debug_sample DebugSample sample:list<i64,1024> kind:var
+out play debug/block_value DebugBlock position:pos key:str value:str
+out play debug/chunk_value DebugChunk x:i32 z:i32 key:str value:str
+out play debug/entity_value DebugEntity entity_id:var key:str value:str
+out play debug/event DebugEvent key:str data:rest(1048576)
+out play waypoint Waypoint
+
+# play, serverbound
+type HashedStack item:var count:var added:list<HashedComponent,256> removed:list<var,256>
+type HashedComponent id:var hash:i32
+type ChangedSlot slot:i16 item:opt<HashedStack>
+type ArgumentSignature name:str(16) signature:fixed(256)
+type LastSeen offset:var acknowledged:fixed(3) checksum:u8
+type GameRuleSet rule:var value:str(64)
+type TestData test_name:opt<str> x:var y:var z:var rotation:var ignore_entities:bool status:var error:opt<nbt>
+
+in play accept_teleportation AcceptTeleport teleport_id:var position:Vec3d yaw:f32 pitch:f32
+in play chunk_batch_received ChunkBatchReceived chunks_per_tick:f32
+in play player_loaded Empty
+in play client_tick_end Empty
+in play client_information ClientInformation
+in play custom_payload CustomPayloadPlay channel:str data:rest(32767)
+in play keep_alive KeepAlive
+in play pong Pong
+in play ping_request Ping
+in play move_player_pos PlayerPos x:f64 y:f64 z:f64 flags:u8
+in play move_player_pos_rot PlayerPosRot x:f64 y:f64 z:f64 yaw:f32 pitch:f32 flags:u8
+in play move_player_rot PlayerRot yaw:f32 pitch:f32 flags:u8
+in play move_player_status_only PlayerStatus flags:u8
+in play move_vehicle MoveVehicle x:f64 y:f64 z:f64 yaw:f32 pitch:f32 on_ground:bool
+in play paddle_boat PaddleBoat left:bool right:bool
+in play player_input PlayerInput flags:i8
+in play player_command PlayerCommand entity_id:var action:var(6) data:var
+in play player_abilities PlayerFlags flags:i8
+in play player_action PlayerAction status:var(9) position:pos face:u8 sequence:var
+in play punch Empty
+in play attack VarPacket
+in play interact Interact entity_id:var hand:var target:lp sneaking:bool
+in play use_item_on UseItemOn hand:var position:pos face:var cursor_x:f32 cursor_y:f32 cursor_z:f32 inside_block:bool world_border:bool sequence:var
+in play use_item UseItem hand:var sequence:var yaw:f32 pitch:f32
+in play set_carried_item CarriedItem slot:i16
+in play set_creative_mode_slot CreativeSlot slot:u16 item:PrefixedSlot
+in play container_click ContainerClick window:var revision:var slot:i16 button:i8 mode:var(6) changed:list<ChangedSlot,256> carried:opt<HashedStack>
+in play container_close VarPacket
+in play container_button_click ContainerButton window:var button:var
+in play container_slot_state_changed SlotState slot:var window:var enabled:bool
+in play bundle_item_selected BundleSelect slot:var item:var
+in play chat ChatMessage message:str(256) timestamp:i64 salt:i64 signature:opt<fixed(256)> seen:LastSeen
+in play chat_command ChatCommand command:str
+in play chat_command_signed SignedCommand command:str(256) timestamp:i64 salt:i64 signatures:list<ArgumentSignature,8> seen:LastSeen
+in play chat_ack VarPacket
+in play chat_session_update ChatSession session_id:uuid expires_at:i64 public_key:bytes(2048) signature:bytes(4096)
+in play command_suggestion SuggestionRequest id:var command:str
+in play client_command VarPacket
+in play configuration_acknowledged Empty
+in play cookie_response CookieResponse
+in play resource_pack ResourcePackResponse
+in play change_difficulty Difficulty difficulty:var(3)
+in play lock_difficulty LockDifficulty locked:bool
+in play change_game_mode GameMode mode:var(3)
+in play place_recipe PlaceRecipe window:var recipe:var use_max:bool
+in play recipe_book_change_settings RecipeBookChange book:var open:bool filtering:bool
+in play recipe_book_seen_recipe VarPacket
+in play seen_advancements SeenAdvancements
+in play rename_item RenameItem name:str
+in play select_trade VarPacket
+in play set_beacon SetBeacon primary:opt<var> secondary:opt<var>
+in play edit_book EditBook slot:var pages:list<str(1024),100> title:opt<str(32)>
+in play sign_update SignUpdate position:pos line1:str(384) line2:str(384) line3:str(384) line4:str(384) front:var
+in play pick_item_from_block PickBlock position:pos include_data:bool
+in play pick_item_from_entity PickEntity entity_id:var include_data:bool
+in play block_entity_tag_query BlockQuery transaction:var position:pos
+in play entity_tag_query EntityQuery transaction:var entity_id:var
+in play set_command_block CommandBlock position:pos command:str mode:var flags:i8
+in play set_command_minecart CommandMinecart entity_id:var command:str track_output:bool
+in play set_game_rule SetGameRules rules:list<GameRuleSet,256>
+in play set_jigsaw_block JigsawBlock position:pos name:str target:str pool:str final_state:str joint:str selection_priority:var placement_priority:var
+in play jigsaw_generate JigsawGenerate position:pos levels:var keep_jigsaws:bool
+in play set_structure_block StructureBlock position:pos action:var mode:var name:str offset_x:i8 offset_y:i8 offset_z:i8 size_x:i8 size_y:i8 size_z:i8 mirror:var rotation:var metadata:str(128) integrity:f32 seed:varlong flags:u8
+in play set_test_block TestBlock position:pos mode:var(3) message:str
+in play test_instance_block_action TestAction position:pos action:var(6) data:TestData
+in play spectator_action SpectatorAction value:var
+in play teleport_to_entity TeleportToEntity target:uuid
+in play debug_subscription_request VarPacket
+in play custom_click_action CustomClickAction

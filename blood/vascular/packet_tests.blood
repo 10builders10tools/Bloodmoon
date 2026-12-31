@@ -1,0 +1,65 @@
+namespace vascular
+
+// Decodes a sample (id first) and writes it again.
+fn again(inbound: bool, state: u8, data: [u8]) -> Vec<u8> fails { Bad } {
+    let r = std.bytes.Reader.new(data)
+    let id = get_var(mut r)?
+    let out = std.bytes.Bytes.new()
+    if !reencode(inbound, state, id, mut r, mut out)? || r.remaining() != 0 { fail bad(r) }
+    out.into_vec()
+}
+
+test "every sample decodes and encodes to the same bytes" {
+    let all = samples()
+    for i in 0..all.len() {
+        let got: Vec<u8> = again(all[i].inbound, all[i].state, all[i].data) ?? []
+        if got != all[i].data { dbg("sample ${i} state ${all[i].state} inbound ${all[i].inbound}") }
+        assert got == all[i].data
+    }
+}
+
+// Untrusted input: every cut of every sample, and random bytes for every codec, must return without trapping.
+test "cut off packets" {
+    let all = samples()
+    let tried: u64 = 0
+    for i in 0..all.len() {
+        let data = all[i].data.view_of()
+        for n in 1..data.len() {
+            tried += 1
+            let _ = again(all[i].inbound, all[i].state, data[0..n]) ?? []
+        }
+    }
+    assert tried > all.len()
+}
+
+@overflow(wrap)
+fn next(x: u64) -> u64 {
+    let a = x ^ (x << 13)
+    let b = a ^ (a >> 7)
+    b ^ (b << 17)
+}
+
+test "random bytes after every id" {
+    let all = samples()
+    let seed: u64 = 88172645463325252
+    for i in 0..all.len() {
+        // The sample starts with its id, which keeps the noise aimed at this codec.
+        let head = std.bytes.Reader.new(all[i].data)
+        let _ = get_var(mut head)?
+        for _ in 0..400 {
+            let noise: Vec<u8> = []
+            for k in 0..head.pos() {
+                noise.push(all[i].data[k])
+            }
+            seed = next(seed)
+            let n = seed % 96
+            for _ in 0..n {
+                seed = next(seed)
+                // Small values make lengths and flags plausible, so decoding goes deeper.
+                let b = if (seed & 768) == 0 { (seed & 255).to_u8() } else { (seed & 3).to_u8() }
+                noise.push(b)
+            }
+            let _ = again(all[i].inbound, all[i].state, noise) ?? []
+        }
+    }
+}

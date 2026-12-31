@@ -1,0 +1,129 @@
+namespace bloodmoon_data
+
+const MAGIC: [u8; 4] = ['B', 'M', 'D', 'T']
+const FORMAT: u8 = 1
+
+/// Serializes `data`. Equal data gives equal bytes.
+pub fn encode(data: Data) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(MAGIC)
+    out.push(FORMAT)
+    data.pack(mut out.items)
+    out
+}
+
+/// Data plus name lookups. Every index inside has been checked.
+pub struct Game {
+    pub data: Data
+    block_names: Map<str, u16>
+    item_names: Map<str, u16>
+    sound_names: Map<str, u16>
+    tag_names: Map<str, u64>
+}
+
+/// Reads bytes made by `encode`. Refuses anything damaged, so the lookups below cannot trap.
+pub fn decode(bytes: [u8]) -> Game fails { Bad } {
+    let data = try {
+        let r = bind.reader(bytes)?
+        bind.expect_header(bytes, mut r, MAGIC, FORMAT)?
+        let data: Data = bind.Pack.unpack(bytes, mut r)?
+        bind.finished(bytes, r)?
+        data
+    } catch {
+        Malformed { .. } => fail Bad { what: "damaged data file" },
+        bind.TooLarge { .. } => fail Bad { what: "data file too large" },
+    }
+    index(move data)?
+}
+
+/// Loads the file the generator wrote.
+pub fn load(path: str) -> Game needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    decode(std.sys.Fs.read(path)?)?
+}
+
+priv fn need(ok: bool, what: str) fails { Bad } {
+    if !ok {
+        fail Bad { what: what.clone() }
+    }
+}
+
+priv fn index(move data: Data) -> Game fails { Bad } {
+    check(data)?
+    let block_names: Map<str, u16> = Map.new()
+    for i in 0..data.blocks.len() {
+        block_names.insert(data.blocks[i].name.clone(), i.to_u16())
+    }
+    let item_names: Map<str, u16> = Map.new()
+    for i in 0..data.items.len() {
+        item_names.insert(data.items[i].name.clone(), i.to_u16())
+    }
+    let sound_names: Map<str, u16> = Map.new()
+    for i in 0..data.sounds.len() {
+        sound_names.insert(data.sounds[i].clone(), i.to_u16())
+    }
+    let tag_names: Map<str, u64> = Map.new()
+    for i in 0..data.tags.len() {
+        tag_names.insert("${data.tags[i].registry} ${data.tags[i].name}", i)
+    }
+    Game { data, block_names, item_names, sound_names, tag_names }
+}
+
+/// Every cross reference in range.
+priv fn check(data: Data) fails { Bad } {
+    need(data.blocks.len() < NONE.to_u64() && data.items.len() < NONE.to_u64(), "too many blocks or items")?
+    need(data.sounds.len() < NONE.to_u64() && data.states.len() < NONE.to_u64(), "too many sounds or states")?
+    let next: u64 = 0
+    for i in 0..data.blocks.len() {
+        let count = data.blocks[i].state_count.to_u64()
+        need(count > 0 && data.blocks[i].first_state.to_u64() == next, "block states are not contiguous")?
+        next += count
+        need(next <= data.states.len(), "block state out of range")?
+        let default_state = data.blocks[i].default_state
+        need(default_state >= data.blocks[i].first_state && default_state.to_u64() < next, "default state outside its block")?
+        let product: u64 = 1
+        for p in data.blocks[i].properties {
+            need(p.to_u64() < data.properties.len(), "property out of range")?
+            let values = data.properties[p.to_u64()].values.len()
+            need(values > 0 && values <= count, "property value count")?
+            product *= values
+            need(product <= count, "properties and state count disagree")?
+        }
+        need(product == count, "properties and state count disagree")?
+        for s in data.blocks[i].first_state.to_u64()..next {
+            need(data.states[s].block.to_u64() == i, "state points to the wrong block")?
+        }
+    }
+    need(next == data.states.len(), "states without a block")?
+    for i in 0..data.states.len() {
+        let lists = data.shape_lists.len()
+        need(data.states[i].collision.to_u64() < lists && data.states[i].outline.to_u64() < lists, "shape list out of range")?
+        let sound = data.states[i].sound_type
+        need(sound == 255 || sound.to_u64() < data.sound_types.len(), "sound type out of range")?
+    }
+    for list in data.shape_lists {
+        for shape in list {
+            need(shape.to_u64() < data.shapes.len(), "shape out of range")?
+        }
+    }
+    for t in data.sound_types {
+        need(t.sounds.len() == 5, "sound type needs five sounds")?
+        for s in t.sounds {
+            need(s == NONE || s.to_u64() < data.sounds.len(), "sound out of range")?
+        }
+    }
+    for item in data.items {
+        need(item.crafting_remainder == NONE || item.crafting_remainder.to_u64() < data.items.len(), "remainder out of range")?
+        need(item.block == NONE || item.block.to_u64() < data.blocks.len(), "item block out of range")?
+    }
+    for e in data.entities {
+        need(e.category.to_u64() < MOB_CATEGORIES.len(), "mob category out of range")?
+    }
+    for b in data.biomes {
+        for s in b.spawns {
+            need(s.category.to_u64() < SPAWN_CATEGORIES.len(), "spawn category out of range")?
+        }
+    }
+    for r in data.recipes {
+        need(r.kind.to_u64() < RECIPE_KINDS.len(), "recipe kind out of range")?
+    }
+}

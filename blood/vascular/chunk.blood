@@ -1,0 +1,57 @@
+// Paletted containers of a chunk section, written straight into the packet buffer.
+namespace vascular
+
+// Bytes `put_container` will write for `count` values. An empty palette means direct ids.
+pub fn container_len(bits: u8, palette: [u16], count: u64) -> u64 {
+    if bits == 0 { return 1 + var_len(if palette.is_empty() { 0 } else { palette[0].to_i32() }) }
+    let n: u64 = 1
+    if !palette.is_empty() {
+        n += var_len(palette.len().to_i32())
+        for id in palette {
+            n += var_len(id.to_i32())
+        }
+    }
+    let per = 64 / bits.to_u64()
+    n + (count + per - 1) / per * 8
+}
+
+// `values` are palette indices, or ids when the palette is empty. With 0 bits, palette[0] is the single value.
+// Values are packed low bits first and never span two longs.
+pub fn put_container(mut out: std.bytes.Bytes, bits: u8, palette: [u16], values: [u16]) {
+    put_u8(mut out, bits)
+    if bits == 0 {
+        put_var(mut out, if palette.is_empty() { 0 } else { palette[0].to_i32() })
+        return
+    }
+    if !palette.is_empty() {
+        put_count(mut out, palette.len())
+        for id in palette {
+            put_var(mut out, id.to_i32())
+        }
+    }
+    let width = bits.to_u64()
+    let per = 64 / width
+    let mask = (1u64 << width) - 1
+    let full = values.len() / per
+    for w in 0..full {
+        let word: u64 = 0
+        let base = w * per
+        for k in 0..per {
+            word = word | ((values[base + k].to_u64() & mask) << (k * width))
+        }
+        out.push_u64_be(word)
+    }
+    if full * per < values.len() {
+        let word: u64 = 0
+        for k in 0..values.len() - full * per {
+            word = word | ((values[full * per + k].to_u64() & mask) << (k * width))
+        }
+        out.push_u64_be(word)
+    }
+}
+
+// The two counts that open a section, followed by its block and biome containers.
+pub fn put_section_counts(mut out: std.bytes.Bytes, non_air: i16, liquid: i16) {
+    put_i16(mut out, non_air)
+    put_i16(mut out, liquid)
+}

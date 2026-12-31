@@ -1,0 +1,262 @@
+namespace solar
+
+const AIR: u16 = 0
+const STONE: u16 = 1
+const LAMP: u16 = 2
+const WATER: u16 = 3
+const BOTTOM_SLAB: u16 = 4
+const TOP_SLAB: u16 = 5
+const GLOW_SLAB: u16 = 6
+const DIM_LAMP: u16 = 7
+
+// Masks: 0 is the lower half of a face, 1 the upper half.
+fn table() -> States {
+    let face_mask: Vec<u16> = Vec.filled(48, 0)
+    for state in 0..8 {
+        if state == 5 {
+            for d in 0..6 {
+                face_mask[state * 6 + d] = 1
+            }
+        }
+    }
+    States {
+        opacity: [0, 15, 0, 1, 0, 0, 2, 15],
+        emission: [0, 0, 15, 0, 0, 0, 10, 7],
+        full: [0, 0, 0, 0, 1, 2, 1, 0],
+        partial: [0, 0, 0, 0, 60, 60, 60, 0],
+        face_mask,
+        masks: [std.u64.MAX, std.u64.MAX, 0, 0, 0, 0, std.u64.MAX, std.u64.MAX],
+    }
+}
+
+fn world(sections: u64, has_sky: bool) -> Option<Solar> {
+    Solar.new(table(), 0, sections, has_sky)
+}
+
+fn air(w: Solar) -> Vec<u16> {
+    Vec.filled(w.cells(), AIR)
+}
+
+fn at(w: Solar, layer: u64, x: i32, y: i32, z: i32) -> u8 {
+    w.light(layer, x, y, z) ?? 255
+}
+
+fn one(mut w: Solar, x: i32, y: i32, z: i32, state: u16) {
+    let changes: [Change; 1] = [Change { x, y, z, state }]
+    assert w.set_blocks(changes) == 1
+}
+
+// The second answer: repeat the rule over every cell until nothing moves.
+fn flood(w: Solar, layer: u64) -> Map<u64, u64> {
+    let value: Map<u64, u64> = Map.new()
+    let cells: Vec<u64> = []
+    for slot in 0..w.chunks.len() {
+        if w.chunks[slot].live {
+            for i in 0..w.cells() {
+                cells.push((slot << 20) | i)
+            }
+        }
+    }
+    let moved = true
+    let odd = false
+    while moved {
+        moved = false
+        odd = !odd
+        for n in 0..cells.len() {
+            // Alternating the sweep direction settles long paths sooner.
+            let cell = cells[if odd { cells.len() - 1 - n } else { n }]
+            let state = w.state(cell)
+            let opacity = w.info[state].to_u64() & 15
+            let best = w.source(layer, cell)
+            for dir in 0..6 {
+                let near = w.step(cell, dir)
+                if near == NONE {
+                    continue
+                }
+                let got = spread(layer, value.lookup(near) ?? 0, dir ^ 1, opacity)
+                if got > best && !w.covered(w.state(near), state, dir ^ 1) {
+                    best = got
+                }
+            }
+            if best != (value.lookup(cell) ?? 0) {
+                value.insert(cell, best)
+                moved = true
+            }
+        }
+    }
+    value
+}
+
+// Cells that differ from the flood, the first few spelled out so a failure says where.
+fn differences(w: Solar) -> str {
+    let out = ""
+    let bad: u64 = 0
+    let layers: u64 = if w.has_sky { 2 } else { 1 }
+    for layer in 0..layers {
+        let want = flood(w, layer)
+        for slot in 0..w.chunks.len() {
+            if !w.chunks[slot].live {
+                continue
+            }
+            for i in 0..w.cells() {
+                let cell = (slot << 20) | i
+                let got = w.get(layer, cell)
+                let right = want.lookup(cell) ?? 0
+                if got != right {
+                    bad += 1
+                    if bad <= 6 {
+                        let line = "layer $layer slot $slot x${i % 16} y${i / 256} z${(i / 16) % 16} got $got want $right; "
+                        out.push(line)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn next(mut seed: u64) -> u64 {
+    seed ^= seed << 13
+    seed ^= seed >> 7
+    seed ^= seed << 17
+    seed
+}
+
+fn pick_state(mut seed: u64) -> u16 {
+    let r = next(mut seed) % 24
+    if r < 8 { AIR } else if r < 14 { STONE } else { (2 + r % 6).to_u16() }
+}
+
+// Terrain: mostly solid low, mostly air high, so there are caves, overhangs and open sky.
+fn random_chunk(mut seed: u64, sections: u64) -> Vec<u16> {
+    let height = sections * 16
+    let out: Vec<u16> = Vec.with_capacity(height * 256)
+    for y in 0..height {
+        for _ in 0..256 {
+            let solid = next(mut seed) % height
+            if solid < y {
+                out.push(if next(mut seed) % 40 == 0 { pick_state(mut seed) } else { AIR })
+            } else {
+                out.push(pick_state(mut seed))
+            }
+        }
+    }
+    out
+}
+
+fn random_changes(mut seed: u64, count: u64, sections: u64) -> Vec<Change> {
+    let out: Vec<Change> = []
+    // Clustered, so changes of one batch touch each other and cross chunk borders.
+    let cx = (next(mut seed) % 32).to_i32()
+    let cz = (next(mut seed) % 32).to_i32()
+    let cy = (next(mut seed) % (sections * 16)).to_i32()
+    for _ in 0..count {
+        let x = std.num.clamp(cx + (next(mut seed) % 9).to_i32() - 4, 0, 31)
+        let z = std.num.clamp(cz + (next(mut seed) % 9).to_i32() - 4, 0, 31)
+        let y = std.num.clamp(cy + (next(mut seed) % 9).to_i32() - 4, 0, (sections * 16).to_i32() - 1)
+        out.push(Change { x, y, z, state: pick_state(mut seed) })
+    }
+    out
+}
+
+test "block light decays, stops at stone and crosses a chunk border both ways" {
+    let .Some(w) = world(1, false) else {
+        assert false
+        return
+    }
+    let states = air(w)
+    states[8 * 256 + 8 * 16 + 14] = LAMP
+    states[8 * 256 + 8 * 16 + 13] = STONE
+    assert w.add_chunk(0, 0, states)
+    assert at(w, BLOCK, 14, 8, 8) == 15
+    assert at(w, BLOCK, 13, 8, 8) == 0
+    assert at(w, BLOCK, 12, 8, 8) == 11
+    assert at(w, BLOCK, 16, 8, 8) == 255
+    assert w.add_chunk(1, 0, air(w))
+    assert at(w, BLOCK, 16, 8, 8) == 13
+    one(mut w, 14, 8, 8, AIR)
+    assert at(w, BLOCK, 14, 8, 8) == 0
+    assert at(w, BLOCK, 16, 8, 8) == 0
+    one(mut w, 17, 8, 8, LAMP)
+    assert at(w, BLOCK, 15, 8, 8) == 13
+}
+
+test "sky light falls undimmed, water dims it and half faces block" {
+    let .Some(w) = world(2, true) else {
+        assert false
+        return
+    }
+    let states = air(w)
+    // Two roofs with one opening each, away from the chunk edges.
+    for c in 0..256 {
+        states[10 * 256 + c] = STONE
+    }
+    states[10 * 256 + 4 * 16 + 4] = WATER
+    states[10 * 256 + 8 * 16 + 8] = BOTTOM_SLAB
+    states[10 * 256 + 12 * 16 + 12] = TOP_SLAB
+    assert w.add_chunk(0, 0, states)
+    assert at(w, SKY, 4, 11, 4) == 15
+    assert at(w, SKY, 4, 10, 4) == 14
+    assert at(w, SKY, 4, 9, 4) == 13
+    assert at(w, SKY, 8, 10, 8) == 15
+    // The slab stops the fall, so only the water opening reaches here, 8 steps away.
+    assert at(w, SKY, 8, 9, 8) == 5
+    assert at(w, SKY, 12, 10, 12) == 0
+    one(mut w, 12, 10, 12, AIR)
+    assert at(w, SKY, 12, 0, 12) == 15
+    one(mut w, 12, 31, 12, STONE)
+    assert at(w, SKY, 12, 30, 12) == 14
+    // 14 beside the shaded cell at the roof, then one less per block down.
+    assert at(w, SKY, 12, 0, 12) == 3
+    assert differences(w) == ""
+}
+
+test "random worlds match the flood after loading and after many changes" (seed: u64) {
+    let rng = seed * 2654435761 + 1
+    let sections: u64 = 1 + seed % 2
+    let .Some(w) = world(sections, seed % 4 != 3) else {
+        assert false
+        return
+    }
+    for i in 0..4 {
+        let states = random_chunk(mut rng, sections)
+        assert w.add_chunk((i % 2).to_i32(), (i / 2).to_i32(), states)
+    }
+    assert differences(w) == ""
+    for round in 0..12 {
+        let count = if round % 3 == 0 { 1 } else { 1 + next(mut rng) % 60 }
+        let changes = random_changes(mut rng, count, sections)
+        assert w.set_blocks(changes) == count
+        if round % 4 == 3 {
+            assert differences(w) == ""
+        }
+    }
+}
+
+test "a chunk that comes back different leaves no light behind" (seed: u64) {
+    let rng = seed * 2862933555 + 7
+    let .Some(w) = world(1, true) else {
+        assert false
+        return
+    }
+    for i in 0..4 {
+        let states = random_chunk(mut rng, 1)
+        assert w.add_chunk((i % 2).to_i32(), (i / 2).to_i32(), states)
+    }
+    for round in 0..4 {
+        let x = (next(mut rng) % 2).to_i32()
+        let z = (next(mut rng) % 2).to_i32()
+        assert w.remove_chunk(x, z)
+        // Changes while it is away.
+        let changes = random_changes(mut rng, 20, 1)
+        let _ = w.set_blocks(changes)
+        let states = random_chunk(mut rng, 1)
+        if round % 2 == 0 {
+            states = Vec.filled(4096, STONE)
+        }
+        assert w.add_chunk(x, z, states)
+        // The same changes again wake any stale light that spread away from the border.
+        let _ = w.set_blocks(changes)
+        assert differences(w) == ""
+    }
+}

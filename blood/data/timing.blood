@@ -1,0 +1,25 @@
+namespace bloodmoon_data.timing
+
+/// Prints how long reading and decoding a data file takes: `blood run --release bloodmoon_data.timing.main -- FILE`.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: timing DATA_FILE")
+        return 2
+    }
+    try {
+        for _ in 0..5 {
+            let start = std.perf.now_ns()
+            let game = bloodmoon_data.load(args[0])?
+            let ns = std.perf.now_ns() - start
+            std.sys.Stdio.eprintln("load ${ns / 1000} us, ${game.data.states.len()} states")
+        }
+        0
+    } catch {
+        bloodmoon_data.Bad { what } => {
+            std.sys.Stdio.eprintln(what)
+            1
+        }
+        _ => ?,
+    }
+}

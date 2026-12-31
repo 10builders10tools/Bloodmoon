@@ -1,0 +1,316 @@
+namespace worldgen
+
+// Flattens node trees into component stacks with shared entries, and builds the
+// noise samplers, mirroring proto_noise_router.rs.
+
+pub struct Comp {
+    kind: u64
+    op: u64
+    inputs: Vec<u64>
+    nums: Vec<f64>
+    // Index of the noise, blended sampler or spline.
+    res: u64
+    min: f32
+    max: f32
+}
+
+pub struct SplinePart {
+    fixed: bool
+    value: f32
+    coordinate: u64 = 0
+    locations: Vec<f32> = []
+    derivatives: Vec<f32> = []
+    values: Vec<u64> = []
+}
+
+pub struct Blended {
+    low: Vec<Layer>
+    high: Vec<Layer>
+    main: Vec<Layer>
+    xz: f64
+    y: f64
+    main_xz: f64
+    main_y: f64
+    max: f32
+}
+
+pub struct Graph {
+    comps: Vec<Comp> = []
+    keys: Map<str, u64> = []
+    noises: Vec<NormalNoise> = []
+    blended: Vec<Blended> = []
+    splines: Vec<SplinePart> = []
+    // The surface and biome stacks read interpolated functions directly.
+    interpolate: bool = true
+}
+
+fn load_noise(dir: str, name: str, base: Splitter) -> NormalNoise needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("$dir/noise/$name.json")?
+    let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    let first = -7.0
+    if field(c, ["first_octave", "base_octave"])? is .Some(v) {
+        first = int_of(v)?
+    }
+    if !(first >= -32.0 && first <= 32.0) {
+        fail DataError { what: "noise octave out of range in $name" }
+    }
+    let amplitudes: Vec<f64> = []
+    if field(c, ["amplitudes", "amplitude_modifiers"])? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(v) {
+            if amplitudes.len() >= 32 {
+                fail DataError { what: "too many octaves in $name" }
+            }
+            amplitudes.push(v.as_f64()?)
+        }
+    } else {
+        let count: f64 = 1.0
+        if field(c, ["octave_count"])? is .Some(v) {
+            count = int_of(v)?
+        }
+        if !(count >= 1.0 && count <= 32.0) {
+            fail DataError { what: "bad octave count in $name" }
+        }
+        for _ in 0..count.to_u64() {
+            amplitudes.push(1.0)
+        }
+    }
+    if amplitudes.is_empty() {
+        fail DataError { what: "no octaves in $name" }
+    }
+    let key = name_seed("minecraft:$name")
+    let random = base.from_words(key.lo, key.hi)
+    NormalNoise.new(mut random, first.to_i64(), amplitudes.view_of())
+}
+
+fn load_blended(nums: [f64], base: Splitter) -> Blended {
+    let xz = 684.412 * nums[0]
+    let y = 684.412 * nums[1]
+    let limit_smear = y * nums[4]
+    let main_smear = limit_smear / nums[3]
+    let limit_factor: f32 = 0.99998474
+    let factor = limit_factor.to_f64()
+    let random = base.split_string("minecraft:terrain")
+    let low = blended_octaves(mut random, -15, limit_smear, factor)
+    let high = blended_octaves(mut random, -15, limit_smear, factor)
+    let main = blended_octaves(mut random, -7, main_smear, 12.75)
+    Blended {
+        low, high, main, xz, y,
+        main_xz: xz / nums[2],
+        main_y: y / nums[3],
+        max: blended_max(-15, limit_smear, factor),
+    }
+}
+
+fn number_key(mut key: str, v: f64) {
+    key.push(",${v.to_bits()}")
+}
+
+/// Adds the node's tree to the stack and returns its index.
+pub fn Graph.add(mut g: Graph, t: Tree, i: u64, base: Splitter) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let kind = t.nodes[i].kind
+    let op = t.nodes[i].op
+    let key = "$kind,$op,${t.nodes[i].name}"
+    for v in t.nodes[i].nums {
+        number_key(mut key, v)
+    }
+    let inputs: Vec<u64> = []
+    let spline: Option<u64> = .None
+    if kind == SPLINE {
+        let part = g.add_spline(t, t.nodes[i].kids[0], base, mut key)?
+        spline = .Some(part)
+    } else {
+        for k in 0..t.nodes[i].kids.len() {
+            let input = g.add(t, t.nodes[i].kids[k], base)?
+            key.push(";$input")
+            inputs.push(input)
+        }
+    }
+    if g.keys.lookup(key) is .Some(found) {
+        return found
+    }
+    let nums = t.nodes[i].nums.clone()
+    let res: u64 = 0
+    if kind == NOISE || kind == SHIFTED || kind == SHIFT_A || kind == SHIFT_B {
+        let noise = load_noise(t.dir, t.nodes[i].name, base)?
+        res = g.noises.len()
+        g.noises.push(move noise)
+    } else if kind == BLENDED {
+        res = g.blended.len()
+        g.blended.push(load_blended(nums.view_of(), base))
+    } else if spline is .Some(part) {
+        res = part
+    }
+    let bounds = g.bounds(kind, op, inputs.view_of(), nums.view_of(), res)
+    g.comps.push(Comp { kind, op, inputs, nums, res, min: bounds.min, max: bounds.max })
+    let index = g.comps.len() - 1
+    g.keys.insert(move key, index)
+    index
+}
+
+fn Graph.add_spline(mut g: Graph, t: Tree, i: u64, base: Splitter, mut key: str) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if t.nodes[i].kind == SPLINE_FIXED {
+        number_key(mut key, t.nodes[i].nums[0])
+        g.splines.push(SplinePart { fixed: true, value: t.nodes[i].nums[0].to_f32() })
+        return g.splines.len() - 1
+    }
+    let points = t.nodes[i].kids.len() - 1
+    let coordinate = g.add(t, t.nodes[i].kids[0], base)?
+    key.push("(s$coordinate")
+    let locations: Vec<f32> = []
+    let derivatives: Vec<f32> = []
+    let values: Vec<u64> = []
+    for p in 0..points {
+        let location = t.nodes[i].nums[p]
+        let derivative = t.nodes[i].nums[points + p]
+        number_key(mut key, location)
+        number_key(mut key, derivative)
+        locations.push(location.to_f32())
+        derivatives.push(derivative.to_f32())
+        values.push(g.add_spline(t, t.nodes[i].kids[p + 1], base, mut key)?)
+    }
+    key.push(")")
+    g.splines.push(SplinePart { fixed: false, value: 0.0, coordinate, locations, derivatives, values })
+    g.splines.len() - 1
+}
+
+@derive(Copy)
+pub struct Bounds { min: f32, max: f32 }
+
+fn span(min: f32, max: f32) -> Bounds { Bounds { min, max } }
+
+fn outside(derivative: f32, location: f32, at: f32, value: f32) -> f32 {
+    if derivative == 0.0 { value } else { derivative * (at - location) + value }
+}
+
+fn Graph.spline_bounds(g: Graph, i: u64) -> Bounds {
+    if g.splines[i].fixed {
+        return span(g.splines[i].value, g.splines[i].value)
+    }
+    let min = std.f32.INFINITY
+    let max = std.f32.NEG_INFINITY
+    let n = g.splines[i].values.len()
+    let low = g.comps[g.splines[i].coordinate].min
+    let high = g.comps[g.splines[i].coordinate].max
+    let start = g.splines[i].locations[0]
+    if low < start {
+        let b = g.spline_bounds(g.splines[i].values[0])
+        let derivative = g.splines[i].derivatives[0]
+        let a = outside(derivative, start, low, b.min)
+        let c = outside(derivative, start, low, b.max)
+        min = std.f32.min(min, std.f32.min(a, c))
+        max = std.f32.max(max, std.f32.max(a, c))
+    }
+    let last = g.splines[i].locations[n - 1]
+    if high > last {
+        let b = g.spline_bounds(g.splines[i].values[n - 1])
+        let derivative = g.splines[i].derivatives[n - 1]
+        let a = outside(derivative, last, high, b.min)
+        let c = outside(derivative, last, high, b.max)
+        min = std.f32.min(min, std.f32.min(a, c))
+        max = std.f32.max(max, std.f32.max(a, c))
+    }
+    for v in g.splines[i].values {
+        let b = g.spline_bounds(v)
+        min = std.f32.min(min, b.min)
+        max = std.f32.max(max, b.max)
+    }
+    for p in 1..n {
+        let d1 = g.splines[i].derivatives[p - 1]
+        let d2 = g.splines[i].derivatives[p]
+        if d1 != 0.0 || d2 != 0.0 {
+            let delta = g.splines[i].locations[p] - g.splines[i].locations[p - 1]
+            let b1 = g.spline_bounds(g.splines[i].values[p - 1])
+            let b2 = g.spline_bounds(g.splines[i].values[p])
+            let part1 = d1 * delta
+            let part2 = d2 * delta
+            let points_min = std.f32.min(b1.min, b2.min)
+            let points_max = std.f32.max(b1.max, b2.max)
+            let z = part1 - b2.max + b1.min
+            let aa = part1 - b2.min + b1.max
+            let ab = -part2 + b2.min - b1.max
+            let ac = -part2 + b2.max - b1.max
+            min = std.f32.min(min, points_min + 0.25 * std.f32.min(z, ab))
+            max = std.f32.max(max, points_max + 0.25 * std.f32.max(aa, ac))
+        }
+    }
+    span(min, max)
+}
+
+fn product(a: Bounds, low: f32, high: f32) -> Bounds {
+    let min = if a.min > 0.0 && low > 0.0 { a.min * low } else if a.max < 0.0 && high < 0.0 { a.max * high } else { std.f32.min(a.min * high, a.max * low) }
+    let max = if a.min > 0.0 && low > 0.0 { a.max * high } else if a.max < 0.0 && high < 0.0 { a.min * low } else { std.f32.max(a.min * low, a.max * high) }
+    span(min, max)
+}
+
+fn Graph.bounds(g: Graph, kind: u64, op: u64, inputs: [u64], nums: [f64], res: u64) -> Bounds {
+    let inf = std.f32.INFINITY
+    let first = if inputs.is_empty() { span(0.0, 0.0) } else { span(g.comps[inputs[0]].min, g.comps[inputs[0]].max) }
+    if kind == CONST {
+        return span(nums[0].to_f32(), nums[0].to_f32())
+    }
+    if kind == BLEND_ALPHA { return span(1.0, 1.0) }
+    if kind == BLEND_OFFSET { return span(0.0, 0.0) }
+    if kind == BEARDIFIER { return span(-inf, inf) }
+    if kind == GRADIENT {
+        let a = nums[2].to_f32()
+        let b = nums[3].to_f32()
+        return span(std.f32.min(a, b), std.f32.max(a, b))
+    }
+    if kind == DISTANCE { return span(0.0, inf) }
+    if kind == NOISE || kind == SHIFTED {
+        return span(-g.noises[res].max, g.noises[res].max)
+    }
+    if kind == SHIFT_A || kind == SHIFT_B {
+        let m = g.noises[res].max * 4.0
+        return span(-m, m)
+    }
+    if kind == BLENDED {
+        return span(-g.blended[res].max, g.blended[res].max)
+    }
+    if kind == SPLINE { return g.spline_bounds(res) }
+    if kind == CLAMP { return span(nums[0].to_f32(), nums[1].to_f32()) }
+    if kind == TOP_SURFACE {
+        let low = nums[0].to_f32()
+        return span(low, std.f32.max(g.comps[inputs[1]].max, low))
+    }
+    if kind == LINEAR {
+        let a = nums[0].to_f32()
+        if op == OP_ADD {
+            return span(first.min + a, first.max + a)
+        }
+        return product(first, a, a)
+    }
+    if kind == BINARY {
+        let b = span(g.comps[inputs[1]].min, g.comps[inputs[1]].max)
+        if op == OP_ADD { return span(first.min + b.min, first.max + b.max) }
+        if op == OP_MUL { return product(first, b.min, b.max) }
+        if op == OP_MIN { return span(std.f32.min(first.min, b.min), std.f32.min(first.max, b.max)) }
+        if op == OP_MAX { return span(std.f32.max(first.min, b.min), std.f32.max(first.max, b.max)) }
+        if op == OP_SUB { return span(first.min - b.max, first.max - b.min) }
+        return span(-inf, inf)
+    }
+    if kind == UNARY {
+        let low = unary_apply(op, first.min)
+        let high = unary_apply(op, first.max)
+        if op == ABS || op == SQUARE { return span(std.f32.max(first.min, 0.0), std.f32.max(low, high)) }
+        if op == INVERT {
+            return if first.min < 0.0 && first.max > 0.0 { span(-inf, inf) } else { span(high, low) }
+        }
+        if op == NEGATE { return span(-first.max, -first.min) }
+        if op == SIGN { return span(-1.0, 1.0) }
+        return span(low, high)
+    }
+    if kind == RANGE || kind == LERP || kind == INTERVAL {
+        let start: u64 = 1
+        let end = inputs.len()
+        let min = inf
+        let max = -inf
+        for k in start..end {
+            min = std.f32.min(min, g.comps[inputs[k]].min)
+            max = std.f32.max(max, g.comps[inputs[k]].max)
+        }
+        return span(min, max)
+    }
+    first
+}

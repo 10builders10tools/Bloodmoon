@@ -1,0 +1,358 @@
+/// Loads what the protocol needs from the repository's assets directory, once, at start.
+namespace server
+
+/// Registries the client wants in the configuration phase, as in the Rust code generator.
+pub const SYNCED_REGISTRIES: [str; 34] = [
+    "worldgen/biome", "chat_type", "trim_pattern", "trim_material", "wolf_variant", "wolf_sound_variant",
+    "pig_variant", "pig_sound_variant", "frog_variant", "cat_variant", "cat_sound_variant", "cow_variant",
+    "cow_sound_variant", "chicken_variant", "chicken_sound_variant", "zombie_nautilus_variant",
+    "painting_variant", "dimension_type", "damage_type", "jukebox_song", "banner_pattern", "instrument",
+    "enchantment", "timeline", "dialog", "world_clock", "test_environment", "test_instance",
+    "sulfur_cube_archetype", "decorated_pot_pattern", "block_transformer", "worldgen/block_state_provider",
+    "block_sound_set", "dispense_behavior",
+]
+
+/// The "raw" chat type the Rust code generator adds on top of the datapack.
+pub const RAW_CHAT_TYPE: str = r#"{"chat":{"translation_key":"%s","parameters":["content"]},"narration":{"translation_key":"%s says %s","parameters":["sender","content"]}}"#
+
+/// Packet ids from `packets.json`, named `<direction>_<phase>_<packet>`.
+pub struct Ids {
+    in_intention: u64,
+    in_status_request: u64,
+    in_ping_request: u64,
+    in_hello: u64,
+    in_login_acknowledged: u64,
+    in_select_known_packs: u64,
+    in_finish_configuration: u64,
+    in_keep_alive: u64,
+    in_move_pos: u64,
+    in_move_pos_rot: u64,
+    status_response: u64,
+    pong_response: u64,
+    login_disconnect: u64,
+    login_finished: u64,
+    setup_compression: u64,
+    config_custom_payload: u64,
+    config_disconnect: u64,
+    finish_configuration: u64,
+    registry_data: u64,
+    update_enabled_features: u64,
+    update_tags: u64,
+    select_known_packs: u64,
+    play_disconnect: u64,
+    play_login: u64,
+    player_position: u64,
+    game_event: u64,
+    chunk_cache_center: u64,
+    chunk_batch_start: u64,
+    chunk_batch_finished: u64,
+    level_chunk: u64,
+    forget_chunk: u64,
+    play_keep_alive: u64,
+    player_abilities: u64,
+}
+
+pub struct Assets {
+    ids: Ids,
+    protocol: u64,
+    version: str,
+    /// Registry data, tags and finish configuration, already framed and compressed.
+    config: std.bytes.Bytes,
+    dimension_type: u64,
+    /// Registry ids of the biomes by name.
+    biomes: Map<str, u64>,
+    /// Feet position of a joining player.
+    spawn: (f64, f64, f64),
+}
+
+fn read_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(path, mut data)?
+    data
+}
+
+fn parse(mut into: std.json.Doc, bytes: [u8], name: str) fails { Bad } {
+    try { std.json.Doc.parse_bytes_into(mut into, bytes)? } catch { std.json.Bad { .. } => fail Bad { why: "invalid JSON in $name" } }
+}
+
+/// Parses the file at `path` into `into`, which keeps its own copy of the text.
+fn load(mut into: std.json.Doc, path: str) needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let bytes = read_file(path)?
+    parse(mut into, bytes.view_of(), path)?
+}
+
+/// The unsigned number at a dot separated path below `node`.
+fn number(node: std.json.DocNode, path: str) -> u64 fails { Bad } {
+    let parts: Vec<str> = []
+    for part in path.split(".") { parts.push(part.clone()) }
+    number_at(node, parts, 0)?
+}
+
+fn number_at(node: std.json.DocNode, parts: Vec<str>, depth: u64) -> u64 fails { Bad } {
+    if depth == parts.len() {
+        let .Some(n) = node.as_u64() else { fail Bad { why: "a number in the assets is missing or negative" } }
+        return n
+    }
+    let name = parts[depth].clone()
+    let .Some(next) = node.get(name) else { fail Bad { why: "missing ${parts[depth]} in the assets" } }
+    number_at(next, parts, depth + 1)?
+}
+
+fn load_ids(assets: str) -> Ids needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let d = std.json.Doc.new()
+    load(mut d, "$assets/packets.json")?
+    let r = d.root()
+    Ids {
+        in_intention: number(r, "serverbound.handshake.intention")?,
+        in_status_request: number(r, "serverbound.status.status_request")?,
+        in_ping_request: number(r, "serverbound.status.ping_request")?,
+        in_hello: number(r, "serverbound.login.hello")?,
+        in_login_acknowledged: number(r, "serverbound.login.login_acknowledged")?,
+        in_select_known_packs: number(r, "serverbound.config.select_known_packs")?,
+        in_finish_configuration: number(r, "serverbound.config.finish_configuration")?,
+        in_keep_alive: number(r, "serverbound.play.keep_alive")?,
+        in_move_pos: number(r, "serverbound.play.move_player_pos")?,
+        in_move_pos_rot: number(r, "serverbound.play.move_player_pos_rot")?,
+        status_response: number(r, "clientbound.status.status_response")?,
+        pong_response: number(r, "clientbound.status.pong_response")?,
+        login_disconnect: number(r, "clientbound.login.login_disconnect")?,
+        login_finished: number(r, "clientbound.login.login_finished")?,
+        setup_compression: number(r, "clientbound.login.setup_compression")?,
+        config_custom_payload: number(r, "clientbound.config.custom_payload")?,
+        config_disconnect: number(r, "clientbound.config.disconnect")?,
+        finish_configuration: number(r, "clientbound.config.finish_configuration")?,
+        registry_data: number(r, "clientbound.config.registry_data")?,
+        update_enabled_features: number(r, "clientbound.config.update_enabled_features")?,
+        update_tags: number(r, "clientbound.config.update_tags")?,
+        select_known_packs: number(r, "clientbound.config.select_known_packs")?,
+        play_disconnect: number(r, "clientbound.play.disconnect")?,
+        play_login: number(r, "clientbound.play.login")?,
+        player_position: number(r, "clientbound.play.player_position")?,
+        game_event: number(r, "clientbound.play.game_event")?,
+        chunk_cache_center: number(r, "clientbound.play.set_chunk_cache_center")?,
+        chunk_batch_start: number(r, "clientbound.play.chunk_batch_start")?,
+        chunk_batch_finished: number(r, "clientbound.play.chunk_batch_finished")?,
+        level_chunk: number(r, "clientbound.play.level_chunk_with_light")?,
+        forget_chunk: number(r, "clientbound.play.forget_level_chunk")?,
+        play_keep_alive: number(r, "clientbound.play.keep_alive")?,
+        player_abilities: number(r, "clientbound.play.player_abilities")?,
+    }
+}
+
+/// The sorted names, without `.json`, of the JSON files in `dir` and below it.
+fn json_names(dir: str, deep: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    let todo: Vec<str> = [""]
+    while !todo.is_empty() {
+        let prefix = try { todo.pop()? } catch { std.NotFound {} => break }
+        for entry in std.sys.Fs.list("$dir/$prefix")? {
+            if entry.kind == .Dir {
+                if deep { todo.push("$prefix${entry.name}/") }
+            } else if entry.name.ends_with(".json") && entry.name != "_list.json" {
+                names.push("$prefix${entry.name[0..entry.name.len() - 5]}")
+            }
+        }
+    }
+    names.sort()
+    names
+}
+
+/// Builds the registry data packets and records each entry's numeric id by registry name.
+fn load_registries(
+    datapack: str,
+    ids: Ids,
+    mut out: std.bytes.Bytes,
+    mut known: Map<str, Map<str, u64>>,
+) needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    for registry in SYNCED_REGISTRIES {
+        let dir = "$datapack/$registry"
+        if !std.sys.Fs.exists(dir)? { continue }
+        let names = json_names(dir, false)?
+        if names.is_empty() { continue }
+        let extra = registry == "chat_type"
+        let count = names.len() + if extra { 1 } else { 0 }
+        let body = std.bytes.Bytes.new()
+        put_varint(mut body, ids.registry_data)
+        put_string(mut body, "minecraft:$registry")
+        put_varint(mut body, count)
+        let numbers: Map<str, u64> = Map.new()
+        for i in 0..count {
+            let name = if i < names.len() { names[i].clone() } else { "raw" }
+            let json = std.json.Doc.new()
+            if i < names.len() {
+                load(mut json, "$dir/$name.json")?
+            } else {
+                parse(mut json, std.bytes.of_str(RAW_CHAT_TYPE), "raw")?
+            }
+            put_string(mut body, "minecraft:$name")
+            body.push_byte(1)
+            put_nbt(mut body, json.root())
+            numbers.insert(move name, i)
+        }
+        numbers_insert(mut known, registry, move numbers)
+        put_frame(mut out, body.view_of(), true)
+    }
+}
+
+fn numbers_insert(mut known: Map<str, Map<str, u64>>, name: str, move numbers: Map<str, u64>) {
+    known.insert(name.clone(), move numbers)
+}
+
+/// Numeric ids of the built in registries, which come from the extracted JSON files.
+fn load_builtin_ids(assets: str, mut known: Map<str, Map<str, u64>>) needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let blocks = std.json.Doc.new()
+    load(mut blocks, "$assets/blocks.json")?
+    let .Some(list) = blocks.root().get("blocks") else { fail Bad { why: "blocks.json has no blocks" } }
+    let numbers: Map<str, u64> = Map.new()
+    let items = list.elems()
+    while items.next(list) is .Some(block) {
+        let .Some(name) = block.get("name") else { fail Bad { why: "unnamed block" } }
+        numbers.insert(name.as_str() ?? "", number(block, "id")?)
+    }
+    numbers_insert(mut known, "block", move numbers)
+
+    numbers_insert(mut known, "item", keyed_ids("$assets/items.json")?)
+    numbers_insert(mut known, "entity_type", keyed_ids("$assets/entities.json")?)
+    numbers_insert(mut known, "potion", keyed_ids("$assets/potion.json")?)
+    numbers_insert(mut known, "point_of_interest_type", keyed_ids("$assets/poi_types.json")?)
+    numbers_insert(mut known, "fluid", listed_ids("$assets/fluids.json", true)?)
+    numbers_insert(mut known, "game_event", listed_ids("$assets/game_event.json", false)?)
+}
+
+/// `{ "name": { "id": n } }`
+fn keyed_ids(path: str) -> Map<str, u64> needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let d = std.json.Doc.new()
+    load(mut d, path)?
+    let root = d.root()
+    let numbers: Map<str, u64> = Map.new()
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        numbers.insert(field.key_str(), number(field.value, "id")?)
+    }
+    numbers
+}
+
+/// `[ { "name": n, "id": i } ]`, where the id is the position when there is no `id`.
+fn listed_ids(path: str, has_id: bool) -> Map<str, u64> needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let d = std.json.Doc.new()
+    load(mut d, path)?
+    let root = d.root()
+    let numbers: Map<str, u64> = Map.new()
+    let items = root.elems()
+    let index: u64 = 0
+    while items.next(root) is .Some(entry) {
+        let .Some(name) = entry.get("name") else { fail Bad { why: "unnamed entry in $path" } }
+        let id = if has_id { number(entry, "id")? } else { index }
+        numbers.insert(name.as_str() ?? "", id)
+        index += 1
+    }
+    numbers
+}
+
+fn short_name(name: str) -> str {
+    if name.starts_with("minecraft:") { name[10..name.len()].clone() } else { name.clone() }
+}
+
+/// Follows `#tag` references, keeping first seen order without duplicates.
+fn expand_tag(
+    raw: Map<str, Vec<str>>,
+    name: str,
+    numbers: Map<str, u64>,
+    mut seen: Set<str>,
+    mut have: Set<u64>,
+    mut out: Vec<u64>,
+) {
+    if !seen.insert(name.clone()) { return }
+    let values = raw.lookup(name.clone()) ?? []
+    for value in values {
+        if value.starts_with("#") {
+            let target = value[1..value.len()].clone()
+            expand_tag(raw, short_name(target), numbers, mut seen, mut have, mut out)
+        } else if numbers.lookup(short_name(value)) is .Some(id) {
+            if have.insert(id) { out.push(id) }
+        }
+    }
+}
+
+fn read_tag(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let d = std.json.Doc.new()
+    load(mut d, path)?
+    let .Some(list) = d.root().get("values") else { fail Bad { why: "tag without values: $path" } }
+    let values: Vec<str> = []
+    let items = list.elems()
+    while items.next(list) is .Some(item) {
+        // An entry is a name, or an object with an `id` for optional entries.
+        let node = item.get("id") ?? item
+        if node.as_str() is .Some(s) { values.push(s.clone()) }
+    }
+    values
+}
+
+fn load_tags(
+    datapack: str,
+    ids: Ids,
+    mut out: std.bytes.Bytes,
+    known: Map<str, Map<str, u64>>,
+) needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let registries: Vec<str> = []
+    for entry in std.sys.Fs.list("$datapack/tags")? {
+        if entry.kind != .Dir || entry.name == "villager_trade" { continue }
+        // Biome is the only worldgen registry the client knows.
+        registries.push(if entry.name == "worldgen" { "worldgen/biome" } else { entry.name.clone() })
+    }
+    registries.sort()
+    let body = std.bytes.Bytes.new()
+    put_varint(mut body, ids.update_tags)
+    put_varint(mut body, registries.len())
+    for registry in registries {
+        let raw: Map<str, Vec<str>> = Map.new()
+        let dir = "$datapack/tags/$registry"
+        for name in json_names(dir, true)? {
+            raw.insert(name.clone(), read_tag("$dir/$name.json")?)
+        }
+        let .Some(numbers) = known.lookup(registry.clone()) else { fail Bad { why: "no ids for tag registry $registry" } }
+        put_string(mut body, "minecraft:$registry")
+        put_varint(mut body, raw.len())
+        for name in raw.keys_view() {
+            let found: Vec<u64> = []
+            let seen: Set<str> = Set.new()
+            let have: Set<u64> = Set.new()
+            expand_tag(raw, name, numbers, mut seen, mut have, mut found)
+            put_string(mut body, "minecraft:$name")
+            put_varint(mut body, found.len())
+            for id in found { put_varint(mut body, id) }
+        }
+    }
+    put_frame(mut out, body.view_of(), true)
+}
+
+pub const SECTIONS: u64 = 24
+
+pub fn load_assets(assets: str) -> Assets needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let ids = load_ids(assets)?
+    let game = std.json.Doc.new()
+    load(mut game, "$assets/game_version.json")?
+    let protocol = number(game.root(), "protocol_version")?
+    let .Some(name) = game.root().get("name") else { fail Bad { why: "game_version.json has no name" } }
+    let version = (name.as_str() ?? "").clone()
+
+    let datapack = "$assets/datapack/data/minecraft"
+    let known: Map<str, Map<str, u64>> = Map.new()
+    load_builtin_ids(assets, mut known)?
+    let config = std.bytes.Bytes.new()
+    load_registries(datapack, ids, mut config, mut known)?
+    load_tags(datapack, ids, mut config, known)?
+    let finish = std.bytes.Bytes.new()
+    put_varint(mut finish, ids.finish_configuration)
+    put_frame(mut config, finish.view_of(), true)
+
+    let .Some(biomes) = known.lookup("worldgen/biome") else { fail Bad { why: "no biome registry" } }
+    let dimension_type = entry_id(known, "dimension_type", "overworld")?
+    Assets { ids, protocol, version, config, dimension_type, biomes, spawn: (0.0, 0.0, 0.0) }
+}
+
+fn entry_id(known: Map<str, Map<str, u64>>, registry: str, name: str) -> u64 fails { Bad } {
+    let .Some(numbers) = known.lookup(registry.clone()) else { fail Bad { why: "no registry $registry" } }
+    let .Some(id) = numbers.lookup(name.clone()) else { fail Bad { why: "no $name in $registry" } }
+    id
+}

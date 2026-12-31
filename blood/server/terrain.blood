@@ -1,0 +1,389 @@
+/// Real terrain: generates chunks on worker threads, lights them and builds their packets.
+namespace server
+
+/// A chunk is lit correctly once its eight neighbours are there, because light reaches 15 blocks.
+const RING: i64 = 1
+/// Most chunks one batch builds.
+pub const BATCH: u64 = 16
+/// Chunks kept for the neighbours of later ones, about 300 KB each.
+const MAX_LOADED: u64 = 1024
+const HEIGHT: u64 = 384
+const COLUMN_CELLS: u64 = 98304
+const KIND_AIR: u8 = 1
+const KIND_LIQUID: u8 = 2
+const KIND_MOTION: u8 = 4
+const BLOCK_DIRECT_BITS: u8 = 16
+
+/// What generating a chunk only reads, shared by the worker threads.
+pub struct Generator {
+    router: worldgen.Router,
+    surface: worldgen.Surface,
+    tree: worldgen.BiomeTree,
+    /// Registry id of each biome in the tree.
+    biome_ids: Vec<u16>,
+    /// `KIND_*` bits per block state.
+    kinds: Vec<u8>,
+    level_chunk: u64,
+}
+
+pub struct World {
+    light: solar.Solar,
+    biomes: Map<u64, Vec<u8>>,
+    /// Heightmaps, sections and block entities of a loaded chunk, as the packet has them.
+    bodies: Map<u64, std.bytes.Bytes>,
+    /// Loaded chunks, oldest first.
+    order: Vec<(i64, i64)>,
+}
+
+/// A whole chunk packet, framed and compressed.
+pub struct Ready {
+    at: (i64, i64),
+    frame: std.bytes.Bytes,
+}
+
+struct Made {
+    at: (i64, i64),
+    /// In y, z, x order.
+    blocks: Vec<u16>,
+    body: std.bytes.Bytes,
+}
+
+pub fn chunk_key(at: (i64, i64)) -> u64 {
+    ((at.0 + 2147483648).to_u64() << 32) | (at.1 + 2147483648).to_u64()
+}
+
+/// Vanilla's face shape on a 16x16 grid, from the outline boxes that touch the face.
+fn face_mask(data: bloodmoon_data.Data, outline: u16, face: u64) -> [u64; 4] {
+    let mask: [u64; 4] = [0; 4]
+    let positive = face % 2 == 1
+    for id in data.shape_lists[outline.to_u64()] {
+        let b = data.shapes[id.to_u64()]
+        let min = [b.min_x, b.min_y, b.min_z]
+        let max = [b.max_x, b.max_y, b.max_z]
+        // Down and up, north and south, west and east.
+        let axis: u64 = if face < 2 { 1 } else if face < 4 { 2 } else { 0 }
+        let u_axis: u64 = if axis == 0 { 1 } else { 0 }
+        let v_axis: u64 = if axis == 2 { 1 } else { 2 }
+        let touches = if positive { max[axis] > 0.9999999 } else { min[axis] < 0.0000001 }
+        if !touches { continue }
+        for u in 0..16u64 {
+            let cu = (u.to_f64() + 0.5) / 16.0
+            if cu < min[u_axis] || cu > max[u_axis] { continue }
+            for v in 0..16u64 {
+                let cv = (v.to_f64() + 0.5) / 16.0
+                if cv < min[v_axis] || cv > max[v_axis] { continue }
+                let bit = u * 16 + v
+                mask[bit / 64] = mask[bit / 64] | (1u64 << (bit % 64))
+            }
+        }
+    }
+    mask
+}
+
+fn light_states(data: bloodmoon_data.Data) -> solar.States {
+    let t = solar.States { opacity: [], emission: [], full: [], partial: [], face_mask: [], masks: [] }
+    // Many states share a shape, and there is room for 65536 masks.
+    let known: Map<u64, u16> = Map.new()
+    for s in data.states {
+        let full: u8 = 0
+        let partial: u8 = 0
+        let shaped = bloodmoon_data.FLAG_CAN_OCCLUDE | bloodmoon_data.FLAG_SHAPE_LIGHT_OCCLUSION
+        for face in 0..6u64 {
+            let index: u16 = 0
+            if (s.flags & shaped) == shaped {
+                let mask = face_mask(data, s.outline, face)
+                let bit = (1u64 << face).to_u8()
+                let all = mask[0] & mask[1] & mask[2] & mask[3]
+                let any = mask[0] | mask[1] | mask[2] | mask[3]
+                if all == std.u64.MAX {
+                    full = full | bit
+                } else if any != 0 {
+                    partial = partial | bit
+                    let key = s.outline.to_u64() * 6 + face
+                    if known.lookup(key) is .Some(have) {
+                        index = have
+                    } else {
+                        index = (t.masks.len() / 4).to_u16()
+                        for word in mask { t.masks.push(word) }
+                        known.insert(key, index)
+                    }
+                }
+            }
+            t.face_mask.push(index)
+        }
+        t.opacity.push(s.opacity)
+        t.emission.push(s.luminance)
+        t.full.push(full)
+        t.partial.push(partial)
+    }
+    t
+}
+
+fn bits_for(count: u64) -> u8 {
+    let bits: u8 = 0
+    while (1u64 << bits.to_u64()) < count { bits += 1 }
+    bits
+}
+
+/// Writes `values` with a palette of up to `max_bits`, or as direct block state ids.
+fn put_values(mut out: std.bytes.Bytes, values: Vec<u16>, min_bits: u8, max_bits: u8) {
+    let palette: Vec<u16> = []
+    let indices: Vec<u16> = Vec.with_capacity(values.len())
+    let limit = 1u64 << max_bits.to_u64()
+    let last: u16 = 0
+    for v in values {
+        // Runs of one block are long, so look at the previous entry first.
+        if palette.is_empty() || palette[last.to_u64()] != v {
+            let found: Option<u64> = .None
+            for i in 0..palette.len() {
+                if palette[i] == v {
+                    found = .Some(i)
+                    break
+                }
+            }
+            if found is .None {
+                if palette.len() == limit {
+                    vascular.put_container(mut out, BLOCK_DIRECT_BITS, [], values)
+                    return
+                }
+                palette.push(v)
+            }
+            last = (found ?? palette.len() - 1).to_u16()
+        }
+        indices.push(last)
+    }
+    let bits = if palette.len() == 1 { 0u8 } else { std.num.max(bits_for(palette.len()), min_bits) }
+    vascular.put_container(mut out, bits, palette, indices)
+}
+
+fn put_heightmap(mut out: std.bytes.Bytes, kind: u64, heights: Vec<u64>) {
+    put_varint(mut out, kind)
+    // 256 entries of 9 bits, 7 to a long.
+    put_varint(mut out, 37)
+    for word in 0..37u64 {
+        let long: u64 = 0
+        for k in 0..7u64 {
+            let i = word * 7 + k
+            if i < 256 { long = long | (heights[i] << (k * 9)) }
+        }
+        out.push_u64_be(long)
+    }
+}
+
+/// Heights above the world bottom of the highest block of `kind`, or without `kind` when `not`.
+fn heights(blocks: Vec<u16>, kinds: Vec<u8>, kind: u8, not: bool) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(256)
+    for column in 0..256u64 {
+        let y = HEIGHT
+        while y > 0 {
+            let has = (kinds[blocks[(y - 1) * 256 + column].to_u64()] & kind) != 0
+            if has != not { break }
+            y -= 1
+        }
+        out.push(y)
+    }
+    out
+}
+
+/// Everything in a chunk packet between its coordinates and its light. `blocks` and `biomes` are
+/// registry ids in y, z, x order. Since 26.4 the client wants a biome for every block.
+pub fn column_body(blocks: Vec<u16>, biomes: Vec<u16>, kinds: Vec<u8>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_varint(mut out, 3)
+    put_heightmap(mut out, 1, heights(blocks, kinds, KIND_AIR, true))
+    // shortcut: 4 counts leaves and 5 does not, split them when trees are generated.
+    let motion = heights(blocks, kinds, KIND_MOTION, false)
+    put_heightmap(mut out, 4, motion)
+    put_heightmap(mut out, 5, motion)
+    let sections = std.bytes.Bytes.new()
+    for section in 0..SECTIONS {
+        let values = blocks.slice(section * 4096, section * 4096 + 4096)
+        let solid: u64 = 0
+        let liquid: u64 = 0
+        for v in values {
+            let kind = kinds[v.to_u64()]
+            if (kind & KIND_AIR) == 0 { solid += 1 }
+            if (kind & KIND_LIQUID) != 0 { liquid += 1 }
+        }
+        sections.push_u16_be(solid.to_u16())
+        sections.push_u16_be(liquid.to_u16())
+        put_values(mut sections, values, 4, 8)
+        // Always a palette: a biome id fits in the 8 bits.
+        put_values(mut sections, biomes.slice(section * 4096, section * 4096 + 4096), 1, 8)
+    }
+    put_varint(mut out, sections.len())
+    out.push_bytes(sections.view_of())
+    // No block entities.
+    put_varint(mut out, 0)
+    out
+}
+
+fn Generator.blocks(g: Generator, at: (i64, i64), move around: Vec<Vec<u8>>) -> Vec<u16> {
+    let columns = g.router.fill_chunk(at.0.to_i32(), at.1.to_i32())
+    g.router.build_surface_around(g.surface, move around, at.0.to_i32(), at.1.to_i32(), mut columns)
+    let out: Vec<u16> = Vec.with_capacity(COLUMN_CELLS)
+    for y in 0..HEIGHT {
+        for column in 0..256u64 { out.push(columns[y + column * HEIGHT]) }
+    }
+    out
+}
+
+fn Generator.make(g: Generator, at: (i64, i64), move around: Vec<Vec<u8>>) -> Made {
+    let biomes: Vec<u16> = Vec.with_capacity(COLUMN_CELLS)
+    for id in g.surface.block_biomes(around, at.0.to_i32(), at.1.to_i32()) { biomes.push(g.biome_ids[id.to_u64()]) }
+    let blocks = g.blocks(at, move around)
+    let body = column_body(blocks, biomes, g.kinds)
+    Made { at, blocks, body }
+}
+
+/// Every chunk within `ring` of one in `around` that `have` lacks, each once.
+fn missing_near(around: Vec<(i64, i64)>, ring: i64, have: Set<u64>) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    let seen: Set<u64> = Set.new()
+    for at in around {
+        for dx in -ring..ring + 1 {
+            for dz in -ring..ring + 1 {
+                let near = (at.0 + dx, at.1 + dz)
+                let key = chunk_key(near)
+                if !have.contains(key) && seen.insert(key) { out.push(near) }
+            }
+        }
+    }
+    out
+}
+
+fn keys<V>(m: Map<u64, V>) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for key in m.keys_view() { let _ = out.insert(key) }
+    out
+}
+
+/// Loads what `wanted` needs and returns their packets, in the same order.
+pub fn World.build(mut w: World, g: Generator, wanted: Vec<(i64, i64)>) -> Vec<Ready> needs { std.tasks.Tasks } {
+    let new = missing_near(wanted, RING, keys(w.bodies))
+    let climate = missing_near(new, 1, keys(w.biomes))
+    let found = std.tasks.par_map(climate, { at => g.router.fill_biomes(g.tree, at.0.to_i32(), at.1.to_i32()) })
+    for i in 0..climate.len() { w.biomes.insert(chunk_key(climate[i]), found[i].clone()) }
+
+    let biomes = w.biomes.clone()
+    let made = std.tasks.par_map(new, { at =>
+        let around: Vec<Vec<u8>> = []
+        for dx in -1i64..2 {
+            for dz in -1i64..2 { around.push(biomes.get_cloned(chunk_key((at.0 + dx, at.1 + dz))) ?? []) }
+        }
+        g.make(at, move around)
+    })
+    for m in made {
+        let _ = w.light.add_chunk(m.at.0.to_i32(), m.at.1.to_i32(), m.blocks.view_of())
+        w.bodies.insert(chunk_key(m.at), m.body.clone())
+        w.order.push(m.at)
+    }
+    let light = w.light
+    let bodies = w.bodies
+    let out = std.tasks.par_map(wanted, { at =>
+        let packet = std.bytes.Bytes.new()
+        put_varint(mut packet, g.level_chunk)
+        put_i32(mut packet, at.0)
+        put_i32(mut packet, at.1)
+        if bodies.get_view(chunk_key(at)) is .Some(body) { packet.push_bytes(body.view_of()) }
+        let _ = light.encode_light(at.0.to_i32(), at.1.to_i32(), mut packet)
+        let frame = std.bytes.Bytes.new()
+        put_frame(mut frame, packet.view_of(), true)
+        Ready { at, frame }
+    })
+    w.forget_old()
+    out
+}
+
+/// Terrain has no edits yet, so a dropped chunk comes back the same.
+fn World.forget_old(mut w: World) {
+    if w.order.len() <= MAX_LOADED { return }
+    let extra = w.order.len() - MAX_LOADED
+    for i in 0..extra {
+        let at = w.order[i]
+        let _ = w.light.remove_chunk(at.0.to_i32(), at.1.to_i32())
+        let _ = w.bodies.remove(chunk_key(at))
+    }
+    w.order = w.order.slice(extra, w.order.len())
+    if w.biomes.len() > MAX_LOADED * 2 { w.biomes.clear() }
+}
+
+/// Builds requested chunks until `requests` closes.
+pub fn generate(g: Generator, mut w: World, requests: std.sync.Channel<(i64, i64)>, ready: std.sync.Channel<Ready>) needs { std.tasks.Tasks } {
+    loop {
+        let first: Option<(i64, i64)> = try { .Some(requests.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(at) = first else { return }
+        let batch: Vec<(i64, i64)> = [at]
+        while batch.len() < BATCH {
+            if requests.try_recv() is .Ok(next) { batch.push(next) } else { break }
+        }
+        let built = w.build(g, batch)
+        while !built.is_empty() {
+            let one = try { built.pop()? } catch { NotFound { .. } => break }
+            let _ = ready.try_send(move one)
+        }
+        continue
+    }
+}
+
+/// Feet position on dry land near the origin, or on the sea without any nearby.
+pub fn Generator.spawn(g: Generator) -> (f64, f64, f64) {
+    for ring in 0..8i64 {
+        for dx in -ring..ring + 1 {
+            for dz in -ring..ring + 1 {
+                if dx != ring && dx != -ring && dz != ring && dz != -ring { continue }
+                let at = (dx * 4, dz * 4)
+                let columns = g.router.fill_chunk(at.0.to_i32(), at.1.to_i32())
+                // The column at 8, 8.
+                let y = HEIGHT
+                while y > 0 && (g.kinds[columns[y - 1 + 136 * HEIGHT].to_u64()] & KIND_AIR) != 0 { y -= 1 }
+                if y > 0 && (g.kinds[columns[y - 1 + 136 * HEIGHT].to_u64()] & KIND_LIQUID) == 0 {
+                    return (at.0.to_f64() * 16.0 + 8.5, y.to_f64() - 64.0, at.1.to_f64() * 16.0 + 8.5)
+                }
+            }
+        }
+    }
+    (8.5, 64.0, 8.5)
+}
+
+/// `biomes` are the registry ids by name.
+pub fn load_terrain(assets: str, data_file: str, seed: u64, biomes: Map<str, u64>, level_chunk: u64) -> (Generator, World) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let game = try {
+        bloodmoon_data.load(data_file)?
+    } catch {
+        bloodmoon_data.Bad { what } => fail Bad { why: "$data_file: $what" }
+        _ => ?
+    }
+    let kinds: Vec<u8> = Vec.with_capacity(game.data.states.len())
+    for s in game.data.states {
+        let liquid = (s.flags & (bloodmoon_data.FLAG_LIQUID | bloodmoon_data.FLAG_WATERLOGGED)) != 0
+        let kind: u8 = 0
+        if (s.flags & bloodmoon_data.FLAG_AIR) != 0 { kind = kind | KIND_AIR }
+        if liquid { kind = kind | KIND_LIQUID }
+        if liquid || (s.flags & bloodmoon_data.FLAG_SOLID) != 0 { kind = kind | KIND_MOTION }
+        kinds.push(kind)
+    }
+    let .Some(light) = solar.Solar.new(light_states(game.data), -64, SECTIONS, true) else {
+        fail Bad { why: "the light tables are invalid" }
+    }
+    let dir = "$assets/datapack/data/minecraft/worldgen"
+    let blocks = "$assets/blocks.json"
+    try {
+        let router = worldgen.Router.load(dir, "overworld", seed)?
+        let tree = worldgen.BiomeTree.load(dir, "$assets/multi_noise_biome_tree.json", "overworld")?
+        let surface = worldgen.Surface.load(dir, "overworld", blocks, tree.names, seed)?
+        let ids: Vec<u16> = []
+        for name in tree.names {
+            let short = if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() }
+            let .Some(id) = biomes.lookup(short) else { fail Bad { why: "no biome $name" } }
+            ids.push(id.to_u16())
+        }
+        let g = Generator { router, surface, tree, biome_ids: ids, kinds, level_chunk }
+        (g, World { light, biomes: Map.new(), bodies: Map.new(), order: [] })
+    } catch {
+        worldgen.DataError { what } => fail Bad { why: "terrain data: $what" }
+        std.json.Bad { .. } => fail Bad { why: "terrain data is not valid JSON" }
+        std.Malformed { .. } => fail Bad { why: "terrain data is not valid text" }
+        _ => ?
+    }
+}

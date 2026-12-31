@@ -1,0 +1,257 @@
+namespace bloodmoon_data
+
+pub struct Blocks {
+    pub properties: Vec<Property>
+    pub blocks: Vec<Block>
+    pub states: Vec<State>
+    pub shapes: Vec<Box3>
+    pub shape_lists: Vec<Vec<u16>>
+    pub sound_types: Vec<SoundType>
+}
+
+priv fn property_values(p: std.json.Value) -> Vec<str> fails { Bad } {
+    let at = "properties.json"
+    let kind = text(p, "type", at)?
+    let out: Vec<str> = []
+    if kind == "boolean" {
+        out.push("true")
+        out.push("false")
+    } else if kind == "int" {
+        for n in small(p, "min", at)?.to_u64()..=small(p, "max", at)?.to_u64() {
+            out.push("$n")
+        }
+    } else {
+        let values = field(p, "values", at)?
+        for i in 0..values.len() {
+            out.push(string(item(values, i, at)?, at)?)
+        }
+    }
+    out
+}
+
+/// Position of a list of shape ids in `lists`, adding it on first sight.
+priv fn shape_list(state: std.json.Value, key: str, shapes: u64, mut lists: Vec<Vec<u16>>, mut seen: Map<str, u16>) -> u16 fails { Bad } {
+    let at = "blocks.json shapes"
+    let ids = field(state, key, at)?
+    let list: Vec<u16> = []
+    let joined = ""
+    for i in 0..ids.len() {
+        let .Some(id) = item(ids, i, at)?.as_u64() else {
+            fail Bad { what: "$at: not a shape id" }
+        }
+        if id >= shapes || id > 65535 {
+            fail Bad { what: "$at: shape id out of range" }
+        }
+        list.push(id.to_u16())
+        joined.push("$id ")
+    }
+    if seen.lookup(joined) is .Some(index) {
+        return index
+    }
+    if lists.len() >= 65535 {
+        fail Bad { what: "$at: too many shape lists" }
+    }
+    let index = lists.len().to_u16()
+    lists.push(list)
+    seen.insert(joined, index)
+    index
+}
+
+priv fn corner(shape: std.json.Value, key: str, axis: u64) -> f64 fails { Bad } {
+    let at = "blocks.json shapes"
+    let .Some(x) = item(field(shape, key, at)?, axis, at)?.as_f64() else {
+        fail Bad { what: "$at: not a number" }
+    }
+    x
+}
+
+priv fn sound_id(v: std.json.Value, key: str, sounds: Map<str, u16>) -> u16 fails { Bad } {
+    let .Some(name) = opt_field(v, key) else {
+        return NONE
+    }
+    let text = string(name, "sound_types")?
+    let .Some(id) = sounds.lookup(text) else {
+        fail Bad { what: "sound_types: unknown sound $text" }
+    }
+    id
+}
+
+priv fn piston(name: str) -> u8 fails { Bad } {
+    if name == "PUSH_PULL" || name == "NORMAL" {
+        0
+    } else if name == "POPPED" || name == "DESTROY" {
+        1
+    } else if name == "BLOCK" {
+        2
+    } else if name == "IMMOVEABLE" || name == "IGNORE" {
+        3
+    } else if name == "PUSH" || name == "PUSH_ONLY" {
+        4
+    } else {
+        fail Bad { what: "blocks.json: unknown piston behavior $name" }
+    }
+}
+
+priv fn offset_type(name: str) -> u8 fails { Bad } {
+    if name == "xz" {
+        1
+    } else if name == "xyz" {
+        2
+    } else {
+        fail Bad { what: "blocks.json: unknown shape offset $name" }
+    }
+}
+
+pub fn gen_blocks(assets: str, sounds: Map<str, u16>) -> Blocks needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let at = "blocks.json"
+    let properties_json = read_json("$assets/properties.json")?
+    let properties: Vec<Property> = []
+    let property_ids: Map<i64, u16> = Map.new()
+    for i in 0..properties_json.len() {
+        let p = item(properties_json, i, "properties.json")?
+        let hash = int(p, "hash_key", "properties.json", -2147483648, 2147483647)?
+        property_ids.insert(hash, i.to_u16())
+        properties.push(Property { name: text(p, "serialized_name", "properties.json")?, values: property_values(p)? })
+    }
+
+    let root = read_json("$assets/blocks.json")?
+    let shapes_json = field(root, "shapes", at)?
+    let shapes: Vec<Box3> = []
+    for i in 0..shapes_json.len() {
+        let s = item(shapes_json, i, at)?
+        shapes.push(
+            Box3 {
+                min_x: corner(s, "min", 0)?,
+                min_y: corner(s, "min", 1)?,
+                min_z: corner(s, "min", 2)?,
+                max_x: corner(s, "max", 0)?,
+                max_y: corner(s, "max", 1)?,
+                max_z: corner(s, "max", 2)?,
+            },
+        )
+    }
+
+    let types_json = field(root, "sound_types", at)?
+    let sound_types: Vec<SoundType> = []
+    for i in 0..types_json.len() {
+        let t = item(types_json, i, at)?
+        let ids: Vec<u16> = []
+        for key in ["break_sound", "step_sound", "place_sound", "hit_sound", "fall_sound"] {
+            ids.push(sound_id(t, key, sounds)?)
+        }
+        sound_types.push(SoundType { name: text(t, "name", at)?, volume: float(t, "volume", at)?, pitch: float(t, "pitch", at)?, sounds: ids })
+    }
+
+    let blocks_json = field(root, "blocks", at)?
+    let blocks: Vec<Block> = []
+    let states: Vec<State> = []
+    let shape_lists: Vec<Vec<u16>> = []
+    let seen: Map<str, u16> = Map.new()
+    for i in 0..blocks_json.len() {
+        let b = item(blocks_json, i, at)?
+        let name = text(b, "name", at)?
+        if i >= NONE.to_u64() || short(b, "id", at)?.to_u64() != i {
+            fail Bad { what: "$at: $name: block ids are not in order" }
+        }
+        let hashes = field(b, "properties", at)?
+        let block_properties: Vec<u16> = []
+        for j in 0..hashes.len() {
+            let .Some(hash) = item(hashes, j, at)?.as_i64() else {
+                fail Bad { what: "$at: $name: bad property" }
+            }
+            let .Some(p) = property_ids.lookup(hash) else {
+                fail Bad { what: "$at: $name: unknown property" }
+            }
+            block_properties.push(p)
+        }
+
+        let states_json = field(b, "states", at)?
+        let count = states_json.len()
+        let first = states.len()
+        if count == 0 || first + count >= NONE.to_u64() {
+            fail Bad { what: "$at: $name: bad state count" }
+        }
+        // stride of the waterlogged property, 0 when the block has none
+        let stride: u64 = 1
+        let waterlogged: u64 = 0
+        let j = block_properties.len()
+        while j > 0 {
+            j -= 1
+            let p = block_properties[j].to_u64()
+            if properties[p].name == "waterlogged" {
+                waterlogged = stride
+            }
+            stride *= properties[p].values.len()
+            if stride > count {
+                fail Bad { what: "$at: $name: properties and states disagree" }
+            }
+        }
+        if stride != count {
+            fail Bad { what: "$at: $name: properties and states disagree" }
+        }
+
+        let block_flags = short(b, "block_flags", at)?
+        let block_sound = if opt_field(b, "sound_type") is .Some(_) { small(b, "sound_type", at)? } else { 255 }
+        for k in 0..count {
+            let s = item(states_json, k, at)?
+            if short(s, "id", at)?.to_u64() != first + k {
+                fail Bad { what: "$at: $name: state ids are not in order" }
+            }
+            let flags = block_flags | short(s, "state_flags", at)?
+            // the true value of a boolean property comes first
+            if waterlogged != 0 && (k / waterlogged) % 2 == 0 {
+                flags |= FLAG_WATERLOGGED
+            }
+            states.push(
+                State {
+                    block: i.to_u16(),
+                    flags,
+                    sides: small(s, "side_flags", at)?,
+                    luminance: small(s, "luminance", at)?,
+                    opacity: if opt_field(s, "opacity") is .Some(_) { small(s, "opacity", at)? } else { 0 },
+                    sound_type: if opt_field(s, "sound_type") is .Some(_) { small(s, "sound_type", at)? } else { block_sound },
+                    collision: shape_list(s, "collision_shapes", shapes.len(), mut shape_lists, mut seen)?,
+                    outline: shape_list(s, "outline_shapes", shapes.len(), mut shape_lists, mut seen)?,
+                },
+            )
+        }
+
+        let default_state = short(b, "default_state_id", at)?
+        let block = Block {
+            name: name,
+            first_state: first.to_u16(),
+            state_count: count.to_u16(),
+            default_state,
+            hardness: float(b, "hardness", at)?,
+            blast_resistance: float(b, "blast_resistance", at)?,
+            slipperiness: float(b, "slipperiness", at)?,
+            velocity_multiplier: float(b, "velocity_multiplier", at)?,
+            jump_velocity_multiplier: float(b, "jump_velocity_multiplier", at)?,
+            bounce_restitution: if opt_field(b, "bounce_restitution") is .Some(_) { float(b, "bounce_restitution", at)? } else { 0.0 },
+            fall_distance_reduction: if opt_field(b, "fall_distance_reduction") is .Some(_) { float(b, "fall_distance_reduction", at)? } else { 0.0 },
+            item_id: short(b, "item_id", at)?,
+            map_color: small(b, "map_color", at)?,
+            piston: piston(text(b, "piston_behavior", at)?)?,
+            block_entity_type: if opt_field(b, "block_entity_type") is .Some(_) { short(b, "block_entity_type", at)? } else { NONE },
+            flammable: false,
+            spread_chance: 0,
+            burn_chance: 0,
+            offset_type: 0,
+            max_horizontal_offset: 0.0,
+            max_vertical_offset: 0.0,
+            properties: block_properties,
+        }
+        if opt_field(b, "flammable") is .Some(f) {
+            block.flammable = true
+            block.spread_chance = small(f, "spread_chance", at)?.to_u32()
+            block.burn_chance = small(f, "burn_chance", at)?.to_u32()
+        }
+        if opt_field(b, "shape_offset") is .Some(o) {
+            block.offset_type = offset_type(text(o, "type", at)?)?
+            block.max_horizontal_offset = float(o, "max_horizontal", at)?
+            block.max_vertical_offset = float(o, "max_vertical", at)?
+        }
+        blocks.push(move block)
+    }
+    Blocks { properties, blocks, states, shapes, shape_lists, sound_types }
+}

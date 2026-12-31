@@ -1,0 +1,77 @@
+namespace worldgen
+
+// Compares against records written by the Rust dump helper, named by
+// WORLDGEN_DUMP: seed u64, chunk x and z i32, 98304 noise stage block ids u16,
+// 1536 biome ids, 98304 surface stage block ids u16, all little endian.
+// Without the variable nothing is compared.
+//
+// ~/.cache/bloodmoon-bench/worldgen1.sh writes the dump with the Rust code and runs this.
+
+const BLOCKS: u64 = 98304
+const BIOMES: u64 = 1536
+const RECORD: u64 = 394768
+
+fn number(bytes: [u8], at: u64, width: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..width {
+        v |= bytes[at + k].to_u64() << (k.to_u32() * 8)
+    }
+    v
+}
+
+test "noise stage, biomes and surface match the Rust dump" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("WORLDGEN_DUMP") is .Some(path) {
+            let bytes = std.sys.Fs.read(path)?
+            assert bytes.len() > 0 && bytes.len() % RECORD == 0
+            let tree = BiomeTree.load(data_dir(), "${assets_dir()}/multi_noise_biome_tree.json", "overworld")?
+            let records = bytes.len() / RECORD
+            let router = Router.load(data_dir(), "overworld", number(bytes.view_of(), 0, 8))?
+            let loaded = number(bytes.view_of(), 0, 8)
+            let blocks_file = "${assets_dir()}/blocks.json"
+            let surface = Surface.load(data_dir(), "overworld", blocks_file, tree.names, loaded)?
+            let bad_chunks: u64 = 0
+            for r in 0..records {
+                let base = r * RECORD
+                let seed = number(bytes.view_of(), base, 8)
+                if seed != loaded {
+                    router = Router.load(data_dir(), "overworld", seed)?
+                    surface = Surface.load(data_dir(), "overworld", blocks_file, tree.names, seed)?
+                    loaded = seed
+                }
+                let cx = number(bytes.view_of(), base + 8, 4).to_u32().to_i32()
+                let cz = number(bytes.view_of(), base + 12, 4).to_u32().to_i32()
+                let blocks = router.fill_chunk(cx, cz)
+                let biomes = router.fill_biomes(tree, cx, cz)
+                let wrong_blocks: u64 = 0
+                for k in 0..BLOCKS {
+                    if blocks[k].to_u64() != number(bytes.view_of(), base + 16 + k * 2, 2) {
+                        wrong_blocks += 1
+                    }
+                }
+                let wrong_biomes: u64 = 0
+                for k in 0..BIOMES {
+                    if biomes[k] != bytes[base + 16 + BLOCKS * 2 + k] {
+                        wrong_biomes += 1
+                    }
+                }
+                router.build_surface(surface, tree, cx, cz, mut blocks)
+                let surface_at = base + 16 + BLOCKS * 2 + BIOMES
+                let wrong_surface: u64 = 0
+                for k in 0..BLOCKS {
+                    if blocks[k].to_u64() != number(bytes.view_of(), surface_at + k * 2, 2) {
+                        wrong_surface += 1
+                    }
+                }
+                if wrong_blocks + wrong_biomes + wrong_surface > 0 {
+                    bad_chunks += 1
+                    let _ = dbg("seed $seed chunk $cx $cz: $wrong_blocks blocks, $wrong_biomes biomes, $wrong_surface surface blocks differ")
+                }
+            }
+            let _ = dbg("$records chunks compared, $bad_chunks differ")
+            assert bad_chunks == 0
+        } else {
+            let _ = dbg("WORLDGEN_DUMP is not set, nothing compared")
+        }
+    }
+}

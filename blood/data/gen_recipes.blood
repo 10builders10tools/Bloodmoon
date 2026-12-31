@@ -1,0 +1,222 @@
+namespace bloodmoon_data
+
+priv fn ingredient(v: std.json.Value, slot: str, at: str) -> Ingredient fails { Bad } {
+    let options: Vec<str> = []
+    if v.is_array() {
+        for i in 0..v.len() {
+            options.push(string(item(v, i, at)?, at)?)
+        }
+    } else {
+        options.push(string(v, at)?)
+    }
+    Ingredient { slot: slot.clone(), options }
+}
+
+/// The ingredient fields of each kind that names them.
+priv fn slots(kind: str) -> Vec<str> {
+    let names = if kind == "stonecutting" || kind == "blasting" || kind == "campfire_cooking" || kind == "smelting" || kind == "smoking" {
+        "ingredient"
+    } else if kind == "smithing_transform" || kind == "smithing_trim" {
+        "template base addition"
+    } else if kind == "crafting_transmute" {
+        "input material"
+    } else if kind == "crafting_dye" || kind == "crafting_special_firework_star_fade" {
+        "target dye"
+    } else if kind == "crafting_imbue" || kind == "crafting_special_bookcloning" {
+        "source material"
+    } else if kind == "crafting_special_shielddecoration" {
+        "banner target"
+    } else if kind == "crafting_special_bannerduplicate" {
+        "banner"
+    } else if kind == "crafting_special_firework_rocket" {
+        "shell fuel star"
+    } else if kind == "crafting_special_firework_star" {
+        "trail twinkle fuel dye"
+    } else if kind == "crafting_special_mapextending" {
+        "map material"
+    } else {
+        ""
+    }
+    let out: Vec<str> = []
+    for name in names.split(" ") {
+        if !name.is_empty() {
+            out.push(name.clone())
+        }
+    }
+    out
+}
+
+/// Drops the empty border of a shaped pattern, as vanilla does.
+pub fn shrink(rows: [str]) -> Vec<str> fails { Bad } {
+    let top: u64 = rows.len()
+    let bottom: u64 = 0
+    let left: u64 = 64
+    let right: u64 = 0
+    for r in 0..rows.len() {
+        if rows[r].len() > 64 {
+            fail Bad { what: "recipe pattern row too long" }
+        }
+        for c in 0..rows[r].len() {
+            if rows[r].byte(c) != ' ' {
+                top = std.num.min(top, r)
+                bottom = r
+                left = std.num.min(left, c)
+                right = std.num.max(right, c)
+            }
+        }
+    }
+    if top == rows.len() {
+        fail Bad { what: "recipe pattern has no ingredients" }
+    }
+    let out: Vec<str> = []
+    for r in top..=bottom {
+        if right >= rows[r].len() || !rows[r].is_char_boundary(left) || !rows[r].is_char_boundary(right + 1) {
+            fail Bad { what: "recipe pattern rows differ" }
+        }
+        out.push(rows[r][left..right + 1].clone())
+    }
+    out
+}
+
+/// `.None` for recipe types the Rust server skips.
+priv fn recipe(id: str, v: std.json.Value) -> Option<Recipe> fails { Bad } {
+    let at = "recipe $id"
+    let kind = strip(text(v, "type", at)?)
+    let index: u64 = RECIPE_KINDS.len()
+    for i in 0..RECIPE_KINDS.len() {
+        if RECIPE_KINDS[i] == kind {
+            index = i
+        }
+    }
+    if index == RECIPE_KINDS.len() {
+        return .None
+    }
+    let out = Recipe {
+        id: id.clone(),
+        kind: index.to_u8(),
+        category: "",
+        group: "",
+        show_notification: true,
+        pattern: [],
+        ingredients: [],
+        result: "minecraft:air",
+        result_count: 1,
+        result_effects: [],
+        cooking_time: 0,
+        experience: 0.0,
+        min: 0,
+        max: 0,
+        add_material_count_to_result: false,
+        trim_pattern: "",
+    }
+    let cooking = kind == "blasting" || kind == "campfire_cooking" || kind == "smelting" || kind == "smoking"
+    if cooking || kind == "crafting_shaped" || kind == "crafting_shapeless" || kind == "crafting_transmute" || kind == "crafting_decorated_pot" {
+        out.category = if opt_field(v, "category") is .Some(_) { text(v, "category", at)? } else { "misc" }
+    }
+    // the Rust tables keep no group for the other kinds
+    if cooking || kind == "stonecutting" || kind == "crafting_shaped" || kind == "crafting_shapeless" || kind == "crafting_transmute" {
+        out.group = if opt_field(v, "group") is .Some(_) { text(v, "group", at)? } else { "" }
+    }
+    if cooking {
+        out.cooking_time = if opt_field(v, "cookingtime") is .Some(_) {
+            int(v, "cookingtime", at, 0, 2147483647)?.to_i32()
+        } else if kind == "smelting" {
+            200
+        } else {
+            100
+        }
+        out.experience = float(v, "experience", at)?
+    }
+    for slot in slots(kind) {
+        out.ingredients.push(ingredient(field(v, slot, at)?, slot, at)?)
+    }
+    if kind == "crafting_shaped" {
+        if opt_field(v, "show_notification") is .Some(_) {
+            out.show_notification = flag(v, "show_notification", at)?
+        }
+        let key = field(v, "key", at)?
+        for symbol in sorted_keys(key, at)? {
+            out.ingredients.push(ingredient(field(key, symbol, at)?, symbol, at)?)
+        }
+        let rows = field(v, "pattern", at)?
+        let pattern: Vec<str> = []
+        for i in 0..rows.len() {
+            pattern.push(string(item(rows, i, at)?, at)?)
+        }
+        out.pattern = shrink(pattern)?
+    } else if kind == "crafting_shapeless" {
+        let list = field(v, "ingredients", at)?
+        for i in 0..list.len() {
+            out.ingredients.push(ingredient(item(list, i, at)?, "", at)?)
+        }
+    } else if kind == "crafting_special_firework_star" {
+        let shapes = field(v, "shapes", at)?
+        for shape in sorted_keys(shapes, at)? {
+            out.ingredients.push(ingredient(field(shapes, shape, at)?, "shape:$shape", at)?)
+        }
+    } else if kind == "crafting_transmute" {
+        out.min = 1
+        out.max = 1
+        if opt_field(v, "material_count") is .Some(_) {
+            bounds(v, "material_count", 1, 8, mut out, at)?
+        }
+        if opt_field(v, "add_material_count_to_result") is .Some(_) {
+            out.add_material_count_to_result = flag(v, "add_material_count_to_result", at)?
+        }
+    } else if kind == "crafting_special_bookcloning" {
+        out.max = 1
+        if opt_field(v, "allowed_generations") is .Some(_) {
+            bounds(v, "allowed_generations", 0, 2, mut out, at)?
+        }
+    } else if kind == "smithing_trim" {
+        out.trim_pattern = text(v, "pattern", at)?
+    }
+    if kind != "crafting_decorated_pot" && opt_field(v, "result") is .Some(result) {
+        if opt_field(result, "id") is .Some(_) {
+            out.result = text(result, "id", at)?
+        }
+        if opt_field(result, "count") is .Some(_) {
+            out.result_count = small(result, "count", at)?
+        }
+        if opt_field(result, "components") is .Some(parts) {
+            for name in sorted_keys(parts, at)? {
+                if name != "minecraft:suspicious_stew_effects" {
+                    fail Bad { what: "$at: unsupported result component $name" }
+                }
+                let effects = field(parts, name, at)?
+                for i in 0..effects.len() {
+                    let e = item(effects, i, at)?
+                    let duration = if opt_field(e, "duration") is .Some(_) { int(e, "duration", at, 0, 2147483647)?.to_i32() } else { 160 }
+                    out.result_effects.push(StewEffect { effect: text(e, "id", at)?, duration })
+                }
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// A number or `{ "min", "max" }`.
+priv fn bounds(v: std.json.Value, key: str, low: i32, high: i32, mut out: Recipe, at: str) fails { Bad } {
+    let x = field(v, key, at)?
+    if x.is_number() {
+        out.min = int(v, key, at, 0, 255)?.to_i32()
+        out.max = out.min
+    } else {
+        out.min = if opt_field(x, "min") is .Some(_) { int(x, "min", at, 0, 255)?.to_i32() } else { low }
+        out.max = if opt_field(x, "max") is .Some(_) { int(x, "max", at, 0, 255)?.to_i32() } else { high }
+    }
+}
+
+pub fn gen_recipes(assets: str) -> Vec<Recipe> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let dir = "$assets/datapack/data/minecraft/recipe"
+    let names = json_files(dir)?
+    // the Rust maps order by recipe id, not by file name
+    names.sort()
+    let out: Vec<Recipe> = []
+    for name in names {
+        if recipe("minecraft:$name", read_json("$dir/$name.json")?)? is .Some(r) {
+            out.push(r.clone())
+        }
+    }
+    out
+}

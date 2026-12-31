@@ -1,0 +1,5 @@
+Package {
+    name: "solar"
+    entry: "solar.main"
+    caps: [.Env, .Fs, .Stdio]
+}

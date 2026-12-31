@@ -1,0 +1,363 @@
+namespace worldgen
+
+// Perlin noise and octave stacks, mirroring crates/pumpkin-util/src/noise/perlin.rs.
+// The float operation order must match it bit for bit.
+
+const GRADIENTS: [f32; 48] = [
+    1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, -1.0, 0.0, -1.0, -1.0, 0.0,
+    1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, -1.0, 0.0, -1.0,
+    0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, -1.0, 0.0, -1.0, -1.0,
+    1.0, 1.0, 0.0, 0.0, -1.0, 1.0, -1.0, 1.0, 0.0, 0.0, -1.0, -1.0,
+]
+
+const ROUND_OFF: f64 = 33554432.0
+// The largest f64 below 2^24, which Rust spells as 0x416FFFFFFFFFFFFF.
+const HALF_ROUND_OFF: u64 = 4715268809856909311
+const SHIFT_UP_EPSILON: u64 = 4502148214576644096
+const INPUT_FACTOR: f64 = 1.0181268882175227
+const STANDARD_DEVIATION: f64 = 0.2702247831245211
+const TARGET_DEVIATION: f64 = 0.3333333333333333
+
+/// A volume of sample points, mirroring DensityVolume.
+@derive(Copy, Eq)
+pub struct Volume {
+    sx: u64, sy: u64, sz: u64,
+    mx: i32, my: i32, mz: i32,
+    px: i32, py: i32, pz: i32,
+}
+
+pub fn Volume.len(v: Volume) -> u64 { v.sx * v.sy * v.sz }
+pub fn Volume.index(v: Volume, x: u64, y: u64, z: u64) -> u64 { y + (x + z * v.sx) * v.sy }
+pub fn Volume.block_x(v: Volume, x: u64) -> i32 { v.mx + x.to_i32() * v.px }
+pub fn Volume.block_y(v: Volume, y: u64) -> i32 { v.my + y.to_i32() * v.py }
+pub fn Volume.block_z(v: Volume, z: u64) -> i32 { v.mz + z.to_i32() * v.pz }
+
+pub fn Volume.index_of_block(v: Volume, x: i32, y: i32, z: i32) -> Option<u64> {
+    let rx = x - v.mx
+    let ry = y - v.my
+    let rz = z - v.mz
+    if rx < 0 || ry < 0 || rz < 0 {
+        return .None
+    }
+    if rx >= v.sx.to_i32() * v.px || ry >= v.sy.to_i32() * v.py || rz >= v.sz.to_i32() * v.pz {
+        return .None
+    }
+    if rx % v.px != 0 || ry % v.py != 0 || rz % v.pz != 0 {
+        return .None
+    }
+    .Some(v.index((rx / v.px).to_u64(), (ry / v.py).to_u64(), (rz / v.pz).to_u64()))
+}
+
+pub struct Perlin { perms: Vec<u8>, ox: f64, oy: f64, oz: f64 }
+
+pub fn Perlin.new(mut r: Xoroshiro) -> Perlin {
+    let ox = r.next_f64() * 256.0
+    let oy = r.next_f64() * 256.0
+    let oz = r.next_f64() * 256.0
+    let perms = Vec.with_capacity<u8>(256)
+    for i in 0..256 {
+        perms.push(i.to_u8())
+    }
+    for i in 0..256 {
+        let n: u64 = i
+        let other = r.next_bounded((256 - n).to_i32()).to_u64() + n
+        let a = perms[n]
+        perms[n] = perms[other]
+        perms[other] = a
+    }
+    Perlin { perms, ox, oy, oz }
+}
+
+@inline(always)
+fn floor_to_i32(x: f64) -> i32 {
+    let t = x.to_i32()
+    if x < t.to_f64() && t != std.i32.MIN { t - 1 } else { t }
+}
+
+@inline(always)
+fn wrap(x: f64) -> f64 {
+    let half = std.f64.from_bits(HALF_ROUND_OFF)
+    if x >= -half && x < half {
+        x
+    } else {
+        x - std.f64.floor(x / ROUND_OFF + 0.5) * ROUND_OFF
+    }
+}
+
+@inline(always)
+fn smoothstep(x: f32) -> f32 { x * x * x * (x * (x * 6.0 - 15.0) + 10.0) }
+
+@inline(always)
+pub fn lerp(d: f32, a: f32, b: f32) -> f32 { a + d * (b - a) }
+
+@derive(Copy)
+struct Corner { xz: f32, y: f32 }
+
+@derive(Copy)
+struct Corners {
+    c000: Corner, c100: Corner, c010: Corner, c110: Corner,
+    c001: Corner, c101: Corner, c011: Corner, c111: Corner,
+}
+
+@inline(always)
+fn permute(p: [u8], x: i32) -> i32 { p[(x & 255).to_u64()].to_i32() }
+
+@inline(always)
+fn corner(p: [u8], x: i32, rx: f32, rz: f32) -> Corner {
+    let g = (permute(p, x) & 15).to_u64() * 3
+    Corner { xz: GRADIENTS[g] * rx + GRADIENTS[g + 2] * rz, y: GRADIENTS[g + 1] }
+}
+
+fn corners(p: [u8], x0: i32, x1: i32, fy: i32, fz: i32, rx: f32, rz: f32) -> Corners {
+    let xy00 = permute(p, x0 + fy)
+    let xy01 = permute(p, x0 + fy + 1)
+    let xy10 = permute(p, x1 + fy)
+    let xy11 = permute(p, x1 + fy + 1)
+    Corners {
+        c000: corner(p, xy00 + fz, rx, rz),
+        c100: corner(p, xy10 + fz, rx - 1.0, rz),
+        c010: corner(p, xy01 + fz, rx, rz),
+        c110: corner(p, xy11 + fz, rx - 1.0, rz),
+        c001: corner(p, xy00 + fz + 1, rx, rz - 1.0),
+        c101: corner(p, xy10 + fz + 1, rx - 1.0, rz - 1.0),
+        c011: corner(p, xy01 + fz + 1, rx, rz - 1.0),
+        c111: corner(p, xy11 + fz + 1, rx - 1.0, rz - 1.0),
+    }
+}
+
+@inline(always)
+fn blend(c: Corners, ax: f32, ay: f32, az: f32, ry: f32) -> f32 {
+    let down = ry - 1.0
+    let near = lerp(
+        ay,
+        lerp(ax, c.c000.xz + c.c000.y * ry, c.c100.xz + c.c100.y * ry),
+        lerp(ax, c.c010.xz + c.c010.y * down, c.c110.xz + c.c110.y * down),
+    )
+    let far = lerp(
+        ay,
+        lerp(ax, c.c001.xz + c.c001.y * ry, c.c101.xz + c.c101.y * ry),
+        lerp(ax, c.c011.xz + c.c011.y * down, c.c111.xz + c.c111.y * down),
+    )
+    lerp(az, near, far)
+}
+
+/// One octave. A positive `fudge` makes it the smeared variant.
+pub struct Layer { noise: Perlin, frequency: f64, amplitude: f32, fudge: f64 = 0.0 }
+
+// The y used for the gradient dot products.
+@inline(always)
+fn fudged(original: f64, relative: f64, fudge: f64) -> f32 {
+    if fudge == 0.0 {
+        return relative.to_f32()
+    }
+    let limit = if original >= 0.0 && original < relative { original } else { relative }
+    let steps = floor_to_i32(limit / fudge + std.f64.from_bits(SHIFT_UP_EPSILON))
+    (relative - steps.to_f64() * fudge).to_f32()
+}
+
+fn Layer.get(l: Layer, x: f64, original: f64, z: f64) -> f32 {
+    let p: [u8] = l.noise.perms.view_of()
+    let wx = wrap(x) + l.noise.ox
+    let wy = wrap(original) + l.noise.oy
+    let wz = wrap(z) + l.noise.oz
+    let fx = floor_to_i32(wx)
+    let fy = floor_to_i32(wy)
+    let fz = floor_to_i32(wz)
+    let rx = (wx - fx.to_f64()).to_f32()
+    let relative = wy - fy.to_f64()
+    let rz = (wz - fz.to_f64()).to_f32()
+    let c = corners(p, permute(p, fx), permute(p, fx + 1), fy, fz, rx, rz)
+    blend(c, smoothstep(rx), smoothstep(relative.to_f32()), smoothstep(rz), fudged(original, relative, l.fudge))
+}
+
+fn Layer.add(l: Layer, v: Volume, xz_scale: f64, y_scale: f64, amplitude: f32, mut out: [f32]) {
+    let p: [u8] = l.noise.perms.view_of()
+    // A flat plain layer repeats one value down each column.
+    let flat = l.fudge == 0.0 && y_scale == 0.0 && v.sy > 1
+    let flat_floor = floor_to_i32(l.noise.oy)
+    let flat_relative = (l.noise.oy - flat_floor.to_f64()).to_f32()
+    let flat_alpha = smoothstep(flat_relative)
+    let index: u64 = 0
+    for iz in 0..v.sz {
+        let z = wrap(v.block_z(iz).to_f64() * xz_scale) + l.noise.oz
+        let fz = floor_to_i32(z)
+        let rz = (z - fz.to_f64()).to_f32()
+        let az = smoothstep(rz)
+        for ix in 0..v.sx {
+            let x = wrap(v.block_x(ix).to_f64() * xz_scale) + l.noise.ox
+            let fx = floor_to_i32(x)
+            let rx = (x - fx.to_f64()).to_f32()
+            let x0 = permute(p, fx)
+            let x1 = permute(p, fx + 1)
+            let ax = smoothstep(rx)
+            if flat {
+                let c = corners(p, x0, x1, flat_floor, fz, rx, rz)
+                let value = amplitude * blend(c, ax, flat_alpha, az, flat_relative)
+                add_each(mut out[index..index + v.sy], value)
+                index += v.sy
+                continue
+            }
+            let last = floor_to_i32(wrap(v.block_y(0).to_f64() * y_scale) + l.noise.oy)
+            let c = corners(p, x0, x1, last, fz, rx, rz)
+            for iy in 0..v.sy {
+                let original = v.block_y(iy).to_f64() * y_scale
+                let y = wrap(original) + l.noise.oy
+                let fy = floor_to_i32(y)
+                let relative = y - fy.to_f64()
+                if last != fy {
+                    c = corners(p, x0, x1, fy, fz, rx, rz)
+                    last = fy
+                }
+                out[index] = out[index] + amplitude * blend(c, ax, smoothstep(relative.to_f32()), az, fudged(original, relative, l.fudge))
+                index += 1
+            }
+        }
+    }
+}
+
+fn add_each(mut column: [f32], value: f32) {
+    for slot in mut column {
+        slot += value
+    }
+}
+
+pub fn stack_get(layers: [Layer], x: f64, y: f64, z: f64) -> f32 {
+    let value: f32 = 0.0
+    for l in layers {
+        let f = l.frequency
+        value += l.amplitude * l.get(x * f, y * f, z * f)
+    }
+    value
+}
+
+/// Adds the stack to `out`, which holds one value per point of `v`.
+pub fn stack_add(layers: [Layer], v: Volume, xz_scale: f64, y_scale: f64, amplitude: f32, mut out: [f32]) {
+    for l in layers {
+        l.add(v, xz_scale * l.frequency, y_scale * l.frequency, amplitude * l.amplitude, mut out)
+    }
+}
+
+pub struct NormalNoise { layers: Vec<Layer>, max: f32 }
+
+struct Octave { index: i64, frequency: f64, amplitude: f64 }
+
+fn pow2(n: i64) -> f64 {
+    let v = 1.0
+    if n >= 0 {
+        for _ in 0..n {
+            v *= 2.0
+        }
+    } else {
+        for _ in 0..0 - n {
+            v *= 0.5
+        }
+    }
+    v
+}
+
+fn build_octaves(base: i64, base_amplitude: f64, modifiers: [f64]) -> Vec<Octave> {
+    let n = modifiers.len().to_i64()
+    let frequency = pow2(base)
+    let amplitude = base_amplitude * (pow2(n - 1) / (pow2(n) - 1.0))
+    let out: Vec<Octave> = []
+    for i in 0..modifiers.len() {
+        if modifiers[i] != 0.0 {
+            out.push(Octave { index: base + i.to_i64(), frequency, amplitude: amplitude * modifiers[i] })
+        }
+        frequency *= 2.0
+        amplitude *= 0.5
+    }
+    out
+}
+
+fn amplitude_sum(octaves: [Octave]) -> f64 {
+    let sum = 0.0
+    for o in octaves {
+        sum += o.amplitude.abs()
+    }
+    sum
+}
+
+fn normalization(target: f64, octaves: [Octave]) -> f64 {
+    let variance = 0.0
+    for o in octaves {
+        let d = STANDARD_DEVIATION * o.amplitude.abs()
+        variance += d * d
+    }
+    let deviation = std.f64.sqrt(variance)
+    if deviation == 0.0 {
+        0.0
+    } else {
+        target * TARGET_DEVIATION / (deviation * std.f64.sqrt(2.0))
+    }
+}
+
+fn parity_base_amplitude(base: i64, modifiers: [f64]) -> f64 {
+    let octaves = build_octaves(base, 1.0, modifiers)
+    let factor = normalization(amplitude_sum(octaves.view_of()), octaves.view_of())
+    if factor == 0.0 {
+        return 1.0
+    }
+    let low: i64 = -1
+    let high: i64 = 0
+    for i in 0..modifiers.len() {
+        if modifiers[i] != 0.0 {
+            if low < 0 {
+                low = i.to_i64()
+            }
+            high = i.to_i64()
+        }
+    }
+    let expected = 0.1 * (1.0 + 1.0 / (high - low + 1).to_f64())
+    0.5 * TARGET_DEVIATION / expected / factor
+}
+
+/// The modern double Perlin noise. Legacy random sources are not supported.
+pub fn NormalNoise.new(mut r: Xoroshiro, first_octave: i64, modifiers: [f64]) -> NormalNoise {
+    let octaves = build_octaves(first_octave, parity_base_amplitude(first_octave, modifiers), modifiers)
+    let target = amplitude_sum(octaves.view_of())
+    let factor = normalization(target, octaves.view_of())
+    let first = r.next_splitter()
+    let second = r.next_splitter()
+    let layers: Vec<Layer> = []
+    for o in octaves {
+        let name = "octave_${o.index}"
+        let amplitude = (factor * o.amplitude).to_f32()
+        let a = first.split_string(name)
+        layers.push(Layer { noise: Perlin.new(mut a), frequency: o.frequency, amplitude })
+        let b = second.split_string(name)
+        layers.push(Layer { noise: Perlin.new(mut b), frequency: o.frequency * INPUT_FACTOR, amplitude })
+    }
+    NormalNoise { layers, max: (target * TARGET_DEVIATION * 6.0).to_f32() }
+}
+
+pub fn NormalNoise.get(n: NormalNoise, x: f64, y: f64, z: f64) -> f32 {
+    stack_get(n.layers.view_of(), x, y, z)
+}
+
+/// The smeared octaves of old_blended_noise, mirroring create_fbm.
+pub fn blended_octaves(mut r: Xoroshiro, first_octave: i64, smear: f64, value_factor: f64) -> Vec<Layer> {
+    let octaves = 1 - first_octave
+    let factor = 1.0
+    let value = value_factor / (pow2(octaves) - 1.0)
+    let layers: Vec<Layer> = []
+    for _ in 0..octaves {
+        layers.push(Layer { noise: Perlin.new(mut r), frequency: factor, amplitude: value.to_f32(), fudge: smear * factor })
+        factor /= 2.0
+        value *= 2.0
+    }
+    layers
+}
+
+pub fn blended_max(first_octave: i64, smear: f64, value_factor: f64) -> f32 {
+    let octaves = 1 - first_octave
+    let factor = 1.0
+    let value = value_factor / (pow2(octaves) - 1.0)
+    let range: f32 = 0.0
+    for _ in 0..octaves {
+        range += ((smear * factor).abs() + 2.0).to_f32() * value.to_f32()
+        factor /= 2.0
+        value *= 2.0
+    }
+    range
+}

@@ -1,0 +1,235 @@
+namespace server
+
+fn bytes(list: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(list)
+    out
+}
+
+fn same(got: [u8], want: [u8]) -> bool {
+    std.bytes.cmp(got, want) == .Equal
+}
+
+fn varint_of(list: [u8]) -> u64 fails { Bad } {
+    let r = std.bytes.Reader.new(list)
+    read_varint(mut r)?
+}
+
+fn rejected(list: [u8], compressed: bool) -> bool {
+    let inbox = bytes(list)
+    try {
+        let _ = take_frame(mut inbox, compressed, 1000)?
+        false
+    } catch {
+        Bad { .. } => true,
+    }
+}
+
+// Byte values from the Rust protocol crate's VarInt tests and the protocol documentation.
+test "VarInt known bytes" {
+    let pairs: [(u64, Vec<u8>); 5] = [
+        (0, [0x00]), (255, [0xFF, 0x01]), (25565, [0xDD, 0xC7, 0x01]),
+        (2147483647, [0xFF, 0xFF, 0xFF, 0xFF, 0x07]), (4294967295, [0xFF, 0xFF, 0xFF, 0xFF, 0x0F]),
+    ]
+    for i in 0..5 {
+        let value = pairs[i].0
+        let out = std.bytes.Bytes.new()
+        put_varint(mut out, value)
+        assert same(out.view_of(), pairs[i].1)
+        assert varint_of(out.view_of())? == value
+        assert varint_len(value) == out.len()
+    }
+}
+
+test "VarInt overflow is rejected" {
+    let list: Vec<u8> = [0x80, 0x80, 0x80, 0x80, 0x10]
+    let failed = try {
+        let _ = varint_of(list)?
+        false
+    } catch {
+        Bad { .. } => true,
+    }
+    assert failed
+}
+
+test "split and joined frames" {
+    let inbox = bytes([0x03, 0x01, 0x02])
+    assert take_frame(mut inbox, false, 100)? is .None
+    inbox.push_bytes(bytes([0x03, 0x02, 0x07]).view_of())
+    let .Some(first) = take_frame(mut inbox, false, 100)? else { fail Bad { why: "no first frame" } }
+    assert same(first.view_of(), bytes([0x01, 0x02, 0x03]).view_of())
+    assert take_frame(mut inbox, false, 100)? is .None
+    inbox.push_byte(0x08)
+    let .Some(second) = take_frame(mut inbox, false, 100)? else { fail Bad { why: "no second frame" } }
+    assert same(second.view_of(), bytes([0x07, 0x08]).view_of())
+    assert inbox.is_empty()
+}
+
+test "compressed frames" {
+    let small = bytes([0x05, 0x01])
+    let out = std.bytes.Bytes.new()
+    put_frame(mut out, small.view_of(), true)
+    assert same(out.view_of(), bytes([0x03, 0x00, 0x05, 0x01]).view_of())
+    let big = std.bytes.Bytes.new()
+    for i in 0..1000 { big.push_byte((i % 251).to_u8()) }
+    put_frame(mut out, big.view_of(), true)
+    let .Some(first) = take_frame(mut out, true, 2000)? else { fail Bad { why: "no small frame" } }
+    assert same(first.view_of(), small.view_of())
+    let .Some(second) = take_frame(mut out, true, 2000)? else { fail Bad { why: "no big frame" } }
+    assert same(second.view_of(), big.view_of())
+}
+
+test "malformed frames are refused" {
+    assert rejected(bytes([0x00]).view_of(), false)
+    assert rejected(bytes([0xFF, 0xFF, 0xFF]).view_of(), false)
+    // Over the limit of 1000 before the data has arrived.
+    assert rejected(bytes([0xD0, 0x0F]).view_of(), false)
+    // Claims 500 uncompressed bytes of something that is not zlib.
+    assert rejected(bytes([0x04, 0xF4, 0x03, 0x01, 0x02]).view_of(), true)
+    // Compressed below the threshold.
+    assert rejected(bytes([0x04, 0x05, 0x01, 0x02, 0x03]).view_of(), true)
+    // Claims more than the limit.
+    assert rejected(bytes([0x03, 0xD0, 0x0F, 0x00]).view_of(), true)
+}
+
+// Expected values from the Rust server's offline_uuid test.
+test "offline UUIDs match vanilla" {
+    let notch: [u8; 16] = [0xb5, 0x0a, 0xd3, 0x85, 0x82, 0x9d, 0x31, 0x41, 0xa2, 0x16, 0x7e, 0x7d, 0x75, 0x39, 0xba, 0x7f]
+    let jeb: [u8; 16] = [0xa7, 0x62, 0xf5, 0x60, 0x4f, 0xce, 0x32, 0x36, 0x81, 0x2a, 0xb8, 0x0e, 0xff, 0xf0, 0xb6, 0x2b]
+    assert same(offline_uuid("Notch"), notch)
+    assert same(offline_uuid("jeb_"), jeb)
+}
+
+test "JSON becomes network NBT" {
+    let json = std.json.Doc.new()
+    parse(mut json, std.bytes.of_str(r#"{"a":1,"b":1.0,"c":[2,"x"],"d":true}"#), "test")?
+    let out = std.bytes.Bytes.new()
+    put_nbt(mut out, json.root())
+    let want = bytes([
+        10,
+        3, 0, 1, 'a', 0, 0, 0, 1,
+        6, 0, 1, 'b', 0x3F, 0xF0, 0, 0, 0, 0, 0, 0,
+        9, 0, 1, 'c', 10, 0, 0, 0, 2,
+        3, 0, 0, 0, 0, 0, 2, 0,
+        8, 0, 0, 0, 1, 'x', 0,
+        1, 0, 1, 'd', 1,
+        0,
+    ])
+    assert same(out.view_of(), want.view_of())
+}
+
+/// The ids `packets.json` had when these tests were written.
+fn test_assets() -> Assets {
+    let ids = Ids {
+        in_intention: 0, in_status_request: 0, in_ping_request: 1, in_hello: 0, in_login_acknowledged: 3,
+        in_select_known_packs: 7, in_finish_configuration: 3, in_keep_alive: 28, in_move_pos: 30, in_move_pos_rot: 31,
+        status_response: 0, pong_response: 1, login_disconnect: 0, login_finished: 2, setup_compression: 3,
+        config_custom_payload: 1, config_disconnect: 2, finish_configuration: 3, registry_data: 7,
+        update_enabled_features: 13, update_tags: 14, select_known_packs: 15, play_disconnect: 33, play_login: 51,
+        player_position: 74, game_event: 40, chunk_cache_center: 97, chunk_batch_start: 13, chunk_batch_finished: 12,
+        level_chunk: 47, forget_chunk: 39, play_keep_alive: 46, player_abilities: 68,
+    }
+    Assets { ids, protocol: 779, version: "26.4.1", config: std.bytes.Bytes.new(), dimension_type: 0, biomes: Map.new(), spawn: (0.5, 64.0, 0.5) }
+}
+
+/// Stands in for the generator: every requested chunk is ready at once.
+fn build_all(mut v: View) {
+    let wanted = std.mem.take(mut v.wanted)
+    for at in wanted { v.add(Ready { at, frame: bytes([1]) }) }
+}
+
+/// Handshake for `next`, protocol 779, address "a", port 1.
+fn handshake_bytes(next: u8) -> std.bytes.Bytes {
+    bytes([0x08, 0x00, 0x8B, 0x06, 0x01, 'a', 0x00, 0x01, next])
+}
+
+test "status and ping, one byte at a time" {
+    let assets = test_assets()
+    let c = Conn.new(0)
+    let input = handshake_bytes(1)
+    input.push_bytes(bytes([0x01, 0x00, 0x09, 0x01, 1, 2, 3, 4, 5, 6, 7, 8]).view_of())
+    for b in input.view_of() {
+        c.inbox.push_byte(b)
+        receive(mut c, assets, 0, 0)?
+    }
+    assert c.closing
+    let out = c.outbox
+    let .Some(status) = take_frame(mut out, false, 1000)? else { fail Bad { why: "no status" } }
+    let want = std.bytes.of_str(status_json(assets, 0))
+    assert same(status.view_of()[2..status.len()], want)
+    assert same(out.view_of(), bytes([0x09, 0x01, 1, 2, 3, 4, 5, 6, 7, 8]).view_of())
+}
+
+test "login, configuration and join" {
+    let assets = test_assets()
+    let c = Conn.new(0)
+    let input = handshake_bytes(2)
+    input.push_bytes(bytes([0x15, 0x00, 0x03, 'B', 'o', 'b']).view_of())
+    for _ in 0..16 { input.push_byte(0) }
+    input.push_bytes(bytes([0x01, 0x03]).view_of())
+    // Compressed framing from here: known packs, then finish configuration.
+    input.push_bytes(bytes([0x03, 0x00, 0x07, 0x00, 0x02, 0x00, 0x03]).view_of())
+    c.inbox.push_bytes(input.view_of())
+    receive(mut c, assets, 0, 0)?
+    assert c.state == .Play
+    assert c.name == "Bob"
+    c.outbox.clear()
+    let v = View.new()
+    tick(mut c, assets, mut v, 1)
+    // Nothing is ready yet, and the chunk underfoot is asked for first.
+    assert c.chunks.is_empty()
+    assert v.wanted.len() == MAX_PENDING
+    assert v.wanted[0].0 == 0 && v.wanted[0].1 == 0
+    build_all(mut v)
+    tick(mut c, assets, mut v, 1)
+    assert c.chunks.len() == CHUNKS_PER_TICK
+    for _ in 0..40 {
+        build_all(mut v)
+        tick(mut c, assets, mut v, 2)
+    }
+    assert c.chunks.len() == 289
+    // Three chunks east: three columns leave the view and three come in.
+    c.x = 48.5
+    for _ in 0..8 {
+        tick(mut c, assets, mut v, 3)
+        build_all(mut v)
+    }
+    assert c.chunks.len() == 289
+    assert !holds(c.chunks, (-8, 0))
+    assert holds(c.chunks, (11, 0))
+}
+
+test "a silent client is dropped" {
+    let assets = test_assets()
+    let c = Conn.new(0)
+    let v = View.new()
+    tick(mut c, assets, mut v, LOGIN_LIMIT)
+    assert !c.closing
+    tick(mut c, assets, mut v, LOGIN_LIMIT + 1)
+    assert c.closing
+}
+
+@overflow(wrap)
+fn scramble(x: u64) -> u64 {
+    x * 6364136223846793005 + 1442695040888963407
+}
+
+/// Nothing from the network may trap, whatever the state.
+test "random input only fails" (seed: u64) {
+    let assets = test_assets()
+    let x = seed + 1
+    let refused: u64 = 0
+    for round in 0..300 {
+        let c = Conn.new(0)
+        c.state = [State.Handshake, State.Status, State.Login, State.Config, State.Play][round % 5]
+        c.compressed = round % 2 == 0
+        let len = round % 40 + 1
+        c.inbox.push_byte(len.to_u8())
+        for _ in 0..len {
+            x = scramble(x)
+            c.inbox.push_byte(((x >> 33) % 256).to_u8())
+        }
+        try { receive(mut c, assets, 0, 0)? } catch { Bad { .. } => refused += 1 }
+    }
+    assert refused > 0
+}

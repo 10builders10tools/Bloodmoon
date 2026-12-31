@@ -1,0 +1,124 @@
+// Writes a text component as network NBT: a string tag when plain, else a compound.
+namespace vascular
+
+pub struct Text {
+    text: str,
+    translate: str,
+    color: str,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underlined: Option<bool>,
+    strikethrough: Option<bool>,
+    obfuscated: Option<bool>,
+    with: Vec<Text>,
+    extra: Vec<Text>,
+}
+
+pub fn Text.plain(text: str) -> Text {
+    Text {
+        text: text.clone(), translate: "", color: "", bold: .None, italic: .None, underlined: .None,
+        strikethrough: .None, obfuscated: .None, with: [], extra: [],
+    }
+}
+
+// Java's modified UTF-8: NUL takes two bytes and astral characters become a surrogate pair.
+fn put_java_string(mut out: std.bytes.Bytes, s: str) {
+    let raw = std.bytes.of_str(s)
+    let coded: Vec<u8> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b == 0 {
+            coded.push(192)
+            coded.push(128)
+            i += 1
+        } else if b >= 240 {
+            let cp = ((b & 7).to_u32() << 18) | ((raw[i + 1] & 63).to_u32() << 12)
+                | ((raw[i + 2] & 63).to_u32() << 6) | (raw[i + 3] & 63).to_u32()
+            let c = cp - 65536
+            put_surrogate(mut coded, 55296 + (c >> 10))
+            put_surrogate(mut coded, 56320 + (c & 1023))
+            i += 4
+        } else {
+            coded.push(b)
+            i += 1
+        }
+    }
+    // shortcut: NBT strings hold 65535 bytes, a longer one is cut to nothing rather than corrupting the packet.
+    if coded.len() > 65535 { coded = [] }
+    put_u16(mut out, coded.len().to_u16())
+    out.push_bytes(coded)
+}
+
+fn put_surrogate(mut out: Vec<u8>, u: u32) {
+    out.push((224 | (u >> 12)).to_u8())
+    out.push((128 | ((u >> 6) & 63)).to_u8())
+    out.push((128 | (u & 63)).to_u8())
+}
+
+fn put_name(mut out: std.bytes.Bytes, tag: u8, name: str) {
+    put_u8(mut out, tag)
+    put_java_string(mut out, name)
+}
+
+fn put_flag(mut out: std.bytes.Bytes, name: str, v: Option<bool>) {
+    if v is .Some(on) {
+        put_name(mut out, 1, name)
+        put_bool(mut out, on)
+    }
+}
+
+fn put_children(mut out: std.bytes.Bytes, name: str, children: [Text]) {
+    if children.is_empty() { return }
+    put_name(mut out, 9, name)
+    put_u8(mut out, 10)
+    put_i32(mut out, children.len().to_i32())
+    for i in 0..children.len() {
+        put_compound(mut out, children[i])
+    }
+}
+
+// The entries of a compound and its end tag.
+fn put_compound(mut out: std.bytes.Bytes, t: Text) {
+    if !t.translate.is_empty() {
+        put_name(mut out, 8, "translate")
+        put_java_string(mut out, t.translate)
+        put_children(mut out, "with", t.with.view_of())
+    } else {
+        put_name(mut out, 8, "text")
+        put_java_string(mut out, t.text)
+    }
+    if !t.color.is_empty() {
+        put_name(mut out, 8, "color")
+        put_java_string(mut out, t.color)
+    }
+    put_flag(mut out, "bold", t.bold)
+    put_flag(mut out, "italic", t.italic)
+    put_flag(mut out, "underlined", t.underlined)
+    put_flag(mut out, "strikethrough", t.strikethrough)
+    put_flag(mut out, "obfuscated", t.obfuscated)
+    put_children(mut out, "extra", t.extra.view_of())
+    put_u8(mut out, 0)
+}
+
+fn is_plain(t: Text) -> bool {
+    t.translate.is_empty() && t.color.is_empty() && t.extra.is_empty() && t.bold.is_none()
+        && t.italic.is_none() && t.underlined.is_none() && t.strikethrough.is_none() && t.obfuscated.is_none()
+}
+
+pub fn put_text(t: Text, mut out: std.bytes.Bytes) {
+    if is_plain(t) {
+        put_u8(mut out, 8)
+        put_java_string(mut out, t.text)
+    } else {
+        put_u8(mut out, 10)
+        put_compound(mut out, t)
+    }
+}
+
+// The bytes for a packet field of type nbt.
+pub fn Text.to_nbt(t: Text) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_text(t, mut out)
+    out.into_vec()
+}

@@ -1,0 +1,191 @@
+namespace solar
+
+// A chunk of air with the given uniform or nibble-filled sections.
+// kinds: 0..15 a uniform level, 100 + level a stored array.
+fn saved(kinds: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for k in kinds {
+        if k < 16 {
+            out.push(k.to_u8())
+        } else {
+            out.push(16)
+            for _ in 0..2048 {
+                out.push(((k - 100) * 17).to_u8())
+            }
+        }
+    }
+    out
+}
+
+fn packet(block: [u64], sky: [u64]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let .Some(w) = world(sky.len(), true) else {
+        assert false
+        return out
+    }
+    let b = saved(block)
+    let s = saved(sky)
+    assert w.add_saved(0, 0, air(w), b, s)
+    assert w.encode_light(0, 0, mut out)
+    out
+}
+
+fn append(mut out: Vec<u8>, head: [u8]) {
+    for b in head {
+        out.push(b)
+    }
+}
+
+fn array(mut out: Vec<u8>, byte: u8) {
+    // VarInt 2048
+    out.push(128)
+    out.push(16)
+    for _ in 0..2048 {
+        out.push(byte)
+    }
+}
+
+fn same(got: std.bytes.Bytes, want: Vec<u8>) {
+    assert got.len() == want.len()
+    let bytes = got.view_of()
+    for i in 0..want.len() {
+        assert bytes[i] == want[i]
+    }
+}
+
+// Known answers from the tests in pumpkin-core/src/net/java/chunk_data/light.rs.
+test "open sky is left out of the packet except its first section" {
+    let block: Vec<u64> = Vec.filled(24, 0)
+    let sky: Vec<u64> = Vec.filled(24, 15)
+    for i in 0..4 {
+        sky[i] = 0
+    }
+    sky[4] = 107
+    let want: Vec<u8> = []
+    append(mut want, [1, 96, 0, 1, 31, 4, 255, 255, 255, 3, 2])
+    array(mut want, 119)
+    array(mut want, 255)
+    append(mut want, [0])
+    same(packet(block, sky), want)
+}
+
+test "a dark sky column sends no lit layer and uniform block light is kept" {
+    let block: Vec<u64> = Vec.filled(24, 0)
+    block[1] = 9
+    let sky: Vec<u64> = Vec.filled(24, 0)
+    let want: Vec<u8> = []
+    append(mut want, [0, 1, 4, 4, 255, 255, 255, 1, 4, 251, 255, 255, 3, 0, 1])
+    array(mut want, 153)
+    same(packet(block, sky), want)
+}
+
+test "masks past 64 bits are written as bytes" {
+    let block: Vec<u64> = Vec.filled(64, 0)
+    block[0] = 106
+    block[1] = 9
+    let sky: Vec<u64> = Vec.filled(64, 0)
+    sky[63] = 15
+    let got = packet(block, sky)
+    let head: [u8; 12] = [9, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 6]
+    let bytes = got.view_of()
+    for i in 0..12 {
+        assert bytes[i] == head[i]
+    }
+}
+
+test "saved light loads back the same in any order" (seed: u64) {
+    let rng = seed * 1299721 + 3
+    let sections: u64 = 2
+    let .Some(first) = world(sections, true) else {
+        assert false
+        return
+    }
+    let chunks: Vec<Vec<u16>> = []
+    for i in 0..4 {
+        let states = random_chunk(mut rng, sections)
+        assert first.add_chunk((i % 2).to_i32(), (i / 2).to_i32(), states)
+        chunks.push(move states)
+    }
+    let .Some(second) = world(sections, true) else {
+        assert false
+        return
+    }
+    for n in 0..4 {
+        let i = 3 - n
+        let x = (i % 2).to_i32()
+        let z = (i / 2).to_i32()
+        let block = std.bytes.Bytes.new()
+        let sky = std.bytes.Bytes.new()
+        assert first.save_light(BLOCK, x, z, mut block)
+        assert first.save_light(SKY, x, z, mut sky)
+        assert second.add_saved(x, z, chunks[i], block.view_of(), sky.view_of())
+    }
+    assert differences(second) == ""
+}
+
+test "bad input is refused without a trap" {
+    let bad = table()
+    bad.opacity[3] = 16
+    assert Solar.new(move bad, 0, 1, true).is_none()
+    let short = table()
+    let _ = short.emission.pop() ?? 0
+    assert Solar.new(move short, 0, 1, true).is_none()
+    let mask = table()
+    mask.face_mask[4 * 6 + 2] = 2
+    assert Solar.new(move mask, 0, 1, true).is_none()
+    assert Solar.new(table(), 0, 0, true).is_none()
+    assert Solar.new(table(), 0, 255, true).is_none()
+    assert Solar.new(table(), std.i32.MIN, 1, true).is_none()
+
+    let .Some(w) = world(1, true) else {
+        assert false
+        return
+    }
+    assert !w.add_chunk(0, 0, [AIR, AIR])
+    let states = air(w)
+    states[0] = 8
+    assert !w.add_chunk(0, 0, states)
+    assert !w.add_chunk(std.i32.MIN, 0, air(w))
+    assert w.add_chunk(0, 0, air(w))
+    assert !w.add_chunk(0, 0, air(w))
+
+    let good = saved([0])
+    let cut: Vec<u8> = [16, 0, 0]
+    let tag: Vec<u8> = [17]
+    let long: Vec<u8> = [0, 0]
+    assert !w.add_saved(1, 0, air(w), cut, good)
+    assert !w.add_saved(1, 0, air(w), good, tag)
+    assert !w.add_saved(1, 0, air(w), long, good)
+    assert !w.add_saved(1, 0, air(w), [], good)
+
+    let changes: [Change; 5] = [
+        Change { x: 0, y: -1, z: 0, state: STONE },
+        Change { x: 0, y: 16, z: 0, state: STONE },
+        Change { x: 16, y: 0, z: 0, state: STONE },
+        Change { x: std.i32.MIN, y: std.i32.MIN, z: std.i32.MAX, state: STONE },
+        Change { x: 0, y: 0, z: 0, state: 8 },
+    ]
+    assert w.set_blocks(changes) == 0
+    assert w.light(2, 0, 0, 0).is_none()
+    assert w.light(SKY, 0, 0, 0) == .Some(15)
+    let out = std.bytes.Bytes.new()
+    assert !w.encode_light(5, 5, mut out)
+    assert !w.save_light(SKY, 5, 5, mut out)
+    assert !w.remove_chunk(5, 5)
+    assert out.is_empty()
+}
+
+test "only chunks whose light moved are reported" {
+    let .Some(w) = world(1, false) else {
+        assert false
+        return
+    }
+    assert w.add_chunk(0, 0, air(w))
+    assert w.add_chunk(4, 0, air(w))
+    assert w.take_changed().len() == 2
+    assert w.take_changed().len() == 0
+    one(mut w, 65, 3, 1, LAMP)
+    let moved = w.take_changed()
+    assert moved.len() == 1
+    assert moved[0].0 == 4
+}

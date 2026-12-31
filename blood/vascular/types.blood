@@ -1,0 +1,59 @@
+// Layouts with conditions that spec.txt cannot express.
+namespace vascular
+
+// A registry holder: an id, or the value written inline as NBT.
+pub struct DialogRef {
+    id: i32,
+    inline: Vec<u8>,
+}
+
+pub fn DialogRef.put(p: DialogRef, mut out: std.bytes.Bytes) {
+    if p.inline.is_empty() {
+        put_var(mut out, p.id + 1)
+    } else {
+        put_var(mut out, 0)
+        put_raw(mut out, p.inline)
+    }
+}
+
+pub fn DialogRef.get(mut r: std.bytes.Reader) -> DialogRef fails { Bad } {
+    let v = get_var(mut r)?
+    if v < 0 { fail bad(r) }
+    let inline: Vec<u8> = []
+    if v == 0 { inline = get_nbt(mut r)? }
+    DialogRef { id: if v == 0 { 0 } else { v - 1 }, inline }
+}
+
+pub fn DialogRef.sample() -> DialogRef { DialogRef { id: 0, inline: [10, 0] } }
+
+// A server link: a built-in kind, or a text component label.
+pub struct Link {
+    kind: i32,
+    label: Vec<u8>,
+    url: str,
+}
+
+pub fn Link.put(p: Link, mut out: std.bytes.Bytes) {
+    if p.label.is_empty() {
+        put_bool(mut out, true)
+        put_var(mut out, p.kind)
+    } else {
+        put_bool(mut out, false)
+        put_raw(mut out, p.label)
+    }
+    put_str(mut out, p.url)
+}
+
+pub fn Link.get(mut r: std.bytes.Reader) -> Link fails { Bad } {
+    let kind: i32 = 0
+    let label: Vec<u8> = []
+    if get_bool(mut r)? {
+        kind = get_var(mut r)?
+    } else {
+        label = get_nbt(mut r)?
+    }
+    let url = get_str(mut r, 32767)?
+    Link { kind, label, url }
+}
+
+pub fn Link.sample() -> Link { Link { kind: 2, label: [], url: "https://example.org" } }

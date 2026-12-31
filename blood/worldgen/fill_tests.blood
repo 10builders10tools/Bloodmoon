@@ -1,0 +1,76 @@
+namespace worldgen
+
+// Vanilla dumps hold one state id per block at `(x * h + y) * 16 + z`, from y -64.
+
+pub fn matches_dump(blocks: Vec<u16>, file: str) needs { std.sys.Fs, std.sys.Env } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("${assets_dir()}/tests/$file")?
+    let list = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    let expected: Vec<u64> = []
+    while list.next_elem()? is .Some(v) {
+        expected.push(v.as_i64()?.to_u64())
+    }
+    let height = expected.len() / 256
+    let wrong: u64 = 0
+    for x in 0..16u64 {
+        for z in 0..16u64 {
+            for y in 0..HEIGHT.to_u64() {
+                let got = blocks[y + (x + z * 16) * 384].to_u64()
+                let want = if y < height { expected[(x * height + y) * 16 + z] } else { 0 }
+                if got != want {
+                    if wrong < 3 {
+                        let _ = dbg("$file x=$x y=$y z=$z: $got != $want")
+                    }
+                    wrong += 1
+                }
+            }
+        }
+    }
+    assert wrong == 0
+}
+
+fn compare(seed: u64, chunk_x: i32, chunk_z: i32, file: str) needs { std.sys.Fs, std.sys.Env } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let router = Router.load(data_dir(), "overworld", seed)?
+    matches_dump(router.fill_chunk(chunk_x, chunk_z), file)?
+}
+
+test "noise stage matches vanilla at 0 0" {
+    provide { std.sys.Host } {
+        compare(0, 0, 0, "noise_no_blend_no_beard_0_0.chunk")?
+    }
+}
+
+test "noise stage matches vanilla at 7 4" {
+    provide { std.sys.Host } {
+        compare(0, 7, 4, "noise_no_blend_no_beard_7_4.chunk")?
+    }
+}
+
+test "noise stage matches vanilla at -595 544" {
+    provide { std.sys.Host } {
+        compare(0, -595, 544, "noise_no_blend_no_beard_-595_544.chunk")?
+    }
+}
+
+test "noise stage matches vanilla at -119 183" {
+    provide { std.sys.Host } {
+        compare(0, -119, 183, "noise_no_blend_no_beard_-119_183.chunk")?
+    }
+}
+
+test "noise stage matches vanilla at -6 11 of seed 13579" {
+    provide { std.sys.Host } {
+        compare(13579, -6, 11, "noise_no_blend_no_beard_13579_-6_11.chunk")?
+    }
+}
+
+test "noise stage matches vanilla at -2 15 of seed 13579" {
+    provide { std.sys.Host } {
+        compare(13579, -2, 15, "noise_no_blend_no_beard_13579_-2_15.chunk")?
+    }
+}
+
+test "noise stage matches vanilla at -7 9 of seed 13579" {
+    provide { std.sys.Host } {
+        compare(13579, -7, 9, "noise_no_blend_no_beard_13579_-7_9.chunk")?
+    }
+}

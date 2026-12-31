@@ -1,0 +1,862 @@
+// Play layouts with conditions that spec.txt cannot express.
+namespace vascular
+
+pub fn Component.put(p: Component, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.id)
+    put_raw(mut out, p.data)
+}
+
+pub fn Component.get(mut r: std.bytes.Reader) -> Component fails { Bad } {
+    let id = get_var(mut r)?
+    let data = get_component_data(id, mut r)?
+    Component { id, data }
+}
+
+pub fn Component.sample() -> Component { Component { id: ID_COMPONENT_DAMAGE, data: [5] } }
+
+// Command tree. Flags: 1 literal, 2 argument, 4 executable, 8 redirect, 16 suggestions, 32 restricted.
+pub struct Node {
+    flags: u8,
+    children: Vec<i32>,
+    redirect: i32,
+    name: str,
+    parser: i32,
+    properties: Vec<u8>,
+    suggestions: i32,
+}
+
+pub fn Node.put(p: Node, mut out: std.bytes.Bytes) {
+    put_u8(mut out, p.flags)
+    put_count(mut out, p.children.len())
+    for c in p.children {
+        put_var(mut out, c)
+    }
+    if (p.flags & 8) != 0 { put_var(mut out, p.redirect) }
+    if (p.flags & 3) != 0 { put_str(mut out, p.name) }
+    if (p.flags & 3) == 2 {
+        put_var(mut out, p.parser)
+        put_raw(mut out, p.properties)
+    }
+    if (p.flags & 16) != 0 { put_var(mut out, p.suggestions) }
+}
+
+pub fn Node.get(mut r: std.bytes.Reader) -> Node fails { Bad } {
+    let flags = get_u8(mut r)?
+    if (flags & 3) == 3 { fail bad(r) }
+    let children: Vec<i32> = []
+    for _ in 0..get_count(mut r, 65536)? {
+        children.push(get_var(mut r)?)
+    }
+    let redirect: i32 = 0
+    if (flags & 8) != 0 { redirect = get_var(mut r)? }
+    let name: str = ""
+    if (flags & 3) != 0 { name = get_str(mut r, 32767)? }
+    let parser: i32 = 0
+    let properties: Vec<u8> = []
+    if (flags & 3) == 2 {
+        parser = get_var(mut r)?
+        let probe = r
+        skip_parser(parser, mut probe, 0)?
+        let n = probe.pos() - r.pos()
+        properties = get_fixed(mut r, n)?
+    }
+    let suggestions: i32 = 0
+    if (flags & 16) != 0 { suggestions = get_var(mut r)? }
+    Node { flags, children, redirect, name, parser, properties, suggestions }
+}
+
+pub fn Node.sample() -> Node {
+    // An integer argument with a minimum.
+    Node { flags: 30, children: [1], redirect: 0, name: "n", parser: 24, properties: [1, 0, 0, 0, 2], suggestions: 1 }
+}
+
+// Player list entries. Which fields are on the wire depends on the action bits.
+pub struct PlayerEntry {
+    uuid: Uuid,
+    name: str,
+    properties: Vec<ProfileProperty>,
+    chat: Option<ChatKey>,
+    gamemode: i32,
+    listed: bool,
+    latency: i32,
+    display_name: Option<Vec<u8>>,
+    order: i32,
+    hat: bool,
+}
+
+pub struct ChatKey {
+    session: Uuid,
+    expires_at: i64,
+    key: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+pub struct PlayerInfoUpdate {
+    actions: u8,
+    players: Vec<PlayerEntry>,
+}
+
+fn PlayerEntry.put(p: PlayerEntry, actions: u8, mut out: std.bytes.Bytes) {
+    put_uuid(mut out, p.uuid)
+    if (actions & 1) != 0 {
+        put_str(mut out, p.name)
+        put_count(mut out, p.properties.len())
+        for i in 0..p.properties.len() {
+            p.properties[i].put(mut out)
+        }
+    }
+    if (actions & 2) != 0 {
+        if p.chat is .Some(chat) {
+            put_bool(mut out, true)
+            put_uuid(mut out, chat.session)
+            put_i64(mut out, chat.expires_at)
+            put_bytes(mut out, chat.key)
+            put_bytes(mut out, chat.signature)
+        } else {
+            put_bool(mut out, false)
+        }
+    }
+    if (actions & 4) != 0 { put_var(mut out, p.gamemode) }
+    if (actions & 8) != 0 { put_bool(mut out, p.listed) }
+    if (actions & 16) != 0 { put_var(mut out, p.latency) }
+    if (actions & 32) != 0 {
+        if p.display_name is .Some(name) {
+            put_bool(mut out, true)
+            put_raw(mut out, name)
+        } else {
+            put_bool(mut out, false)
+        }
+    }
+    if (actions & 64) != 0 { put_var(mut out, p.order) }
+    if (actions & 128) != 0 { put_bool(mut out, p.hat) }
+}
+
+fn PlayerEntry.get(mut r: std.bytes.Reader, actions: u8) -> PlayerEntry fails { Bad } {
+    let uuid = get_uuid(mut r)?
+    let name: str = ""
+    let properties: Vec<ProfileProperty> = []
+    if (actions & 1) != 0 {
+        name = get_str(mut r, 16)?
+        for _ in 0..get_count(mut r, 16)? {
+            properties.push(ProfileProperty.get(mut r)?)
+        }
+    }
+    let chat: Option<ChatKey> = .None
+    if (actions & 2) != 0 && get_bool(mut r)? {
+        let session = get_uuid(mut r)?
+        let expires_at = get_i64(mut r)?
+        let key = get_bytes(mut r, 2048)?
+        let signature = get_bytes(mut r, 4096)?
+        chat = .Some(ChatKey { session, expires_at, key, signature })
+    }
+    let gamemode: i32 = 0
+    if (actions & 4) != 0 { gamemode = get_var(mut r)? }
+    let listed = false
+    if (actions & 8) != 0 { listed = get_bool(mut r)? }
+    let latency: i32 = 0
+    if (actions & 16) != 0 { latency = get_var(mut r)? }
+    let display_name: Option<Vec<u8>> = .None
+    if (actions & 32) != 0 && get_bool(mut r)? { display_name = .Some(get_nbt(mut r)?) }
+    let order: i32 = 0
+    if (actions & 64) != 0 { order = get_var(mut r)? }
+    let hat = false
+    if (actions & 128) != 0 { hat = get_bool(mut r)? }
+    PlayerEntry { uuid, name, properties, chat, gamemode, listed, latency, display_name, order, hat }
+}
+
+pub fn PlayerInfoUpdate.put(p: PlayerInfoUpdate, mut out: std.bytes.Bytes) {
+    put_u8(mut out, p.actions)
+    put_count(mut out, p.players.len())
+    for i in 0..p.players.len() {
+        p.players[i].put(p.actions, mut out)
+    }
+}
+
+pub fn PlayerInfoUpdate.get(mut r: std.bytes.Reader) -> PlayerInfoUpdate fails { Bad } {
+    let actions = get_u8(mut r)?
+    let players: Vec<PlayerEntry> = []
+    for _ in 0..get_count(mut r, 4096)? {
+        players.push(PlayerEntry.get(mut r, actions)?)
+    }
+    PlayerInfoUpdate { actions, players }
+}
+
+pub fn PlayerInfoUpdate.sample() -> PlayerInfoUpdate {
+    let chat = ChatKey { session: Uuid { hi: 1, lo: 2 }, expires_at: 3, key: [4], signature: [5] }
+    let entry = PlayerEntry {
+        uuid: Uuid { hi: 1, lo: 2 }, name: "a", properties: [ProfileProperty.sample()], chat: .Some(chat),
+        gamemode: 1, listed: true, latency: 30, display_name: .Some([10, 0]), order: 2, hat: true,
+    }
+    PlayerInfoUpdate { actions: 255, players: [entry] }
+}
+
+pub struct Equipped {
+    slot: u8,
+    item: Slot,
+}
+
+pub struct Equipment {
+    entity_id: i32,
+    items: Vec<Equipped>,
+}
+
+pub fn Equipment.put(p: Equipment, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.entity_id)
+    for i in 0..p.items.len() {
+        let more: u8 = if i + 1 < p.items.len() { 128 } else { 0 }
+        put_u8(mut out, p.items[i].slot | more)
+        p.items[i].item.put(mut out)
+    }
+}
+
+pub fn Equipment.get(mut r: std.bytes.Reader) -> Equipment fails { Bad } {
+    let entity_id = get_var(mut r)?
+    let items: Vec<Equipped> = []
+    loop {
+        if items.len() >= 16 { fail bad(r) }
+        let b = get_u8(mut r)?
+        let item = Slot.get(mut r)?
+        items.push(Equipped { slot: b & 127, item })
+        if (b & 128) == 0 { break }
+    }
+    Equipment { entity_id, items }
+}
+
+pub fn Equipment.sample() -> Equipment {
+    Equipment { entity_id: 1, items: [Equipped { slot: 0, item: Slot.sample() }, Equipped { slot: 5, item: Slot.empty() }] }
+}
+
+// Entity metadata. Each value is kept as validated wire bytes of its type.
+pub struct MetaEntry {
+    index: u8,
+    kind: i32,
+    value: Vec<u8>,
+}
+
+pub struct EntityData {
+    entity_id: i32,
+    entries: Vec<MetaEntry>,
+}
+
+pub fn EntityData.put(p: EntityData, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.entity_id)
+    for i in 0..p.entries.len() {
+        put_u8(mut out, p.entries[i].index)
+        put_var(mut out, p.entries[i].kind)
+        put_raw(mut out, p.entries[i].value)
+    }
+    put_u8(mut out, 255)
+}
+
+pub fn EntityData.get(mut r: std.bytes.Reader) -> EntityData fails { Bad } {
+    let entity_id = get_var(mut r)?
+    let entries: Vec<MetaEntry> = []
+    loop {
+        let index = get_u8(mut r)?
+        if index == 255 { break }
+        if entries.len() >= 255 { fail bad(r) }
+        let kind = get_var(mut r)?
+        let probe = r
+        skip_meta(kind, mut probe, 0)?
+        let n = probe.pos() - r.pos()
+        let value = get_fixed(mut r, n)?
+        entries.push(MetaEntry { index, kind, value })
+    }
+    EntityData { entity_id, entries }
+}
+
+pub fn EntityData.sample() -> EntityData {
+    EntityData { entity_id: 1, entries: [MetaEntry { index: 0, kind: 0, value: [2] }, MetaEntry { index: 8, kind: 1, value: [172, 2] }] }
+}
+
+// A recipe as shown by the client: type, then slot displays.
+pub struct RecipeDisplay {
+    kind: i32,
+    data: Vec<u8>,
+}
+
+fn skip_slot_display(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
+    if depth > 8 { fail bad(r) }
+    let kind = get_var(mut r)?
+    if kind == 4 {
+        let _ = get_var(mut r)?
+    } else if kind == 5 {
+        skip_template(mut r, 0)?
+    } else if kind == 10 {
+        for _ in 0..get_count(mut r, 4096)? {
+            skip_slot_display(mut r, depth + 1)?
+        }
+    } else if kind != 0 && kind != 1 {
+        fail bad(r)
+    }
+}
+
+fn skip_recipe(kind: i32, mut r: std.bytes.Reader) fails { Bad } {
+    let slots: u64 = if kind == 0 {
+        for _ in 0..get_count(mut r, 81)? {
+            skip_slot_display(mut r, 0)?
+        }
+        2
+    } else if kind == 1 {
+        let width = get_enum(mut r, 9)?
+        let height = get_enum(mut r, 9)?
+        let n = get_count(mut r, 81)?
+        if n != (width * height).to_u64() { fail bad(r) }
+        for _ in 0..n {
+            skip_slot_display(mut r, 0)?
+        }
+        2
+    } else if kind == 2 {
+        4
+    } else {
+        fail bad(r)
+    }
+    for _ in 0..slots {
+        skip_slot_display(mut r, 0)?
+    }
+    if kind == 2 {
+        let _ = get_var(mut r)?
+        skip_bytes(mut r, 4)?
+    }
+}
+
+pub fn RecipeDisplay.put(p: RecipeDisplay, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.kind)
+    put_raw(mut out, p.data)
+}
+
+pub fn RecipeDisplay.get(mut r: std.bytes.Reader) -> RecipeDisplay fails { Bad } {
+    let kind = get_var(mut r)?
+    let probe = r
+    skip_recipe(kind, mut probe)?
+    let n = probe.pos() - r.pos()
+    let data = get_fixed(mut r, n)?
+    RecipeDisplay { kind, data }
+}
+
+pub fn RecipeDisplay.sample() -> RecipeDisplay {
+    // Shaped 1x1: one item, a template result, a composite station.
+    RecipeDisplay { kind: 1, data: [1, 1, 1, 4, 7, 5, 1, 1, 0, 0, 10, 1, 1] }
+}
+
+pub struct AdvancementDisplay {
+    title: Vec<u8>,
+    description: Vec<u8>,
+    icon: Template,
+    frame: i32,
+    flags: i32,
+    background: str,
+}
+
+pub fn AdvancementDisplay.put(p: AdvancementDisplay, mut out: std.bytes.Bytes) {
+    put_raw(mut out, p.title)
+    put_raw(mut out, p.description)
+    p.icon.put(mut out)
+    put_var(mut out, p.frame)
+    put_i32(mut out, p.flags)
+    if (p.flags & 1) != 0 { put_str(mut out, p.background) }
+}
+
+pub fn AdvancementDisplay.get(mut r: std.bytes.Reader) -> AdvancementDisplay fails { Bad } {
+    let title = get_nbt(mut r)?
+    let description = get_nbt(mut r)?
+    let icon = Template.get(mut r)?
+    let frame = get_var(mut r)?
+    let flags = get_i32(mut r)?
+    let background: str = ""
+    if (flags & 1) != 0 { background = get_str(mut r, 32767)? }
+    AdvancementDisplay { title, description, icon, frame, flags, background }
+}
+
+pub fn AdvancementDisplay.sample() -> AdvancementDisplay {
+    AdvancementDisplay { title: [10, 0], description: [10, 0], icon: Template.sample(), frame: 1, flags: 3, background: "a" }
+}
+
+// Flags: 0 nothing, 1 a sound category, 2 a sound name, 3 both.
+pub struct StopSound {
+    flags: u8,
+    category: i32,
+    name: str,
+}
+
+pub fn StopSound.put(p: StopSound, mut out: std.bytes.Bytes) {
+    put_u8(mut out, p.flags)
+    if (p.flags & 1) != 0 { put_var(mut out, p.category) }
+    if (p.flags & 2) != 0 { put_str(mut out, p.name) }
+}
+
+pub fn StopSound.get(mut r: std.bytes.Reader) -> StopSound fails { Bad } {
+    let flags = get_u8(mut r)?
+    let category: i32 = 0
+    if (flags & 1) != 0 { category = get_var(mut r)? }
+    let name: str = ""
+    if (flags & 2) != 0 { name = get_str(mut r, 32767)? }
+    StopSound { flags, category, name }
+}
+
+pub fn StopSound.sample() -> StopSound { StopSound { flags: 3, category: 2, name: "a" } }
+
+// A signature by cache id, or in full when `signature` holds 256 bytes.
+pub struct DeleteChat {
+    id: i32,
+    signature: Vec<u8>,
+}
+
+pub fn DeleteChat.put(p: DeleteChat, mut out: std.bytes.Bytes) {
+    if p.signature.is_empty() {
+        put_var(mut out, p.id + 1)
+    } else {
+        put_var(mut out, 0)
+        put_raw(mut out, p.signature)
+    }
+}
+
+pub fn DeleteChat.get(mut r: std.bytes.Reader) -> DeleteChat fails { Bad } {
+    let v = get_var(mut r)?
+    if v < 0 { fail bad(r) }
+    let signature: Vec<u8> = []
+    if v == 0 { signature = get_fixed(mut r, 256)? }
+    DeleteChat { id: if v == 0 { 0 } else { v - 1 }, signature }
+}
+
+pub fn DeleteChat.sample() -> DeleteChat { DeleteChat { id: 4, signature: [] } }
+
+pub struct PlayerChat {
+    global_index: i32,
+    sender: Uuid,
+    index: i32,
+    signature: Option<Vec<u8>>,
+    message: str,
+    timestamp: i64,
+    salt: i64,
+    previous: Vec<DeleteChat>,
+    unsigned_content: Option<Vec<u8>>,
+    filter: i32,
+    filter_bits: Vec<u8>,
+    chat_type: i32,
+    sender_name: Vec<u8>,
+    target_name: Option<Vec<u8>>,
+}
+
+fn put_opt_raw(v: Option<Vec<u8>>, mut out: std.bytes.Bytes) {
+    if v is .Some(bytes) {
+        put_bool(mut out, true)
+        put_raw(mut out, bytes)
+    } else {
+        put_bool(mut out, false)
+    }
+}
+
+pub fn PlayerChat.put(p: PlayerChat, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.global_index)
+    put_uuid(mut out, p.sender)
+    put_var(mut out, p.index)
+    put_opt_raw(p.signature, mut out)
+    put_str(mut out, p.message)
+    put_i64(mut out, p.timestamp)
+    put_i64(mut out, p.salt)
+    put_count(mut out, p.previous.len())
+    for i in 0..p.previous.len() {
+        p.previous[i].put(mut out)
+    }
+    put_opt_raw(p.unsigned_content, mut out)
+    put_var(mut out, p.filter)
+    if p.filter == 2 { put_bytes(mut out, p.filter_bits) }
+    put_var(mut out, p.chat_type)
+    put_raw(mut out, p.sender_name)
+    put_opt_raw(p.target_name, mut out)
+}
+
+pub fn PlayerChat.get(mut r: std.bytes.Reader) -> PlayerChat fails { Bad } {
+    let global_index = get_var(mut r)?
+    let sender = get_uuid(mut r)?
+    let index = get_var(mut r)?
+    let signature: Option<Vec<u8>> = .None
+    if get_bool(mut r)? { signature = .Some(get_fixed(mut r, 256)?) }
+    let message = get_str(mut r, 256)?
+    let timestamp = get_i64(mut r)?
+    let salt = get_i64(mut r)?
+    let previous: Vec<DeleteChat> = []
+    for _ in 0..get_count(mut r, 20)? {
+        previous.push(DeleteChat.get(mut r)?)
+    }
+    let unsigned_content: Option<Vec<u8>> = .None
+    if get_bool(mut r)? { unsigned_content = .Some(get_nbt(mut r)?) }
+    let filter = get_enum(mut r, 2)?
+    let filter_bits: Vec<u8> = []
+    if filter == 2 { filter_bits = get_bytes(mut r, 2048)? }
+    let chat_type = get_var(mut r)?
+    let sender_name = get_nbt(mut r)?
+    let target_name: Option<Vec<u8>> = .None
+    if get_bool(mut r)? { target_name = .Some(get_nbt(mut r)?) }
+    PlayerChat {
+        global_index, sender, index, signature, message, timestamp, salt, previous,
+        unsigned_content, filter, filter_bits, chat_type, sender_name, target_name,
+    }
+}
+
+pub fn PlayerChat.sample() -> PlayerChat {
+    PlayerChat {
+        global_index: 1, sender: Uuid { hi: 1, lo: 2 }, index: 0, signature: .None, message: "a", timestamp: 3, salt: 4,
+        previous: [DeleteChat.sample()], unsigned_content: .Some([10, 0]), filter: 2, filter_bits: [1],
+        chat_type: 1, sender_name: [10, 0], target_name: .Some([10, 0]),
+    }
+}
+
+// Actions: 0 add (all fields), 1 remove, 2 health, 3 title, 4 style, 5 flags.
+pub struct BossEvent {
+    uuid: Uuid,
+    action: i32,
+    title: Vec<u8>,
+    health: f32,
+    color: i32,
+    division: i32,
+    flags: u8,
+}
+
+pub fn BossEvent.put(p: BossEvent, mut out: std.bytes.Bytes) {
+    put_uuid(mut out, p.uuid)
+    put_var(mut out, p.action)
+    let a = p.action
+    if a == 0 || a == 3 { put_raw(mut out, p.title) }
+    if a == 0 || a == 2 { put_f32(mut out, p.health) }
+    if a == 0 || a == 4 {
+        put_var(mut out, p.color)
+        put_var(mut out, p.division)
+    }
+    if a == 0 || a == 5 { put_u8(mut out, p.flags) }
+}
+
+pub fn BossEvent.get(mut r: std.bytes.Reader) -> BossEvent fails { Bad } {
+    let uuid = get_uuid(mut r)?
+    let a = get_enum(mut r, 5)?
+    let title: Vec<u8> = []
+    if a == 0 || a == 3 { title = get_nbt(mut r)? }
+    let health: f32 = 0.0
+    if a == 0 || a == 2 { health = get_f32(mut r)? }
+    let color: i32 = 0
+    let division: i32 = 0
+    if a == 0 || a == 4 {
+        color = get_var(mut r)?
+        division = get_var(mut r)?
+    }
+    let flags: u8 = 0
+    if a == 0 || a == 5 { flags = get_u8(mut r)? }
+    BossEvent { uuid, action: a, title, health, color, division, flags }
+}
+
+pub fn BossEvent.sample() -> BossEvent {
+    BossEvent { uuid: Uuid { hi: 1, lo: 2 }, action: 0, title: [10, 0], health: 0.5, color: 1, division: 2, flags: 3 }
+}
+
+// Score number format: 0 blank, 1 styled, 2 fixed text.
+pub struct NumberFormat {
+    kind: i32,
+    data: Vec<u8>,
+}
+
+pub fn NumberFormat.put(p: NumberFormat, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.kind)
+    put_raw(mut out, p.data)
+}
+
+pub fn NumberFormat.get(mut r: std.bytes.Reader) -> NumberFormat fails { Bad } {
+    let kind = get_enum(mut r, 2)?
+    let data: Vec<u8> = []
+    if kind != 0 { data = get_nbt(mut r)? }
+    NumberFormat { kind, data }
+}
+
+pub fn NumberFormat.sample() -> NumberFormat { NumberFormat { kind: 2, data: [10, 0] } }
+
+// Modes: 0 create, 1 remove, 2 update.
+pub struct Objective {
+    name: str,
+    mode: u8,
+    display: Vec<u8>,
+    render: i32,
+    format: Option<NumberFormat>,
+}
+
+pub fn Objective.put(p: Objective, mut out: std.bytes.Bytes) {
+    put_str(mut out, p.name)
+    put_u8(mut out, p.mode)
+    if p.mode == 1 { return }
+    put_raw(mut out, p.display)
+    put_var(mut out, p.render)
+    if p.format is .Some(format) {
+        put_bool(mut out, true)
+        format.put(mut out)
+    } else {
+        put_bool(mut out, false)
+    }
+}
+
+pub fn Objective.get(mut r: std.bytes.Reader) -> Objective fails { Bad } {
+    let name = get_str(mut r, 32767)?
+    let mode = get_u8(mut r)?
+    if mode > 2 { fail bad(r) }
+    let display: Vec<u8> = []
+    let render: i32 = 0
+    let format: Option<NumberFormat> = .None
+    if mode != 1 {
+        display = get_nbt(mut r)?
+        render = get_var(mut r)?
+        if get_bool(mut r)? { format = .Some(NumberFormat.get(mut r)?) }
+    }
+    Objective { name, mode, display, render, format }
+}
+
+pub fn Objective.sample() -> Objective {
+    Objective { name: "a", mode: 0, display: [10, 0], render: 1, format: .Some(NumberFormat.sample()) }
+}
+
+// Methods: 0 create, 1 remove, 2 update, 3 add players, 4 remove players.
+pub struct Team {
+    name: str,
+    method: u8,
+    display: Vec<u8>,
+    prefix: Vec<u8>,
+    suffix: Vec<u8>,
+    name_tags: i32,
+    collision: i32,
+    color: Option<i32>,
+    options: i8,
+    players: Vec<str>,
+}
+
+pub fn Team.put(p: Team, mut out: std.bytes.Bytes) {
+    put_str(mut out, p.name)
+    put_u8(mut out, p.method)
+    if p.method == 0 || p.method == 2 {
+        put_raw(mut out, p.display)
+        put_raw(mut out, p.prefix)
+        put_raw(mut out, p.suffix)
+        put_var(mut out, p.name_tags)
+        put_var(mut out, p.collision)
+        if p.color is .Some(color) {
+            put_bool(mut out, true)
+            put_var(mut out, color)
+        } else {
+            put_bool(mut out, false)
+        }
+        put_i8(mut out, p.options)
+    }
+    if p.method == 0 || p.method == 3 || p.method == 4 {
+        put_count(mut out, p.players.len())
+        for player in p.players {
+            put_str(mut out, player)
+        }
+    }
+}
+
+pub fn Team.get(mut r: std.bytes.Reader) -> Team fails { Bad } {
+    let name = get_str(mut r, 32767)?
+    let method = get_u8(mut r)?
+    if method > 4 { fail bad(r) }
+    let display: Vec<u8> = []
+    let prefix: Vec<u8> = []
+    let suffix: Vec<u8> = []
+    let name_tags: i32 = 0
+    let collision: i32 = 0
+    let color: Option<i32> = .None
+    let options: i8 = 0
+    if method == 0 || method == 2 {
+        display = get_nbt(mut r)?
+        prefix = get_nbt(mut r)?
+        suffix = get_nbt(mut r)?
+        name_tags = get_var(mut r)?
+        collision = get_var(mut r)?
+        if get_bool(mut r)? { color = .Some(get_var(mut r)?) }
+        options = get_i8(mut r)?
+    }
+    let players: Vec<str> = []
+    if method == 0 || method == 3 || method == 4 {
+        for _ in 0..get_count(mut r, 4096)? {
+            players.push(get_str(mut r, 32767)?)
+        }
+    }
+    Team { name, method, display, prefix, suffix, name_tags, collision, color, options, players }
+}
+
+pub fn Team.sample() -> Team {
+    Team { name: "a", method: 0, display: [10, 0], prefix: [10, 0], suffix: [10, 0], name_tags: 1, collision: 2, color: .Some(3), options: 1, players: ["a"] }
+}
+
+pub struct MapIcon {
+    kind: i32,
+    x: i8,
+    z: i8,
+    direction: i8,
+    name: Option<Vec<u8>>,
+}
+
+// A zero column count means no pixel update.
+pub struct MapData {
+    id: i32,
+    scale: i8,
+    locked: bool,
+    icons: Option<Vec<MapIcon>>,
+    columns: u8,
+    rows: u8,
+    x: i8,
+    z: i8,
+    pixels: Vec<u8>,
+}
+
+pub fn MapData.put(p: MapData, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.id)
+    put_i8(mut out, p.scale)
+    put_bool(mut out, p.locked)
+    if p.icons is .Some(icons) {
+        put_bool(mut out, true)
+        put_count(mut out, icons.len())
+        for i in 0..icons.len() {
+            put_var(mut out, icons[i].kind)
+            put_i8(mut out, icons[i].x)
+            put_i8(mut out, icons[i].z)
+            put_i8(mut out, icons[i].direction)
+            put_opt_raw(icons[i].name, mut out)
+        }
+    } else {
+        put_bool(mut out, false)
+    }
+    put_u8(mut out, p.columns)
+    if p.columns > 0 {
+        put_u8(mut out, p.rows)
+        put_i8(mut out, p.x)
+        put_i8(mut out, p.z)
+        put_bytes(mut out, p.pixels)
+    }
+}
+
+fn MapIcon.get(mut r: std.bytes.Reader) -> MapIcon fails { Bad } {
+    let kind = get_var(mut r)?
+    let x = get_i8(mut r)?
+    let z = get_i8(mut r)?
+    let direction = get_i8(mut r)?
+    let name: Option<Vec<u8>> = .None
+    if get_bool(mut r)? { name = .Some(get_nbt(mut r)?) }
+    MapIcon { kind, x, z, direction, name }
+}
+
+pub fn MapData.get(mut r: std.bytes.Reader) -> MapData fails { Bad } {
+    let id = get_var(mut r)?
+    let scale = get_i8(mut r)?
+    let locked = get_bool(mut r)?
+    let icons: Option<Vec<MapIcon>> = .None
+    if get_bool(mut r)? {
+        let list: Vec<MapIcon> = []
+        for _ in 0..get_count(mut r, 4096)? {
+            list.push(MapIcon.get(mut r)?)
+        }
+        icons = .Some(list)
+    }
+    let columns = get_u8(mut r)?
+    let rows: u8 = 0
+    let x: i8 = 0
+    let z: i8 = 0
+    let pixels: Vec<u8> = []
+    if columns > 0 {
+        rows = get_u8(mut r)?
+        x = get_i8(mut r)?
+        z = get_i8(mut r)?
+        pixels = get_bytes(mut r, 16384)?
+    }
+    MapData { id, scale, locked, icons, columns, rows, x, z, pixels }
+}
+
+pub fn MapData.sample() -> MapData {
+    let icon = MapIcon { kind: 1, x: 2, z: 3, direction: 4, name: .Some([10, 0]) }
+    MapData { id: 1, scale: 2, locked: true, icons: .Some([icon]), columns: 1, rows: 1, x: 0, z: 0, pixels: [9] }
+}
+
+pub struct SeenAdvancements {
+    action: i32,
+    tab: str,
+}
+
+pub fn SeenAdvancements.put(p: SeenAdvancements, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.action)
+    if p.action == 0 { put_str(mut out, p.tab) }
+}
+
+pub fn SeenAdvancements.get(mut r: std.bytes.Reader) -> SeenAdvancements fails { Bad } {
+    let action = get_enum(mut r, 1)?
+    let tab: str = ""
+    if action == 0 { tab = get_str(mut r, 32767)? }
+    SeenAdvancements { action, tab }
+}
+
+pub fn SeenAdvancements.sample() -> SeenAdvancements { SeenAdvancements { action: 0, tab: "a" } }
+
+// Operations: 0 track, 1 untrack, 2 update. Targets: 0 block, 1 chunk, 2 azimuth, 3 none.
+pub struct Waypoint {
+    operation: i32,
+    uuid: Uuid,
+    has_icon: bool,
+    style: Option<str>,
+    color: i32,
+    target: i32,
+    position: i64,
+    chunk_x: i32,
+    chunk_z: i32,
+    azimuth: f32,
+}
+
+pub fn Waypoint.put(p: Waypoint, mut out: std.bytes.Bytes) {
+    put_var(mut out, p.operation)
+    put_uuid(mut out, p.uuid)
+    put_bool(mut out, p.has_icon)
+    if p.has_icon {
+        if p.style is .Some(style) {
+            put_bool(mut out, true)
+            put_str(mut out, style)
+        } else {
+            put_bool(mut out, false)
+        }
+        put_i32(mut out, p.color)
+    }
+    put_var(mut out, p.target)
+    if p.target == 0 {
+        put_i64(mut out, p.position)
+    } else if p.target == 1 {
+        put_i32(mut out, p.chunk_x)
+        put_i32(mut out, p.chunk_z)
+    } else if p.target == 2 {
+        put_f32(mut out, p.azimuth)
+    }
+}
+
+pub fn Waypoint.get(mut r: std.bytes.Reader) -> Waypoint fails { Bad } {
+    let operation = get_enum(mut r, 2)?
+    let uuid = get_uuid(mut r)?
+    let has_icon = get_bool(mut r)?
+    let style: Option<str> = .None
+    let color: i32 = 0
+    if has_icon {
+        if get_bool(mut r)? { style = .Some(get_str(mut r, 32767)?) }
+        color = get_i32(mut r)?
+    }
+    let target = get_enum(mut r, 3)?
+    let position: i64 = 0
+    let chunk_x: i32 = 0
+    let chunk_z: i32 = 0
+    let azimuth: f32 = 0.0
+    if target == 0 {
+        position = get_i64(mut r)?
+    } else if target == 1 {
+        chunk_x = get_i32(mut r)?
+        chunk_z = get_i32(mut r)?
+    } else if target == 2 {
+        azimuth = get_f32(mut r)?
+    }
+    Waypoint { operation, uuid, has_icon, style, color, target, position, chunk_x, chunk_z, azimuth }
+}
+
+pub fn Waypoint.sample() -> Waypoint {
+    Waypoint {
+        operation: 0, uuid: Uuid { hi: 1, lo: 2 }, has_icon: true, style: .Some("a"), color: 5,
+        target: 1, position: 0, chunk_x: 1, chunk_z: 2, azimuth: 0.0,
+    }
+}

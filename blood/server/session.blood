@@ -1,0 +1,426 @@
+/// One connection's protocol state. No sockets here: bytes arrive in `inbox` and replies are
+/// appended to `outbox`.
+namespace server
+
+pub const SECOND: u64 = 1000000000
+pub const MAX_PLAYERS: u64 = 20
+/// Largest frame before the play state; nothing legitimate comes close.
+pub const MAX_EARLY_FRAME: u64 = 32768
+pub const MAX_PLAY_FRAME: u64 = 1048576
+/// From accept to the play state.
+pub const LOGIN_LIMIT: u64 = 30 * SECOND
+/// A client that stops reading is dropped once this much is queued.
+pub const MAX_OUTBOX: u64 = 8388608
+pub const SILENCE_LIMIT: u64 = 30 * SECOND
+pub const KEEP_ALIVE_EVERY: u64 = 10 * SECOND
+pub const VIEW_DISTANCE: u64 = 8
+pub const CHUNKS_PER_TICK: u64 = 16
+/// Chunks that may be on their way from the generator at once.
+pub const MAX_PENDING: u64 = 64
+/// Finished chunks kept for the next player, about 20 KB each.
+pub const MAX_FRAMES: u64 = 2048
+pub const WORLD_BORDER: f64 = 30000000.0
+
+@derive(Copy, Eq)
+pub enum State {
+    Handshake,
+    Status,
+    Login,
+    LoginSent,
+    Config,
+    ConfigSent,
+    Play,
+}
+
+/// The chunks that are ready to send, and those the generator has yet to build.
+pub struct View {
+    frames: Map<u64, std.bytes.Bytes>,
+    pending: Set<u64>,
+    /// Asked for since the last hand over.
+    wanted: Vec<(i64, i64)>,
+}
+
+pub fn View.new() -> View {
+    View { frames: Map.new(), pending: Set.new(), wanted: [] }
+}
+
+fn View.want(mut v: View, at: (i64, i64)) {
+    if v.pending.len() < MAX_PENDING && v.pending.insert(chunk_key(at)) { v.wanted.push(at) }
+}
+
+pub fn View.add(mut v: View, move one: Ready) {
+    let Ready { at, frame } = move one
+    if v.frames.len() >= MAX_FRAMES { v.frames.clear() }
+    let _ = v.pending.remove(chunk_key(at))
+    v.frames.insert(chunk_key(at), move frame)
+}
+
+pub struct Conn {
+    state: State,
+    inbox: std.bytes.Bytes,
+    outbox: std.bytes.Bytes,
+    compressed: bool,
+    /// Close once `outbox` has drained.
+    closing: bool,
+    answered_status: bool,
+    name: str,
+    uuid: [u8; 16],
+    opened: u64,
+    heard: u64,
+    keep_alive_sent: u64,
+    keep_alive_pending: bool,
+    x: f64,
+    z: f64,
+    center: Option<(i64, i64)>,
+    chunks: Vec<(i64, i64)>,
+}
+
+pub fn Conn.new(now: u64) -> Conn {
+    Conn {
+        state: .Handshake,
+        inbox: std.bytes.Bytes.new(),
+        outbox: std.bytes.Bytes.new(),
+        compressed: false,
+        closing: false,
+        answered_status: false,
+        name: "",
+        uuid: [0; 16],
+        opened: now,
+        heard: now,
+        keep_alive_sent: now,
+        keep_alive_pending: false,
+        x: 0.5,
+        z: 0.5,
+        center: .None,
+        chunks: [],
+    }
+}
+
+fn send(mut c: Conn, body: std.bytes.Bytes) {
+    put_frame(mut c.outbox, body.view_of(), c.compressed)
+}
+
+fn packet(id: u64) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    put_varint(mut body, id)
+    body
+}
+
+/// Tells the client why, in the form its state expects, and closes.
+pub fn kick(mut c: Conn, assets: Assets, reason: str) {
+    if c.closing { return }
+    c.closing = true
+    if c.state == .Login || c.state == .LoginSent {
+        let body = packet(assets.ids.login_disconnect)
+        put_string(mut body, "{\"text\":\"$reason\"}")
+        send(mut c, body)
+    } else if c.state == .Config || c.state == .ConfigSent || c.state == .Play {
+        let id = if c.state == .Play { assets.ids.play_disconnect } else { assets.ids.config_disconnect }
+        let body = packet(id)
+        // A text component that is a bare NBT string.
+        body.push_byte(TAG_STRING)
+        body.push_u16_be(reason.len().to_u16())
+        body.push_str(reason)
+        send(mut c, body)
+    }
+}
+
+/// Handles every whole packet in the inbox. `players` is how many are in the play state.
+// shortcut: no packet rate limit, so a flood of compressed packets delays the other clients;
+// add one before this listens beyond loopback.
+pub fn receive(mut c: Conn, assets: Assets, players: u64, now: u64) fails { Bad } {
+    c.heard = now
+    while !c.closing {
+        let max = if c.state == .Play { MAX_PLAY_FRAME } else { MAX_EARLY_FRAME }
+        let .Some(body) = take_frame(mut c.inbox, c.compressed, max)? else { return }
+        let r = std.bytes.Reader.new(body.view_of())
+        let id = read_varint(mut r)?
+        match c.state {
+            .Handshake => handshake(mut c, assets, id, mut r)?,
+            .Status => status(mut c, assets, id, mut r, players)?,
+            .Login | .LoginSent => login(mut c, assets, id, mut r)?,
+            .Config | .ConfigSent => config(mut c, assets, id, players, now),
+            .Play => play(mut c, assets, id, mut r)?,
+        }
+    }
+}
+
+fn handshake(mut c: Conn, assets: Assets, id: u64, mut r: std.bytes.Reader) fails { Bad } {
+    if id != assets.ids.in_intention { fail Bad { why: "expected a handshake" } }
+    let protocol = read_varint(mut r)?
+    let _ = read_string(mut r, 255)?
+    let .Some(_) = r.u16_be() else { fail Bad { why: "packet too short" } }
+    let next = read_varint(mut r)?
+    if next == 1 {
+        c.state = .Status
+    } else if next == 2 || next == 3 {
+        c.state = .Login
+        if protocol != assets.protocol { kick(mut c, assets, "This server runs Minecraft ${assets.version}") }
+    } else {
+        fail Bad { why: "unknown next state" }
+    }
+}
+
+pub fn status_json(assets: Assets, players: u64) -> str {
+    "{\"version\":{\"name\":\"${assets.version}\",\"protocol\":${assets.protocol}},\"players\":{\"max\":$MAX_PLAYERS,\"online\":$players},\"description\":{\"text\":\"BloodMoon\"}}"
+}
+
+fn status(mut c: Conn, assets: Assets, id: u64, mut r: std.bytes.Reader, players: u64) fails { Bad } {
+    if id == assets.ids.in_status_request && !c.answered_status {
+        c.answered_status = true
+        let body = packet(assets.ids.status_response)
+        put_string(mut body, status_json(assets, players))
+        send(mut c, body)
+    } else if id == assets.ids.in_ping_request {
+        let body = packet(assets.ids.pong_response)
+        body.push_u64_be(read_u64(mut r)?)
+        send(mut c, body)
+        c.closing = true
+    } else {
+        fail Bad { why: "unexpected status packet" }
+    }
+}
+
+/// The version 3 UUID vanilla gives an offline player.
+pub fn offline_uuid(name: str) -> [u8; 16] {
+    let text = std.bytes.of_str("OfflinePlayer:$name")
+    let id = std.crypto.md5(text)
+    id[6] = id[6] % 16 + 0x30
+    id[8] = id[8] % 64 + 0x80
+    id
+}
+
+pub fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 16 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 33 || b > 126 { return false }
+    }
+    true
+}
+
+fn login(mut c: Conn, assets: Assets, id: u64, mut r: std.bytes.Reader) fails { Bad } {
+    if id == assets.ids.in_hello && c.state == .Login {
+        let name = read_string(mut r, 16)?
+        if !valid_name(name) {
+            kick(mut c, assets, "Invalid characters in username")
+            return
+        }
+        c.uuid = offline_uuid(name)
+        c.name = move name
+        let compression = packet(assets.ids.setup_compression)
+        put_varint(mut compression, THRESHOLD)
+        send(mut c, compression)
+        let success = packet(assets.ids.login_finished)
+        for b in c.uuid { success.push_byte(b) }
+        put_string(mut success, c.name)
+        // No profile properties, then a session id that is unused offline.
+        put_varint(mut success, 0)
+        for b in c.uuid { success.push_byte(b) }
+        // Option 2: compression starts when the client acknowledges this packet.
+        success.push_byte(2)
+        send(mut c, success)
+        c.state = .LoginSent
+    } else if id == assets.ids.in_login_acknowledged && c.state == .LoginSent {
+        c.compressed = true
+        c.state = .Config
+        let brand = packet(assets.ids.config_custom_payload)
+        put_string(mut brand, "minecraft:brand")
+        put_string(mut brand, "BloodMoon")
+        send(mut c, brand)
+        let features = packet(assets.ids.update_enabled_features)
+        put_varint(mut features, 1)
+        put_string(mut features, "minecraft:vanilla")
+        send(mut c, features)
+        // No known packs, so the client takes every registry entry from the server.
+        let known = packet(assets.ids.select_known_packs)
+        put_varint(mut known, 0)
+        send(mut c, known)
+    } else {
+        fail Bad { why: "unexpected login packet" }
+    }
+}
+
+/// Client information, plugin messages and the like need no answer.
+fn config(mut c: Conn, assets: Assets, id: u64, players: u64, now: u64) {
+    if id == assets.ids.in_select_known_packs && c.state == .Config {
+        c.outbox.push_bytes(assets.config.view_of())
+        c.state = .ConfigSent
+    } else if id == assets.ids.in_finish_configuration && c.state == .ConfigSent {
+        if players >= MAX_PLAYERS {
+            kick(mut c, assets, "Server is full")
+            return
+        }
+        join(mut c, assets, now)
+    }
+}
+
+fn join(mut c: Conn, assets: Assets, now: u64) {
+    c.state = .Play
+    c.keep_alive_sent = now
+    let login = packet(assets.ids.play_login)
+    // Entity id, not hardcore, one dimension.
+    put_i32(mut login, 1)
+    login.push_byte(0)
+    put_varint(mut login, 1)
+    put_string(mut login, "minecraft:overworld")
+    put_varint(mut login, MAX_PLAYERS)
+    put_varint(mut login, VIEW_DISTANCE)
+    put_varint(mut login, VIEW_DISTANCE)
+    // Full debug info, respawn screen, no limited crafting.
+    login.push_byte(0)
+    login.push_byte(1)
+    login.push_byte(0)
+    put_varint(mut login, assets.dimension_type)
+    put_string(mut login, "minecraft:overworld")
+    // Creative, no previous game mode, not flat, no death location.
+    put_varint(mut login, 1)
+    put_varint(mut login, 0)
+    login.push_byte(0)
+    login.push_byte(0)
+    // Portal cooldown, sea level, offline, no secure chat.
+    put_varint(mut login, 0)
+    put_varint(mut login, 63)
+    login.push_byte(0)
+    login.push_byte(0)
+    send(mut c, login)
+
+    // Invulnerable, may fly, breaks instantly, then vanilla's fly speed and field of view.
+    let abilities = packet(assets.ids.player_abilities)
+    abilities.push_byte(13)
+    abilities.push_u32_be(0x3D4CCCCD)
+    abilities.push_u32_be(0x3DCCCCCD)
+    send(mut c, abilities)
+
+    c.x = assets.spawn.0
+    c.z = assets.spawn.2
+    let position = packet(assets.ids.player_position)
+    put_varint(mut position, 1)
+    put_f64(mut position, c.x)
+    put_f64(mut position, assets.spawn.1)
+    put_f64(mut position, c.z)
+    // No velocity, no rotation, nothing relative.
+    for _ in 0..3 { put_f64(mut position, 0.0) }
+    for _ in 0..3 { position.push_u32_be(0) }
+    send(mut c, position)
+
+    // Event 13 with no value: wait for the level chunks.
+    let wait = packet(assets.ids.game_event)
+    wait.push_byte(13)
+    wait.push_u32_be(0)
+    send(mut c, wait)
+}
+
+fn play(mut c: Conn, assets: Assets, id: u64, mut r: std.bytes.Reader) fails { Bad } {
+    if id == assets.ids.in_keep_alive {
+        if read_u64(mut r)? == c.keep_alive_sent { c.keep_alive_pending = false }
+    } else if id == assets.ids.in_move_pos || id == assets.ids.in_move_pos_rot {
+        let x = read_f64(mut r)?
+        let y = read_f64(mut r)?
+        let z = read_f64(mut r)?
+        if !inside(x) || !inside(y) || !inside(z) {
+            kick(mut c, assets, "Invalid position")
+            return
+        }
+        c.x = x
+        c.z = z
+    }
+}
+
+fn inside(v: f64) -> bool {
+    v.is_finite() && v >= -WORLD_BORDER && v <= WORLD_BORDER
+}
+
+/// Timeouts, keep alive and the chunks around the player.
+pub fn tick(mut c: Conn, assets: Assets, mut v: View, now: u64) {
+    if c.closing { return }
+    if c.state != .Play {
+        if now - c.opened > LOGIN_LIMIT { c.closing = true }
+        return
+    }
+    if now - c.heard > SILENCE_LIMIT || (c.keep_alive_pending && now - c.keep_alive_sent > SILENCE_LIMIT) {
+        kick(mut c, assets, "Timed out")
+        return
+    }
+    if !c.keep_alive_pending && now - c.keep_alive_sent >= KEEP_ALIVE_EVERY {
+        c.keep_alive_sent = now
+        c.keep_alive_pending = true
+        let body = packet(assets.ids.play_keep_alive)
+        body.push_u64_be(now)
+        send(mut c, body)
+    }
+    stream_chunks(mut c, assets, mut v)
+}
+
+fn chunk_of(v: f64) -> i64 {
+    (v / 16.0).floor().to_i64()
+}
+
+fn near(a: (i64, i64), b: (i64, i64)) -> bool {
+    let r = VIEW_DISTANCE.to_i64()
+    a.0 - b.0 <= r && b.0 - a.0 <= r && a.1 - b.1 <= r && b.1 - a.1 <= r
+}
+
+/// A negative VarInt is its 32 bit two's complement.
+fn wrap_u32(v: i64) -> u64 {
+    if v < 0 { (4294967296 + v).to_u64() } else { v.to_u64() }
+}
+
+/// At most one view change and `CHUNKS_PER_TICK` chunks a tick, however fast the client moves.
+fn stream_chunks(mut c: Conn, assets: Assets, mut v: View) {
+    if c.outbox.len() > MAX_OUTBOX / 8 { return }
+    let here = (chunk_of(c.x), chunk_of(c.z))
+    let moved = if c.center is .Some(old) { old.0 != here.0 || old.1 != here.1 } else { true }
+    if moved {
+        c.center = .Some(here)
+        let body = packet(assets.ids.chunk_cache_center)
+        put_varint(mut body, wrap_u32(here.0))
+        put_varint(mut body, wrap_u32(here.1))
+        send(mut c, body)
+        let kept: Vec<(i64, i64)> = []
+        for at in c.chunks {
+            if near(at, here) {
+                kept.push(at)
+            } else {
+                // One long with z in the high half, so z is written first.
+                let forget = packet(assets.ids.forget_chunk)
+                put_i32(mut forget, at.1)
+                put_i32(mut forget, at.0)
+                put_frame(mut c.outbox, forget.view_of(), c.compressed)
+            }
+        }
+        c.chunks = move kept
+    }
+    let side = VIEW_DISTANCE * 2 + 1
+    if c.chunks.len() == side * side { return }
+    let sending: Vec<(i64, i64)> = []
+    let r = VIEW_DISTANCE.to_i64()
+    // Rings outwards, so the chunk underfoot comes first.
+    for ring in 0..r + 1 {
+        for dx in -ring..ring + 1 {
+            for dz in -ring..ring + 1 {
+                if sending.len() == CHUNKS_PER_TICK { break }
+                if dx != ring && dx != -ring && dz != ring && dz != -ring { continue }
+                let at = (here.0 + dx, here.1 + dz)
+                if holds(c.chunks, at) { continue }
+                if v.frames.contains(chunk_key(at)) { sending.push(at) } else { v.want(at) }
+            }
+        }
+    }
+    if sending.is_empty() { return }
+    send(mut c, packet(assets.ids.chunk_batch_start))
+    for at in sending {
+        if v.frames.get_view(chunk_key(at)) is .Some(frame) { c.outbox.push_bytes(frame.view_of()) }
+        c.chunks.push(at)
+    }
+    let done = packet(assets.ids.chunk_batch_finished)
+    put_varint(mut done, sending.len())
+    send(mut c, done)
+}
+
+fn holds(chunks: Vec<(i64, i64)>, at: (i64, i64)) -> bool {
+    for have in chunks {
+        if have.0 == at.0 && have.1 == at.1 { return true }
+    }
+    false
+}

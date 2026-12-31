@@ -1,0 +1,126 @@
+// The light part of the chunk and light update packets (26.3 and later), and the saved form.
+// Mirrors pumpkin-core/src/net/java/chunk_data/light.rs.
+namespace solar
+
+// Bit 0 is the section below the world, bit n + 1 is section n.
+struct Masks { data: [u64; 5], empty: [u64; 5], arrays: std.bytes.Bytes, count: u64 }
+
+fn Masks.new() -> Masks {
+    Masks { data: [0, 0, 0, 0, 0], empty: [0, 0, 0, 0, 0], arrays: std.bytes.Bytes.new(), count: 0 }
+}
+
+fn mark(mut words: [u64; 5], bit: u64) {
+    words[bit / 64] |= 1 << (bit % 64)
+}
+
+fn push_varint(mut out: std.bytes.Bytes, v: u64) {
+    let rest = v
+    while rest >= 128 {
+        out.push_byte(((rest & 127) | 128).to_u8())
+        rest >>= 7
+    }
+    out.push_byte(rest.to_u8())
+}
+
+// Little endian bytes without trailing zero bytes.
+fn push_bits(mut out: std.bytes.Bytes, words: [u64; 5]) {
+    let len: u64 = 0
+    for i in 0..40 {
+        if ((words[i / 8] >> ((i % 8) * 8)) & 255) != 0 {
+            len = i + 1
+        }
+    }
+    push_varint(mut out, len)
+    for i in 0..len {
+        out.push_byte(((words[i / 8] >> ((i % 8) * 8)) & 255).to_u8())
+    }
+}
+
+fn Masks.array(mut m: Masks, bit: u64, data: [u8], fill: u8) {
+    mark(mut m.data, bit)
+    push_varint(mut m.arrays, NIBBLES)
+    if data.is_empty() {
+        for _ in 0..NIBBLES {
+            m.arrays.push_byte(fill * 17)
+        }
+    } else {
+        m.arrays.push_bytes(data)
+    }
+    m.count += 1
+}
+
+fn Masks.section(mut m: Masks, bit: u64, s: Section) {
+    if s.data.is_empty() && s.fill == 0 {
+        mark(mut m.empty, bit)
+    } else {
+        m.array(bit, s.data, s.fill)
+    }
+}
+
+// Appends the light data of a chunk. False when it is not loaded.
+pub fn Solar.encode_light(w: Solar, cx: i32, cz: i32, mut out: std.bytes.Bytes) -> bool {
+    let .Some(slot) = w.slot(cx, cz) else {
+        return false
+    }
+    let sky = Masks.new()
+    if w.has_sky {
+        // Open sky above the highest other section is left out, except its first section.
+        let used: u64 = 0
+        for k in 0..w.sections {
+            if !(w.chunks[slot].sky[k].data.is_empty() && w.chunks[slot].sky[k].fill == 15) {
+                used = k + 1
+            }
+        }
+        if used > 0 {
+            mark(mut sky.empty, 0)
+            for k in 0..used {
+                sky.section(k + 1, w.chunks[slot].sky[k])
+            }
+            if used < w.sections {
+                sky.array(used + 1, [], 15)
+            }
+        }
+    }
+    let block = Masks.new()
+    mark(mut block.empty, 0)
+    for k in 0..w.sections {
+        block.section(k + 1, w.chunks[slot].block[k])
+    }
+    mark(mut block.empty, w.sections + 1)
+    push_bits(mut out, sky.data)
+    push_bits(mut out, block.data)
+    push_bits(mut out, sky.empty)
+    push_bits(mut out, block.empty)
+    push_varint(mut out, sky.count)
+    out.push_bytes(sky.arrays.view_of())
+    push_varint(mut out, block.count)
+    out.push_bytes(block.arrays.view_of())
+    true
+}
+
+fn save_section(s: Section, mut out: std.bytes.Bytes) {
+    if s.data.is_empty() {
+        out.push_byte(s.fill)
+    } else {
+        out.push_byte(16)
+        out.push_bytes(s.data)
+    }
+}
+
+// Appends one layer in the form add_saved reads.
+pub fn Solar.save_light(w: Solar, layer: u64, cx: i32, cz: i32, mut out: std.bytes.Bytes) -> bool {
+    let .Some(slot) = w.slot(cx, cz) else {
+        return false
+    }
+    if layer > SKY {
+        return false
+    }
+    for k in 0..w.sections {
+        if layer == BLOCK {
+            save_section(w.chunks[slot].block[k], mut out)
+        } else {
+            save_section(w.chunks[slot].sky[k], mut out)
+        }
+    }
+    true
+}

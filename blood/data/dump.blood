@@ -1,0 +1,267 @@
+namespace bloodmoon_data.dump
+
+// One line per record, floats as their bits, so a dump from the Rust crate can be compared byte for byte.
+
+priv fn f(x: f32) -> u32 {
+    std.f32.to_bits(x)
+}
+
+priv fn d(x: f64) -> u64 {
+    std.f64.to_bits(x)
+}
+
+priv fn list(xs: [u16]) -> str {
+    let out = ""
+    for i in 0..xs.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push("${xs[i]}")
+    }
+    out
+}
+
+priv fn blocks(game: bloodmoon_data.Game, mut out: str) {
+    for i in 0..game.data.blocks.len() {
+        let name = game.data.blocks[i].name.clone()
+        let first = game.data.blocks[i].first_state
+        let count = game.data.blocks[i].state_count
+        let default_state = game.data.blocks[i].default_state
+        let found = game.block_id(name) ?? bloodmoon_data.NONE
+        out.push("B $i $name $found $first $count $default_state")
+        out.push(" ${f(game.data.blocks[i].hardness)} ${f(game.data.blocks[i].blast_resistance)} ${f(game.data.blocks[i].slipperiness)}")
+        out.push(" ${f(game.data.blocks[i].velocity_multiplier)} ${f(game.data.blocks[i].jump_velocity_multiplier)}")
+        out.push(" ${f(game.data.blocks[i].bounce_restitution)} ${f(game.data.blocks[i].fall_distance_reduction)}")
+        out.push(" ${game.data.blocks[i].item_id} ${game.data.blocks[i].map_color} ${game.data.blocks[i].piston} ${game.data.blocks[i].block_entity_type}")
+        out.push(" ${game.data.blocks[i].flammable} ${game.data.blocks[i].spread_chance} ${game.data.blocks[i].burn_chance}")
+        out.push(" ${game.data.blocks[i].offset_type} ${f(game.data.blocks[i].max_horizontal_offset)} ${f(game.data.blocks[i].max_vertical_offset)}\n")
+    }
+}
+
+priv fn states(game: bloodmoon_data.Game, mut out: str) {
+    for i in 0..game.data.states.len() {
+        let id = i.to_u16()
+        let block = game.block_of(id) ?? bloodmoon_data.NONE
+        let flags = game.data.states[i].flags
+        let sides = game.data.states[i].sides
+        let light = game.data.states[i].luminance
+        let opacity = game.data.states[i].opacity
+        let sound = game.data.states[i].sound_type
+        let collision = game.data.states[i].collision.to_u64()
+        let outline = game.data.states[i].outline.to_u64()
+        out.push("S $i $block $flags $sides $light $opacity $sound [${list(game.data.shape_lists[collision])}] [${list(game.data.shape_lists[outline])}] ")
+        let values = game.property_values(id) ?? []
+        for p in 0..values.len() {
+            let property = game.data.blocks[block.to_u64()].properties[p].to_u64()
+            out.push("${game.data.properties[property].name}=${game.data.properties[property].values[values[p].to_u64()]},")
+        }
+        // the reverse lookup has to land on the same state
+        let back = game.state_of(block, values) ?? bloodmoon_data.NONE
+        let fluid = if game.fluid_of(id) is .Some(k) { game.data.fluids[k].id } else { bloodmoon_data.NONE }
+        out.push(" $back $fluid\n")
+    }
+}
+
+priv fn shapes_and_sounds(game: bloodmoon_data.Game, mut out: str) {
+    for i in 0..game.data.shapes.len() {
+        out.push("H $i ${d(game.data.shapes[i].min_x)} ${d(game.data.shapes[i].min_y)} ${d(game.data.shapes[i].min_z)}")
+        out.push(" ${d(game.data.shapes[i].max_x)} ${d(game.data.shapes[i].max_y)} ${d(game.data.shapes[i].max_z)}\n")
+    }
+    for i in 0..game.data.sound_types.len() {
+        out.push("T $i ${game.data.sound_types[i].name} ${f(game.data.sound_types[i].volume)} ${f(game.data.sound_types[i].pitch)} ${list(game.data.sound_types[i].sounds)}\n")
+    }
+    for i in 0..game.data.sounds.len() {
+        out.push("N $i ${game.data.sounds[i]} ${game.sound_id(game.data.sounds[i]) ?? bloodmoon_data.NONE}\n")
+    }
+}
+
+priv fn items(game: bloodmoon_data.Game, mut out: str) {
+    for i in 0..game.data.items.len() {
+        let name = game.data.items[i].name.clone()
+        let found = game.item_id(name) ?? bloodmoon_data.NONE
+        out.push("I $i $name $found ${game.data.items[i].max_stack_size} ${game.data.items[i].max_damage} ${game.data.items[i].food}")
+        out.push(" ${game.data.items[i].nutrition} ${f(game.data.items[i].saturation)} ${game.data.items[i].can_always_eat}")
+        out.push(" ${game.data.items[i].crafting_remainder} ${game.data.items[i].block}\n")
+    }
+}
+
+priv fn tags(game: bloodmoon_data.Game, mut out: str) {
+    for i in 0..game.data.tags.len() {
+        let registry = game.data.tags[i].registry.clone()
+        let name = game.data.tags[i].name.clone()
+        let found = game.tag(registry, name) ?? game.data.tags.len()
+        out.push("G $registry $name $found ${std.text.join(game.data.tags[i].values.clone(), ",")} [${list(game.data.tags[i].ids)}]\n")
+    }
+}
+
+priv fn fluids(game: bloodmoon_data.Game, mut out: str) {
+    for i in 0..game.data.fluids.len() {
+        let name = game.data.fluids[i].name.clone()
+        out.push("F ${game.data.fluids[i].id} $name ${game.data.fluids[i].default_state_index}")
+        out.push(" ${game.data.fluids[i].flow.tick_delay} ${game.data.fluids[i].flow.drop_off} ${game.data.fluids[i].flow.slope_find_distance}")
+        out.push(" ${game.data.fluids[i].fast_lava_flow.tick_delay} ${game.data.fluids[i].fast_lava_flow.drop_off} ${game.data.fluids[i].fast_lava_flow.slope_find_distance}")
+        out.push(" ${game.data.fluids[i].liquid_block_source}\n")
+        for k in 0..game.data.fluids[i].states.len() {
+            out.push("FS $name $k ${f(game.data.fluids[i].states[k].height)} ${game.data.fluids[i].states[k].level} ${game.data.fluids[i].states[k].is_empty}")
+            out.push(" ${f(game.data.fluids[i].states[k].blast_resistance)} ${game.data.fluids[i].states[k].block_state} ${game.data.fluids[i].states[k].is_still}\n")
+        }
+    }
+}
+
+priv fn biomes(game: bloodmoon_data.Game, mut out: str) {
+    for i in 0..game.data.biomes.len() {
+        let name = game.data.biomes[i].name.clone()
+        out.push("M $i $name ${game.data.biomes[i].has_precipitation} ${f(game.data.biomes[i].temperature)} ${game.data.biomes[i].frozen}")
+        out.push(" ${f(game.data.biomes[i].downfall)} ${f(game.data.biomes[i].creature_spawn_probability)}\n")
+        for k in 0..game.data.biomes[i].spawns.len() {
+            let category = game.data.biomes[i].spawns[k].category.to_u64()
+            out.push("MS $name ${bloodmoon_data.SPAWN_CATEGORIES[category]} ${game.data.biomes[i].spawns[k].entity}")
+            out.push(" ${game.data.biomes[i].spawns[k].min_count} ${game.data.biomes[i].spawns[k].max_count} ${game.data.biomes[i].spawns[k].weight}\n")
+        }
+        for k in 0..game.data.biomes[i].spawn_costs.len() {
+            out.push("MC $name ${game.data.biomes[i].spawn_costs[k].entity} ${d(game.data.biomes[i].spawn_costs[k].energy_budget)} ${d(game.data.biomes[i].spawn_costs[k].charge)}\n")
+        }
+    }
+}
+
+priv fn size(x: bloodmoon_data.Dimensions) -> str {
+    "${f(x.width)} ${f(x.height)} ${f(x.eye_height)}"
+}
+
+priv fn poses(name: str, kind: str, all: [bloodmoon_data.Pose], mut out: str) {
+    for i in 0..all.len() {
+        out.push("$kind $name ${all[i].name} ${size(all[i].size)}\n")
+    }
+}
+
+priv fn entities(game: bloodmoon_data.Game, mut out: str) {
+    for i in 0..game.data.entities.len() {
+        let name = game.data.entities[i].name.clone()
+        let category = game.data.entities[i].category.to_u64()
+        out.push("E $i $name ${size(game.data.entities[i].size)} ${f(game.data.entities[i].spawn_dimensions_scale)} $category")
+        out.push(" ${game.data.entities[i].mob} ${game.data.entities[i].is_enemy} ${game.data.entities[i].fire_immune} ${game.data.entities[i].summonable}")
+        out.push(" ${game.data.entities[i].saveable} ${game.data.entities[i].allowed_in_peaceful} ${game.data.entities[i].can_spawn_far_from_player}")
+        out.push(" ${game.data.entities[i].track_deltas} ${game.data.entities[i].client_tracking_range} ${game.data.entities[i].update_interval}")
+        out.push(" ${game.data.entities[i].limit_per_chunk}")
+        if game.data.entities[i].baby is .Some(baby) {
+            out.push(" ${size(baby)}\n")
+        } else {
+            out.push(" -\n")
+        }
+        poses(name, "EP", game.data.entities[i].poses, mut out)
+        poses(name, "EB", game.data.entities[i].baby_poses, mut out)
+    }
+}
+
+priv fn result(r: bloodmoon_data.Recipe) -> str {
+    let out = "${r.result} ${r.result_count} "
+    for e in r.result_effects {
+        out.push("${e.effect}:${e.duration},")
+    }
+    out
+}
+
+priv fn options(x: bloodmoon_data.Ingredient) -> str {
+    std.text.join(x.options, ",")
+}
+
+priv fn crafting(r: bloodmoon_data.Recipe, kind: str, mut out: str) {
+    out.push("CR $kind|${r.category}|${r.group}|${r.show_notification}|${std.text.join(r.pattern, "/")}|")
+    for x in r.ingredients {
+        out.push("${x.slot}=${options(x)};")
+    }
+    out.push("|${result(r)}|${r.min}|${r.max}|${r.add_material_count_to_result}\n")
+}
+
+/// The Rust crate keeps five recipe lists, each in recipe id order.
+priv fn recipes(game: bloodmoon_data.Game, mut out: str) {
+    for group in 0..5 {
+        for r in game.data.recipes {
+            let kind = bloodmoon_data.RECIPE_KINDS[r.kind.to_u64()].clone()
+            let in_group: u64 = if kind == "blasting" || kind == "campfire_cooking" || kind == "smelting" || kind == "smoking" {
+                1
+            } else if kind == "stonecutting" {
+                2
+            } else if kind == "smithing_trim" {
+                3
+            } else if kind == "smithing_transform" {
+                4
+            } else {
+                0
+            }
+            if in_group != group {
+                continue
+            }
+            if group == 0 {
+                crafting(r, kind, mut out)
+                continue
+            }
+            out.push("RC $kind")
+            if group == 1 {
+                out.push(" ${r.id} ${r.category} ${r.cooking_time} ${f(r.experience)}")
+            }
+            out.push("|${r.group}|")
+            for x in r.ingredients {
+                out.push("${options(x)};")
+            }
+            if group == 3 {
+                out.push("|${r.trim_pattern}\n")
+            } else {
+                out.push("|${result(r)}\n")
+            }
+        }
+    }
+}
+
+priv fn packets(game: bloodmoon_data.Game, mut out: str) {
+    let lines: Vec<str> = []
+    for p in game.data.packets {
+        let name = p.name.replace("/", "_").replace("-", "_")
+        let upper = ""
+        for c in name.chars() {
+            upper.push_char(std.text.Char(if c >= 'a' && c <= 'z' { c - 32 } else { c }))
+        }
+        let direction = if p.clientbound { "clientbound" } else { "serverbound" }
+        let id = game.packet_id(p.clientbound, p.phase, p.name) ?? -1
+        lines.push("P $direction ${p.phase} $upper $id\n")
+    }
+    lines.sort()
+    for line in lines {
+        out.push(line)
+    }
+}
+
+pub fn render(game: bloodmoon_data.Game) -> str {
+    let out = ""
+    blocks(game, mut out)
+    states(game, mut out)
+    shapes_and_sounds(game, mut out)
+    items(game, mut out)
+    tags(game, mut out)
+    fluids(game, mut out)
+    biomes(game, mut out)
+    entities(game, mut out)
+    recipes(game, mut out)
+    packets(game, mut out)
+    out
+}
+
+/// Prints every record of a data file: `blood run bloodmoon_data.dump.main -- FILE`.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: dump DATA_FILE")
+        return 2
+    }
+    try {
+        let text = render(bloodmoon_data.load(args[0])?)
+        std.sys.Stdio.write_out(text)?
+        0
+    } catch {
+        bloodmoon_data.Bad { what } => {
+            std.sys.Stdio.eprintln(what)
+            1
+        }
+        _ => ?,
+    }
+}

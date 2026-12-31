@@ -1,0 +1,77 @@
+namespace worldgen
+
+// Vanilla surface dumps: ore veins and surface rules on top of the noise stage.
+
+fn surface_matches(seed: u64, chunk_x: i32, chunk_z: i32, file: str) needs { std.sys.Fs, std.sys.Env } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let router = Router.load(data_dir(), "overworld", seed)?
+    let tree = BiomeTree.load(data_dir(), "${assets_dir()}/multi_noise_biome_tree.json", "overworld")?
+    let surface = Surface.load(data_dir(), "overworld", "${assets_dir()}/blocks.json", tree.names, seed)?
+    let blocks = router.fill_chunk(chunk_x, chunk_z)
+    router.build_surface(surface, tree, chunk_x, chunk_z, mut blocks)
+    matches_dump(blocks, file)?
+}
+
+test "surface matches vanilla at 0 0" {
+    provide { std.sys.Host } {
+        surface_matches(0, 0, 0, "no_blend_no_beard_surface_0_0.chunk")?
+    }
+}
+
+test "surface matches vanilla at 7 4" {
+    provide { std.sys.Host } {
+        surface_matches(0, 7, 4, "no_blend_no_beard_surface_7_4.chunk")?
+    }
+}
+
+test "badlands surface matches vanilla at -595 544" {
+    provide { std.sys.Host } {
+        surface_matches(0, -595, 544, "no_blend_no_beard_surface_badlands_-595_544.chunk")?
+    }
+}
+
+test "frozen ocean surface matches vanilla at -119 183" {
+    provide { std.sys.Host } {
+        surface_matches(0, -119, 183, "no_blend_no_beard_surface_frozen_ocean_-119_183.chunk")?
+    }
+}
+
+test "surface matches vanilla at -6 11 of seed 13579" {
+    provide { std.sys.Host } {
+        surface_matches(13579, -6, 11, "no_blend_no_beard_surface_13579_-6_11.chunk")?
+    }
+}
+
+test "surface matches vanilla at -2 15 of seed 13579" {
+    provide { std.sys.Host } {
+        surface_matches(13579, -2, 15, "no_blend_no_beard_surface_13579_-2_15.chunk")?
+    }
+}
+
+test "surface matches vanilla at -7 9 of seed 13579" {
+    provide { std.sys.Host } {
+        surface_matches(13579, -7, 9, "no_blend_no_beard_surface_13579_-7_9.chunk")?
+    }
+}
+
+test "every block of a chunk gets the biome that blending picks" {
+    provide { std.sys.Host } {
+        let router = Router.load(data_dir(), "overworld", 0)?
+        let tree = BiomeTree.load(data_dir(), "${assets_dir()}/multi_noise_biome_tree.json", "overworld")?
+        let surface = Surface.load(data_dir(), "overworld", "${assets_dir()}/blocks.json", tree.names, 0)?
+        // A chunk with a biome border at every height.
+        let around: Vec<Vec<u8>> = []
+        for x in -9i32..-6 {
+            for z in -4i32..-1 { around.push(router.fill_biomes(tree, x, z)) }
+        }
+        let found = surface.block_biomes(around, -8, -3)
+        let kinds: Set<u8> = Set.new()
+        for i in 0..found.len() {
+            let _ = kinds.insert(found[i])
+            let (bx, by, bz) = blend_biome(surface.mixer, -128 + (i % 16).to_i32(), MIN_Y + (i / 256).to_i32(), -48 + (i / 16 % 16).to_i32())
+            let y = std.num.clamp(by, -16, 79) + 16
+            let chunk = ((bx >> 2) + 9) * 3 + (bz >> 2) + 4
+            assert found[i] == around[chunk.to_u64()][(y + ((bx & 3) + (bz & 3) * 4) * 96).to_u64()]
+        }
+        assert kinds.len() > 1
+    }
+}

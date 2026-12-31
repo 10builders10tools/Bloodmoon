@@ -1,0 +1,96 @@
+namespace bloodmoon_data
+
+pub fn Game.block_id(game: Game, name: str) -> Option<u16> {
+    game.block_names.lookup(name)
+}
+
+pub fn Game.item_id(game: Game, name: str) -> Option<u16> {
+    game.item_names.lookup(name)
+}
+
+pub fn Game.sound_id(game: Game, name: str) -> Option<u16> {
+    game.sound_names.lookup(name)
+}
+
+/// Block id of a state id.
+pub fn Game.block_of(game: Game, state: u16) -> Option<u16> {
+    let s = state.to_u64()
+    if s < game.data.states.len() { .Some(game.data.states[s].block) } else { .None }
+}
+
+/// Value index of each property of `state`, in `Block.properties` order.
+pub fn Game.property_values(game: Game, state: u16) -> Option<Vec<u16>> {
+    let block = game.block_of(state)?.to_u64()
+    let count = game.data.blocks[block].properties.len()
+    let out: Vec<u16> = Vec.filled(count, 0)
+    let rest = state - game.data.blocks[block].first_state
+    let i = count
+    while i > 0 {
+        i -= 1
+        let p = game.data.blocks[block].properties[i].to_u64()
+        let values = game.data.properties[p].values.len().to_u16()
+        out[i] = rest % values
+        rest /= values
+    }
+    .Some(out)
+}
+
+/// State id of `block` with the given value index per property. The reverse of `property_values`.
+pub fn Game.state_of(game: Game, block: u16, values: [u16]) -> Option<u16> {
+    let b = block.to_u64()
+    if b >= game.data.blocks.len() || values.len() != game.data.blocks[b].properties.len() {
+        return .None
+    }
+    let offset: u16 = 0
+    for i in 0..values.len() {
+        let p = game.data.blocks[b].properties[i].to_u64()
+        let count = game.data.properties[p].values.len().to_u16()
+        if values[i] >= count {
+            return .None
+        }
+        offset = offset * count + values[i]
+    }
+    .Some(game.data.blocks[b].first_state + offset)
+}
+
+/// `isFaceSturdy`; `direction` is 0 down, 1 up, 2 north, 3 south, 4 west, 5 east.
+pub fn State.side_solid(s: State, direction: u8) -> bool {
+    direction < 6 && (s.sides >> direction) & 1 != 0
+}
+
+/// Index into `data.tags`. `registry` is like `block`, `name` like `minecraft:logs`.
+pub fn Game.tag(game: Game, registry: str, name: str) -> Option<u64> {
+    game.tag_names.lookup("$registry $name")
+}
+
+pub fn Game.has_tag(game: Game, registry: str, name: str, id: u16) -> bool {
+    if game.tag(registry, name) is .Some(i) {
+        game.data.tags[i].ids.contains(id)
+    } else {
+        false
+    }
+}
+
+/// Fluid index of a block state. The narrowest range wins.
+pub fn Game.fluid_of(game: Game, state: u16) -> Option<u64> {
+    let best: Option<u64> = .None
+    let width: u16 = NONE
+    for i in 0..game.data.fluids.len() {
+        let first = game.data.fluids[i].first_block_state
+        let last = game.data.fluids[i].last_block_state
+        if state >= first && state <= last && last - first < width {
+            width = last - first
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+pub fn Game.packet_id(game: Game, clientbound: bool, phase: str, name: str) -> Option<i32> {
+    for p in game.data.packets {
+        if p.clientbound == clientbound && p.phase == phase && p.name == name {
+            return .Some(p.id)
+        }
+    }
+    .None
+}

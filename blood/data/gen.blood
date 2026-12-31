@@ -1,0 +1,66 @@
+namespace bloodmoon_data
+
+/// Reads an `assets/` directory, including the vanilla `datapack/` under it.
+pub fn generate(assets: str) -> Data needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    if !std.sys.Fs.exists("$assets/datapack/data/minecraft")? {
+        fail Bad { what: "$assets/datapack is missing; fetch-data.py downloads it" }
+    }
+    let version = read_json("$assets/game_version.json")?
+    let sounds = gen_sounds(assets)?
+    let sound_ids: Map<str, u16> = Map.new()
+    for i in 0..sounds.len() {
+        sound_ids.insert(sounds[i].clone(), i.to_u16())
+    }
+    let blocks = gen_blocks(assets, sound_ids)?
+    let items = gen_items(assets, blocks.blocks)?
+    let fluids = gen_fluids(assets, blocks.blocks)?
+    let biomes = gen_biomes(assets)?
+    let entities = gen_entities(assets)?
+    let registries = Registries {
+        blocks: names_to_ids(blocks.blocks.map { b => b.name.clone() }),
+        items: names_to_ids(items.map { i => i.name.clone() }),
+        entities: names_to_ids(entities.map { e => e.name.clone() }),
+        fluids: fluids,
+    }
+    let tags = gen_tags(assets, registries)?
+    Data {
+        game_version: text(version, "id", "game_version.json")?,
+        protocol_version: int(version, "protocol_version", "game_version.json", 0, 1_000_000)?.to_u64().to_u32(),
+        properties: blocks.properties,
+        blocks: blocks.blocks,
+        states: blocks.states,
+        shapes: blocks.shapes,
+        shape_lists: blocks.shape_lists,
+        sound_types: blocks.sound_types,
+        sounds,
+        items,
+        tags,
+        fluids: registries.fluids,
+        biomes,
+        entities,
+        recipes: gen_recipes(assets)?,
+        packets: gen_packets(assets)?,
+    }
+}
+
+/// Writes the data file: `blood run bloodmoon_data.main -- ASSETS OUT`.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: generate ASSETS_DIR OUT_FILE")
+        return 2
+    }
+    try {
+        let bytes = encode(generate(args[0])?)
+        // refuse to write what the loader would refuse to read
+        let _ = decode(bytes)?
+        std.sys.Fs.write(args[1], bytes)?
+        0
+    } catch {
+        Bad { what } => {
+            std.sys.Stdio.eprintln(what)
+            1
+        }
+        _ => ?,
+    }
+}
