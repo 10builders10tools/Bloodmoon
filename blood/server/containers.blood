@@ -88,9 +88,13 @@ fn chest_parts(light: solar.Solar, data: bloodmoon_data.Data, at: (i32, i32, i32
 }
 
 fn World.watch(mut w: World, parts: Vec<(i32, i32, i32)>, opened: bool) {
+    let first = true
     for at in parts {
         let key = box_key(at)
         let before = w.boxes.viewers.remove(key) ?? 0
+        // the first player to look in opens the lid, the last to leave shuts it
+        if first && before == (if opened { 0u64 } else { 1 }) { w.lid_noise(parts, opened) }
+        first = false
         let now = if opened { before + 1 } else { before.saturating_sub(1) }
         if now > 0 { w.boxes.viewers.insert(key, now) }
         let p = placing.Pos { x: at.0, y: at.1, z: at.2 }

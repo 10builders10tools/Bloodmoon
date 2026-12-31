@@ -1,6 +1,10 @@
 /// Doors, trapdoors and fence gates: power and clicks. Their halves and walls are placing's.
 namespace pulse
 
+fn Engine.switched(mut e: Engine, p: placing.Pos, state: u16, hand: bool) {
+    e.out.push(Out.Switched { x: p.x, y: p.y, z: p.z, state, hand })
+}
+
 fn Engine.door_powered<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
     let other = p.to(if e.rules.get(state, placing.P_HALF) == placing.V_LOWER { placing.UP } else { placing.DOWN })
     e.receives(l, p) || e.receives(l, other)
@@ -12,6 +16,7 @@ fn Engine.door_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, st
     let signal = e.door_powered(l, p, state)
     if signal == e.powered(state) { return }
     let next = e.rules.with_bool(e.rules.with_bool(state, placing.P_POWERED, signal), placing.P_OPEN, signal)
+    if signal != e.rules.is(state, placing.P_OPEN) { e.switched(p, next, false) }
     let _ = e.set(l, p, next, UPDATE_CLIENTS)
 }
 
@@ -20,11 +25,14 @@ fn Engine.flap_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, st
     let signal = e.receives(l, p)
     if signal == e.powered(state) { return }
     let next = e.rules.with_bool(e.rules.with_bool(state, placing.P_POWERED, signal), placing.P_OPEN, signal)
+    if signal != e.rules.is(state, placing.P_OPEN) { e.switched(p, next, false) }
     let _ = e.set(l, p, next, UPDATE_CLIENTS)
 }
 
 fn Engine.gate_use<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, look: u8) {
     let next = state
     if !e.rules.is(state, placing.P_OPEN) && e.rules.facing(state) == placing.opposite(look) { next = e.rules.face_to(next, look) }
-    let _ = e.set(l, p, e.rules.with_bool(next, placing.P_OPEN, !e.rules.is(state, placing.P_OPEN)), UPDATE_CLIENTS)
+    let next = e.rules.with_bool(next, placing.P_OPEN, !e.rules.is(state, placing.P_OPEN))
+    e.switched(p, next, true)
+    let _ = e.set(l, p, next, UPDATE_CLIENTS)
 }
