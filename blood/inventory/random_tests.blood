@@ -1,0 +1,159 @@
+namespace inventory
+
+@derive(Copy)
+struct Rng { state: u64 }
+
+@overflow(wrap)
+fn Rng.below(mut r: Rng, n: u64) -> u64 {
+    r.state = r.state * 6364136223846793005 + 1442695040888963407
+    (r.state >> 33) % n
+}
+
+struct Click { mode: u64, button: i64, slot: i64 }
+
+// A batch is one click, or a whole drag so that drags actually complete.
+fn random_clicks(mut r: Rng, len: u64) -> Vec<Click> {
+    let out: Vec<Click> = []
+    let slot = r.below(len).to_i64()
+    let kind = r.below(12)
+    if kind < 4 {
+        let button = r.below(2).to_i64()
+        if r.below(12) == 0 { slot = -999 }
+        out.push(Click { mode: 0, button, slot })
+    } else if kind == 4 {
+        out.push(Click { mode: 1, button: r.below(2).to_i64(), slot })
+    } else if kind == 5 {
+        let button = if r.below(5) == 0 { 40i64 } else { r.below(9).to_i64() }
+        out.push(Click { mode: 2, button, slot })
+    } else if kind == 6 {
+        out.push(Click { mode: 3, button: 2, slot })
+    } else if kind == 7 {
+        out.push(Click { mode: 4, button: r.below(2).to_i64(), slot })
+    } else if kind < 10 {
+        let style = r.below(3).to_i64() * 4
+        out.push(Click { mode: 5, button: style, slot: -999 })
+        let used: Vec<i64> = []
+        for _ in 0..r.below(5) + 1 {
+            let at = r.below(len).to_i64()
+            if !used.contains(at) {
+                used.push(at)
+                out.push(Click { mode: 5, button: style + 1, slot: at })
+            }
+        }
+        out.push(Click { mode: 5, button: style + 2, slot: -999 })
+    } else if kind == 10 {
+        out.push(Click { mode: 6, button: 0, slot })
+    } else {
+        // Result slot and armor get extra traffic.
+        out.push(Click { mode: r.below(2), button: r.below(2).to_i64(), slot: r.below(9).to_i64() % len.to_i64() })
+    }
+    out
+}
+
+fn menu_of(kind: u64) -> Menu {
+    if kind == 0 { return Menu.player() }
+    if kind == 1 { return Menu.crafting_table() }
+    if kind == 2 { return Menu.chest(27) }
+    Menu.furnace(.Smelting)
+}
+
+fn tally(mut out: Map<str, u64>, s: Stack) {
+    if s.is_empty() { return }
+    let key = "${s.item}"
+    for c in s.patch { key.push(c.name) }
+    let have = out.lookup(key) ?? 0
+    out.insert(key, have + s.count)
+}
+
+fn totals(m: Menu) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for s in m.stacks { tally(mut out, s) }
+    for s in m.drops { tally(mut out, s) }
+    tally(mut out, m.cursor)
+    out
+}
+
+// before + produced - consumed must equal after, for every item and patch.
+fn balanced(m: Menu, before: Map<str, u64>) -> bool {
+    let want = before.clone()
+    for s in m.produced { tally(mut want, s) }
+    let got = totals(m)
+    for s in m.consumed { tally(mut got, s) }
+    if want.len() != got.len() { return false }
+    for key in want.keys_view() {
+        if want.lookup(key) != got.lookup(key) { return false }
+    }
+    true
+}
+
+fn fill(mut r: Rng, mut m: Menu, rules: Rules, pool: Vec<u64>) {
+    for i in 0..m.slots.len() {
+        if r.below(3) != 0 || m.slots[i].kind == SlotKind.Result || m.slots[i].kind == SlotKind.Output { continue }
+        let id = pool[r.below(pool.len())]
+        let s = Stack.of(id, 1)
+        let max = s.max_size(rules.items)
+        s.count = if m.slots[i].kind is .Armor { .. } { 1u64 } else { r.below(max) + 1 }
+        if id == 1 && r.below(4) == 0 { s.patch.push(Component { name: "custom", data: [1] }) }
+        m.set(i, move s, rules)
+    }
+    // Keep the crafting grid busy.
+    for g in 0..m.grid_width * m.grid_width {
+        if r.below(2) == 0 { m.set(g + 1, Stack.of(r.below(2) + 1, r.below(8) + 1), rules) }
+    }
+}
+
+test "long click sequences never create or lose items" {
+    let rules = test_rules()?
+    let pool: Vec<u64> = [1, 1, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15]
+    let crafted = 0u64
+    for seed in 0u64..400 {
+        let r = Rng { state: seed }
+        r.below(2)
+        let m = menu_of(seed % 4)
+        fill(mut r, mut m, rules, pool)
+        m.refresh(rules)
+        for _ in 0..400 {
+            let before = totals(m)
+            if r.below(150) == 0 {
+                m.close(rules)
+                assert balanced(m, before)
+                fill(mut r, mut m, rules, pool)
+                m.drops.clear()
+                continue
+            }
+            for c in random_clicks(mut r, m.slots.len()) {
+                let .Some(mode) = Mode.from_wire(c.mode) else { continue }
+                m.click(mode, c.button, c.slot, rules)
+            }
+            assert balanced(m, before)
+            crafted += m.produced.len()
+            for s in m.stacks {
+                assert s.is_empty() || (s.count <= s.max_size(rules.items))
+                assert !s.is_empty() || (s.item == 0 && s.count == 0)
+            }
+            m.produced.clear()
+            m.consumed.clear()
+            m.drops.clear()
+        }
+    }
+    // The sequences must actually reach crafting.
+    assert crafted > 50
+}
+
+test "hostile click values do nothing harmful" {
+    let rules = test_rules()?
+    let m = Menu.player()
+    let pool: Vec<u64> = [1, 7, 5]
+    let r = Rng { state: 1 }
+    fill(mut r, mut m, rules, pool)
+    m.creative = false
+    let before = totals(m)
+    let values: Vec<i64> = [std.i64.MIN, -1000, -999, -1, 0, 9, 45, 46, 127, std.i64.MAX]
+    for wire in 0u64..9 {
+        let .Some(mode) = Mode.from_wire(wire) else { continue }
+        for button in values {
+            for slot in values { m.click(mode, button, slot, rules) }
+        }
+    }
+    assert balanced(m, before)
+}

@@ -88,10 +88,9 @@ pub struct Conn {
     /// The highest click the client wants an answer to, and the last one answered.
     acknowledged: i32,
     answered: i32,
-    /// The player's own window.
-    slots: Vec<vascular.Slot>,
-    /// The selected hotbar slot.
-    held: u64,
+    bag: Bag,
+    /// The block whose window is open.
+    window_at: (i32, i32, i32),
     center: Option<(i64, i64)>,
     chunks: Vec<(i64, i64)>,
 }
@@ -115,8 +114,8 @@ pub fn Conn.new(now: u64) -> Conn {
         actions: [],
         acknowledged: -1,
         answered: -1,
-        slots: Vec.filled(WINDOW, vascular.Slot.empty()),
-        held: 0,
+        bag: Bag.new(),
+        window_at: (0, 0, 0),
         center: .None,
         chunks: [],
     }

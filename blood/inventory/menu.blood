@@ -1,0 +1,630 @@
+namespace inventory
+
+/// Click outside the window.
+pub const OUTSIDE: i64 = -999
+/// Player inventory: 0-8 hotbar, 9-35 main, 36-39 feet to head, 40 offhand. Container items follow.
+pub const OFFHAND: u64 = 40
+pub const PLAYER_SIZE: u64 = 41
+const MAX_REPEAT: u64 = 4096
+
+@derive(Copy, Eq)
+pub enum Mode { Pickup, QuickMove, Swap, Clone, Throw, Drag, PickupAll }
+
+/// Wire value of the container click mode.
+pub fn Mode.from_wire(n: u64) -> Option<Mode> {
+    if n == 0 { return .Some(.Pickup) }
+    if n == 1 { return .Some(.QuickMove) }
+    if n == 2 { return .Some(.Swap) }
+    if n == 3 { return .Some(.Clone) }
+    if n == 4 { return .Some(.Throw) }
+    if n == 5 { return .Some(.Drag) }
+    if n == 6 { return .Some(.PickupAll) }
+    .None
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Player, Crafting, Chest, Furnace }
+
+@derive(Copy, Eq)
+pub enum SlotKind { Normal, Armor { equip: Equip }, Fuel, Output, Result }
+
+@derive(Copy)
+pub struct Slot { pub at: u64, pub kind: SlotKind }
+
+/// One open window plus the player inventory behind it. It owns every stack.
+pub struct Menu {
+    pub kind: Kind
+    pub slots: Vec<Slot>
+    pub stacks: Vec<Stack>
+    pub cursor: Stack
+    /// Crafting preview; not a stored item.
+    pub result: Stack
+    /// Items thrown into the world, in order. The caller drains them.
+    pub drops: Vec<Stack>
+    /// Crafting ledger: what recipes consumed and created. The caller drains them.
+    pub consumed: Vec<Stack>
+    pub produced: Vec<Stack>
+    pub grid_width: u64 = 0
+    pub selected: u64 = 0
+    pub cooker: Cooker = Cooker.Smelting
+    pub creative: bool = false
+    drag: Vec<u64>
+}
+
+fn Menu.add(mut m: Menu, at: u64, kind: SlotKind) { m.slots.push(Slot { at, kind }) }
+
+fn Menu.add_player(mut m: Menu) {
+    for i in 9..36 { m.add(i, .Normal) }
+    for i in 0..9 { m.add(i, .Normal) }
+}
+
+fn blank(kind: Kind, extra: u64) -> Menu {
+    let stacks: Vec<Stack> = []
+    for _ in 0..PLAYER_SIZE + extra { stacks.push(Stack.empty()) }
+    Menu {
+        kind,
+        slots: [],
+        stacks,
+        cursor: Stack.empty(),
+        result: Stack.empty(),
+        drops: [],
+        consumed: [],
+        produced: [],
+        drag: [],
+    }
+}
+
+fn crafting(kind: Kind, width: u64) -> Menu {
+    let m = blank(kind, width * width)
+    m.grid_width = width
+    m.add(0, .Result)
+    for i in 0..width * width { m.add(PLAYER_SIZE + i, .Normal) }
+    m
+}
+
+/// The inventory screen: result, 2x2 grid, armor, main, hotbar, offhand.
+pub fn Menu.player() -> Menu {
+    let m = crafting(.Player, 2)
+    m.add(39, .Armor { equip: .Head })
+    m.add(38, .Armor { equip: .Chest })
+    m.add(37, .Armor { equip: .Legs })
+    m.add(36, .Armor { equip: .Feet })
+    m.add_player()
+    m.add(OFFHAND, .Normal)
+    m
+}
+
+pub fn Menu.crafting_table() -> Menu {
+    let m = crafting(.Crafting, 3)
+    m.add_player()
+    m
+}
+
+/// A plain container of `size` slots (chest, barrel, hopper, dispenser), capped at 54.
+pub fn Menu.chest(size: u64) -> Menu {
+    let n = std.num.clamp(size, 1, 54)
+    let m = blank(.Chest, n)
+    for i in 0..n { m.add(PLAYER_SIZE + i, .Normal) }
+    m.add_player()
+    m
+}
+
+/// Input, fuel, output. `cooker` is smelting, blasting or smoking.
+pub fn Menu.furnace(cooker: Cooker) -> Menu {
+    let m = blank(.Furnace, 3)
+    m.cooker = cooker
+    m.add(PLAYER_SIZE, .Normal)
+    m.add(PLAYER_SIZE + 1, .Fuel)
+    m.add(PLAYER_SIZE + 2, .Output)
+    m.add_player()
+    m
+}
+
+/// Everything a click needs to read.
+pub struct Rules {
+    pub items: Items
+    pub recipes: Recipes
+}
+
+pub fn Menu.get(m: Menu, i: u64) -> Stack {
+    let slot = m.slots[i]
+    if slot.kind == SlotKind.Result { m.result.dup() } else { m.stacks[slot.at].dup() }
+}
+
+fn Menu.holds(m: Menu, i: u64, like: Stack) -> bool {
+    let slot = m.slots[i]
+    if slot.kind == SlotKind.Result { m.result.same(like) } else { m.stacks[slot.at].same(like) }
+}
+
+fn Menu.filled(m: Menu, i: u64) -> bool {
+    let slot = m.slots[i]
+    if slot.kind == SlotKind.Result { !m.result.is_empty() } else { !m.stacks[slot.at].is_empty() }
+}
+
+/// The result slot ignores writes and is recomputed from the grid instead.
+pub fn Menu.set(mut m: Menu, i: u64, move s: Stack, rules: Rules) {
+    let slot = m.slots[i]
+    if slot.kind == SlotKind.Result {
+        m.refresh(rules)
+    } else if s.is_empty() {
+        m.stacks[slot.at] = Stack.empty()
+    } else {
+        m.stacks[slot.at] = s
+    }
+}
+
+fn can_insert(kind: SlotKind, s: Stack, items: Items) -> bool {
+    match kind {
+        .Normal => true,
+        .Armor { equip } => {
+            let (want, player) = s.equip(items)
+            want == equip && player
+        },
+        .Fuel => {
+            if s.is_empty() || s.item >= items.list.len() { return false }
+            items.list[s.item].fuel || items.list[s.item].name == "bucket"
+        },
+        .Output => false,
+        .Result => false,
+    }
+}
+
+fn max_for(kind: SlotKind, s: Stack, items: Items) -> u64 {
+    let max = std.num.min(s.max_size(items), MAX_COUNT)
+    if kind is .Armor { .. } { return std.num.min(max, 1) }
+    if kind == SlotKind.Fuel && !s.is_empty() && s.item < items.list.len() && items.list[s.item].name == "bucket" {
+        return 1
+    }
+    max
+}
+
+fn Menu.can_take(m: Menu, i: u64) -> bool {
+    if m.slots[i].kind is .Armor { .. } {
+        return m.creative || !m.stacks[m.slots[i].at].binds()
+    }
+    true
+}
+
+// Returns empty when nothing may be taken. The result slot always gives its whole stack.
+fn Menu.take_range(mut m: Menu, i: u64, min: u64, max: u64, rules: Rules) -> Stack {
+    if !m.can_take(i) { return Stack.empty() }
+    let kind = m.slots[i].kind
+    let held = m.get(i)
+    if !can_insert(kind, held, rules.items) && held.count > max { return Stack.empty() }
+    if kind == SlotKind.Result { return held }
+    let at = m.slots[i].at
+    m.stacks[at].split(std.num.min(min, max))
+}
+
+fn Menu.safe_take(mut m: Menu, i: u64, min: u64, max: u64, rules: Rules) -> Stack {
+    let taken = m.take_range(i, min, max, rules)
+    if !taken.is_empty() { m.on_take(i, rules) }
+    taken
+}
+
+// Moves up to `count` items of `stack` into the slot; what is left stays in `stack`.
+fn Menu.insert_count(mut m: Menu, i: u64, mut stack: Stack, count: u64, rules: Rules) {
+    let kind = m.slots[i].kind
+    if stack.is_empty() || !can_insert(kind, stack, rules.items) { return }
+    let held = m.get(i)
+    let room = max_for(kind, stack, rules.items).saturating_sub(held.count)
+    let n = std.num.min(std.num.min(count, stack.count), room)
+    if n == 0 { return }
+    if held.is_empty() {
+        let moved = stack.split(n)
+        m.set(i, move moved, rules)
+    } else if stack.same(held) {
+        stack.shrink(n)
+        held.count += n
+        m.set(i, move held, rules)
+    }
+}
+
+// Stacks onto matching slots first, then fills the first empty slot that accepts the item.
+fn Menu.insert_item(mut m: Menu, mut stack: Stack, start: u64, end: u64, from_last: bool, rules: Rules) -> bool {
+    let moved = false
+    if stack.max_size(rules.items) > 1 {
+        for n in 0..end - start {
+            if stack.is_empty() { break }
+            let i = if from_last { end - 1 - n } else { start + n }
+            if !m.filled(i) || !m.holds(i, stack) { continue }
+            let held = m.get(i)
+            let max = max_for(m.slots[i].kind, held, rules.items)
+            if held.count + stack.count <= max {
+                held.count += stack.count
+                stack = Stack.empty()
+            } else if held.count < max {
+                stack.shrink(max - held.count)
+                held.count = max
+            } else {
+                continue
+            }
+            m.set(i, move held, rules)
+            moved = true
+        }
+    }
+    if !stack.is_empty() {
+        for n in 0..end - start {
+            let i = if from_last { end - 1 - n } else { start + n }
+            let kind = m.slots[i].kind
+            if m.filled(i) || !can_insert(kind, stack, rules.items) { continue }
+            let max = max_for(kind, stack, rules.items)
+            let part = stack.split(max)
+            m.set(i, move part, rules)
+            moved = true
+            break
+        }
+    }
+    moved
+}
+
+// Player inventory insertion: selected slot, offhand, any partial stack, then the first empty slot.
+fn Menu.room_for(m: Menu, stack: Stack, items: Items) -> Option<u64> {
+    let order: Vec<u64> = [m.selected, OFFHAND]
+    for i in 0..36 { order.push(i) }
+    for at in order {
+        let held = m.stacks[at].dup()
+        if !held.is_empty() && held.same(stack) && held.count < held.max_size(items) { return .Some(at) }
+    }
+    for at in 0..36 {
+        if m.stacks[at].is_empty() { return .Some(at) }
+    }
+    .None
+}
+
+/// Puts as much of `stack` as fits into the player inventory.
+pub fn Menu.give(mut m: Menu, mut stack: Stack, rules: Rules) {
+    while !stack.is_empty() {
+        let at = m.room_for(stack, rules.items) ?? PLAYER_SIZE
+        if at == PLAYER_SIZE { break }
+        let have = m.stacks[at].count
+        let n = std.num.min(stack.count, stack.max_size(rules.items).saturating_sub(have))
+        if n == 0 { break }
+        let part = stack.split(n)
+        if have == 0 {
+            m.stacks[at] = part
+        } else {
+            m.stacks[at].count += n
+        }
+    }
+}
+
+fn Menu.give_or_drop(mut m: Menu, move stack: Stack, rules: Rules) {
+    m.give(mut stack, rules)
+    if !stack.is_empty() { m.drops.push(stack) }
+}
+
+// Taking a result consumes one of each grid item and leaves remainders behind.
+fn Menu.on_take(mut m: Menu, i: u64, rules: Rules) {
+    if m.slots[i].kind != SlotKind.Result { return }
+    // A shift-click also drops what did not fit, so the whole result is created, not only `taken`.
+    m.produced.push(m.result.dup())
+    for g in 0..m.grid_width * m.grid_width {
+        let at = PLAYER_SIZE + g
+        if m.stacks[at].is_empty() { continue }
+        let left = remainder_of(m.stacks[at], rules.items)
+        m.consumed.push(m.stacks[at].with_count(1))
+        m.stacks[at].shrink(1)
+        if left.is_empty() { continue }
+        m.produced.push(left.dup())
+        if m.stacks[at].is_empty() {
+            m.stacks[at] = left
+        } else if m.stacks[at].same(left) {
+            m.stacks[at].count += left.count
+        } else {
+            m.give_or_drop(move left, rules)
+        }
+    }
+    m.refresh(rules)
+}
+
+pub fn Menu.grid(m: Menu) -> Vec<Stack> {
+    let grid: Vec<Stack> = []
+    for g in 0..m.grid_width * m.grid_width { grid.push(m.stacks[PLAYER_SIZE + g].dup()) }
+    grid
+}
+
+/// Recomputes the crafting preview. Call after writing to the grid directly.
+pub fn Menu.refresh(mut m: Menu, rules: Rules) {
+    if m.grid_width == 0 { return }
+    m.result = match rules.recipes.find(m.grid(), m.grid_width, rules.items) {
+        .Some(s) => s,
+        .None => Stack.empty(),
+    }
+}
+
+// Writes the remainder of a shift-clicked stack back and returns how many items left the slot.
+fn Menu.finish_move(mut m: Menu, i: u64, rest: Stack, before: u64, rules: Rules) -> bool {
+    m.set(i, rest.dup(), rules)
+    rest.count != before
+}
+
+// One shift-click pass. Returns the stack that was in the slot if anything moved, else empty.
+fn Menu.quick_move(mut m: Menu, i: u64, rules: Rules) -> Stack {
+    if !m.filled(i) || !m.can_take(i) { return Stack.empty() }
+    let prev = m.get(i)
+    let rest = prev.dup()
+    let end = m.slots.len()
+    let moved = match m.kind {
+        .Chest => {
+            let n = end - 36
+            if i < n {
+                m.insert_item(mut rest, n, end, true, rules)
+            } else {
+                m.insert_item(mut rest, 0, n, false, rules)
+            }
+        },
+        .Furnace => m.furnace_move(i, mut rest, rules),
+        .Crafting => m.table_move(i, mut rest, rules),
+        .Player => m.player_move(i, mut rest, rules),
+    }
+    if !moved { return Stack.empty() }
+    if !m.finish_move(i, rest, prev.count, rules) { return Stack.empty() }
+    if m.kind != Kind.Chest {
+        m.on_take(i, rules)
+        // A result that only partly fits drops the rest into the world.
+        if m.slots[i].kind == SlotKind.Result && !rest.is_empty() { m.drops.push(rest.dup()) }
+    }
+    prev
+}
+
+fn Menu.furnace_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool {
+    if i == 2 { return m.insert_item(mut rest, 3, 39, true, rules) }
+    if i < 2 { return m.insert_item(mut rest, 3, 39, false, rules) }
+    if rules.recipes.cooking_for(m.cooker, rest.item).is_some() { return m.insert_item(mut rest, 0, 1, false, rules) }
+    if !rest.is_empty() && rest.item < rules.items.list.len() && rules.items.list[rest.item].fuel {
+        return m.insert_item(mut rest, 1, 2, false, rules)
+    }
+    if i < 30 { return m.insert_item(mut rest, 30, 39, false, rules) }
+    m.insert_item(mut rest, 3, 30, false, rules)
+}
+
+fn Menu.table_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool {
+    if i == 0 { return m.insert_item(mut rest, 10, 46, true, rules) }
+    if i < 10 { return m.insert_item(mut rest, 10, 46, false, rules) }
+    if m.insert_item(mut rest, 1, 10, false, rules) { return true }
+    if i < 37 { return m.insert_item(mut rest, 37, 46, false, rules) }
+    m.insert_item(mut rest, 10, 37, false, rules)
+}
+
+fn armor_index(equip: Equip) -> Option<u64> {
+    match equip {
+        .Head => .Some(5),
+        .Chest => .Some(6),
+        .Legs => .Some(7),
+        .Feet => .Some(8),
+        .None | .Offhand | .Body | .Saddle => .None,
+    }
+}
+
+fn Menu.player_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool {
+    let (equip, _) = rest.equip(rules.items)
+    if i == 0 { return m.insert_item(mut rest, 9, 45, true, rules) }
+    if i < 9 { return m.insert_item(mut rest, 9, 45, false, rules) }
+    if armor_index(equip) is .Some(a) && !m.filled(a) && can_insert(m.slots[a].kind, rest, rules.items) {
+        return m.insert_item(mut rest, a, a + 1, false, rules)
+    }
+    if equip == Equip.Offhand && i != 45 && !m.filled(45) { return m.insert_item(mut rest, 45, 46, false, rules) }
+    if i == 45 { return m.insert_item(mut rest, 9, 45, false, rules) }
+    if i < 36 { return m.insert_item(mut rest, 36, 45, false, rules) }
+    m.insert_item(mut rest, 9, 36, false, rules)
+}
+
+/// Applies one container click from a client. Invalid input does nothing.
+pub fn Menu.click(mut m: Menu, mode: Mode, button: i64, slot: i64, rules: Rules) {
+    let len = m.slots.len().to_i64()
+    if slot >= len { return }
+    // `len` means "no slot".
+    let i = if slot >= 0 { slot.to_u64() } else { m.slots.len() }
+    let real = i < m.slots.len()
+    // Never hand out a preview that no longer matches the grid.
+    m.refresh(rules)
+    match mode {
+        .Pickup | .QuickMove => {
+            if button == 0 || button == 1 {
+                if slot == OUTSIDE {
+                    m.drop_cursor(button == 0)
+                } else if real {
+                    if mode == Mode.Pickup { m.pickup(i, button == 0, rules) } else { m.shift(i, rules) }
+                }
+            }
+        },
+        .Swap => {
+            if real && ((button >= 0 && button < 9) || button == 40) { m.swap(i, button.to_u64(), rules) }
+        },
+        .Clone => {
+            if real && m.creative && m.cursor.is_empty() {
+                let held = m.get(i)
+                m.cursor = held.with_count(held.max_size(rules.items))
+            }
+        },
+        .Throw => {
+            if real && m.cursor.is_empty() { m.throw_from(i, button == 1, rules) }
+        },
+        .Drag => m.drag_step(button, slot, rules),
+        .PickupAll => {
+            if button == 0 { m.pickup_all(rules) }
+        },
+    }
+    m.refresh(rules)
+}
+
+fn Menu.drop_cursor(mut m: Menu, all: bool) {
+    if m.cursor.is_empty() { return }
+    let n = if all { m.cursor.count } else { 1u64 }
+    let part = m.cursor.split(n)
+    m.drops.push(part)
+}
+
+fn Menu.shift(mut m: Menu, i: u64, rules: Rules) {
+    for _ in 0..MAX_REPEAT {
+        let moved = m.quick_move(i, rules)
+        if moved.is_empty() || !m.holds(i, moved) { break }
+    }
+}
+
+fn Menu.pickup(mut m: Menu, i: u64, left: bool, rules: Rules) {
+    let held = m.get(i)
+    let cursor = std.mem.replace(mut m.cursor, Stack.empty())
+    if held.is_empty() {
+        let n = if left { cursor.count } else { 1u64 }
+        m.insert_count(i, mut cursor, n, rules)
+    } else if m.can_take(i) {
+        let kind = m.slots[i].kind
+        if cursor.is_empty() {
+            let n = if left { held.count } else { (held.count + 1) / 2 }
+            let taken = m.take_range(i, n, MAX_COUNT, rules)
+            if !taken.is_empty() {
+                cursor = taken.dup()
+                m.on_take(i, rules)
+            }
+        } else if can_insert(kind, cursor, rules.items) {
+            if held.same(cursor) {
+                let n = if left { cursor.count } else { 1u64 }
+                m.insert_count(i, mut cursor, n, rules)
+            } else if cursor.count <= max_for(kind, cursor, rules.items) {
+                m.set(i, move cursor, rules)
+                cursor = held
+            }
+        } else if held.same(cursor) {
+            let room = cursor.max_size(rules.items).saturating_sub(cursor.count)
+            let taken = m.take_range(i, held.count, room, rules)
+            if !taken.is_empty() {
+                cursor.count += taken.count
+                m.on_take(i, rules)
+            }
+        }
+    }
+    m.cursor = cursor
+}
+
+fn Menu.pickup_all(mut m: Menu, rules: Rules) {
+    if m.cursor.is_empty() { return }
+    let want = m.cursor.max_size(rules.items).saturating_sub(m.cursor.count)
+    for i in 0..m.slots.len() {
+        if want == 0 { break }
+        if !m.holds(i, m.cursor) { continue }
+        let held = m.get(i)
+        // Output and result slots never accept, so double click skips them.
+        if !can_insert(m.slots[i].kind, held, rules.items) || !m.can_take(i) { continue }
+        let room = m.cursor.max_size(rules.items).saturating_sub(m.cursor.count)
+        let taken = m.safe_take(i, std.num.min(held.count, want), room, rules)
+        want = want.saturating_sub(taken.count)
+        m.cursor.count += taken.count
+    }
+}
+
+fn Menu.throw_from(mut m: Menu, i: u64, all: bool, rules: Rules) {
+    let prev = m.get(i)
+    if prev.is_empty() { return }
+    for _ in 0..MAX_REPEAT {
+        let n = if all { prev.count } else { 1u64 }
+        let part = m.safe_take(i, n, MAX_COUNT, rules)
+        if part.is_empty() { break }
+        m.drops.push(part)
+        if !all || !m.holds(i, prev) { break }
+    }
+}
+
+// Swaps a hotbar or offhand stack with a window slot.
+fn Menu.swap(mut m: Menu, i: u64, key: u64, rules: Rules) {
+    let kind = m.slots[i].kind
+    if kind != SlotKind.Result && m.slots[i].at == key { return }
+    let mine = m.stacks[key].dup()
+    let held = m.get(i)
+    if mine.is_empty() {
+        if held.is_empty() || !m.can_take(i) { return }
+        m.stacks[key] = held.dup()
+        m.set(i, Stack.empty(), rules)
+        m.on_take(i, rules)
+        return
+    }
+    if !can_insert(kind, mine, rules.items) || !m.can_take(i) { return }
+    let max = max_for(kind, mine, rules.items)
+    if max == 0 { return }
+    if mine.count > max {
+        let part = mine.split(max)
+        m.set(i, move part, rules)
+        m.stacks[key] = mine
+        if !held.is_empty() {
+            m.on_take(i, rules)
+            m.give_or_drop(move held, rules)
+        }
+    } else {
+        m.stacks[key] = held.dup()
+        m.set(i, move mine, rules)
+        if !held.is_empty() { m.on_take(i, rules) }
+    }
+}
+
+// Buttons: low two bits are start, add, end; the next two are left, right, middle.
+fn Menu.drag_step(mut m: Menu, button: i64, slot: i64, rules: Rules) {
+    if button < 0 || button > 15 { return }
+    let step = button % 4
+    let style = button / 4
+    if step == 0 {
+        m.drag.clear()
+    } else if step == 1 {
+        if slot < 0 { return }
+        let i = slot.to_u64()
+        // Vanilla keeps the dragged slots in a set.
+        if m.cursor.is_empty() || m.drag.contains(i) { return }
+        let kind = m.slots[i].kind
+        let held = m.get(i)
+        if can_insert(kind, m.cursor, rules.items) && (held.is_empty() || held.same(m.cursor))
+            && max_for(kind, m.cursor, rules.items) > held.count {
+            m.drag.push(i)
+        }
+    } else if step == 2 && m.drag.len() > 0 {
+        if m.drag.len() == 1 {
+            let i = m.drag[0]
+            m.drag.clear()
+            if style == 0 || style == 1 { m.pickup(i, style == 0, rules) }
+            return
+        }
+        if style == 2 && !m.creative { return }
+        m.drag_end(style, rules)
+    }
+}
+
+fn Menu.drag_end(mut m: Menu, style: i64, rules: Rules) {
+    let cursor = std.mem.replace(mut m.cursor, Stack.empty())
+    let share = cursor.count / m.drag.len()
+    for i in m.drag {
+        if cursor.is_empty() { break }
+        let kind = m.slots[i].kind
+        let held = m.get(i)
+        if !(held.is_empty() || held.same(cursor)) || !can_insert(kind, cursor, rules.items) { continue }
+        let n = if style == 0 {
+            share
+        } else if style == 1 {
+            1u64
+        } else if style == 2 {
+            cursor.count = cursor.max_size(rules.items)
+            cursor.count
+        } else {
+            0u64
+        }
+        let room = max_for(kind, cursor, rules.items).saturating_sub(held.count)
+        n = std.num.min(std.num.min(n, room), cursor.count)
+        if n == 0 { continue }
+        let next = cursor.with_count(held.count + n)
+        m.set(i, move next, rules)
+        if style != 2 { cursor.shrink(n) }
+    }
+    if style == 2 { cursor = Stack.empty() }
+    m.cursor = cursor
+    m.drag.clear()
+}
+
+/// Closing the window returns the cursor and the crafting grid to the player, dropping what does not fit.
+pub fn Menu.close(mut m: Menu, rules: Rules) {
+    let cursor = std.mem.replace(mut m.cursor, Stack.empty())
+    m.give_or_drop(move cursor, rules)
+    for g in 0..m.grid_width * m.grid_width {
+        let s = std.mem.replace(mut m.stacks[PLAYER_SIZE + g], Stack.empty())
+        m.give_or_drop(move s, rules)
+    }
+    m.drag.clear()
+    m.refresh(rules)
+}

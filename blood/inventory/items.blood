@@ -1,0 +1,251 @@
+namespace inventory
+
+pub const MAX_COUNT: u64 = 99
+const MAX_PATCH: u64 = 128
+const MAX_DATA: u64 = 65536
+
+pub const MAX_STACK_SIZE: str = "minecraft:max_stack_size"
+pub const EQUIPPABLE: str = "minecraft:equippable"
+pub const ENCHANTMENTS: str = "minecraft:enchantments"
+
+@derive(Copy, Eq)
+pub enum Equip { None, Head, Chest, Legs, Feet, Offhand, Body, Saddle }
+
+pub struct Item {
+    pub name: str = ""
+    pub max: u64 = 1
+    pub equip: Equip = Equip.None
+    pub player_equips: bool = true
+    pub fuel: bool = false
+    pub remainder: str = ""
+}
+
+/// Item table indexed by network id. Id 0 is air.
+pub struct Items {
+    pub list: Vec<Item>
+    pub ids: Map<str, u64>
+}
+
+/// One entry of a component patch. `data` is the component's JSON, canonically encoded by the caller.
+pub struct Component {
+    pub name: str
+    pub removed: bool = false
+    pub data: Vec<u8> = []
+}
+
+pub struct Stack {
+    pub item: u64 = 0
+    pub count: u64 = 0
+    pub patch: Vec<Component> = []
+}
+
+pub struct BadData { why: str }
+
+pub fn Items.new() -> Items { Items { list: [], ids: Map.new() } }
+
+/// Adds one item; ids must arrive in any order, gaps are filled with blank items.
+pub fn Items.add(mut r: Items, id: u64, move item: Item) fails { BadData } {
+    if id >= 65536 { fail BadData { why: "item id" } }
+    while r.list.len() <= id { r.list.push(Item {}) }
+    r.ids.insert(item.name.clone(), id)
+    r.list[id] = item
+}
+
+/// Item id for a name with or without the `minecraft:` prefix.
+pub fn Items.find(r: Items, name: str) -> Option<u64> {
+    let bare = strip_namespace(name)
+    r.ids.lookup(bare)
+}
+
+pub fn strip_namespace(name: str) -> str {
+    if name.starts_with("minecraft:") { "${name[10..name.len()]}" } else { name.clone() }
+}
+
+pub fn parse_equip(slot: str) -> Equip {
+    if slot == "head" { return .Head }
+    if slot == "chest" { return .Chest }
+    if slot == "legs" { return .Legs }
+    if slot == "feet" { return .Feet }
+    if slot == "offhand" { return .Offhand }
+    if slot == "body" { return .Body }
+    if slot == "saddle" { return .Saddle }
+    .None
+}
+
+fn parse_item(name: str, c: std.json.Cursor) -> Item fails { std.json.Bad } {
+    let item = Item { name: name.clone() }
+    let parts = c.field("components")?
+    item.max = parts.u64_or(MAX_STACK_SIZE, 1)?
+    item.fuel = parts.get_field("minecraft:cooking_fuel")?.is_some()
+    if parts.get_field(EQUIPPABLE)? is .Some(e) {
+        read_equippable(e, mut item)?
+    }
+    if c.get_field("crafting_remainder")? is .Some(r) {
+        let id = r.field("id")?.as_str()?
+        item.remainder = strip_namespace(id)
+    }
+    item
+}
+
+// `allowed_entities` is absent, one id, or a list of ids.
+fn read_equippable(e: std.json.Cursor, mut item: Item) fails { std.json.Bad } {
+    let slot = e.field("slot")?.as_str()?
+    item.equip = parse_equip(slot)
+    if e.get_field("allowed_entities")? is .Some(a) {
+        let raw = a.raw()?
+        item.player_equips = contains_bytes(raw, "\"minecraft:player\"")
+    }
+}
+
+fn contains_bytes(hay: [u8], needle: str) -> bool {
+    let n = needle.len()
+    if hay.len() < n { return false }
+    for at in 0..hay.len() - n + 1 {
+        let same = true
+        for i in 0..n {
+            if hay[at + i] != needle.byte(i) {
+                same = false
+                break
+            }
+        }
+        if same { return true }
+    }
+    false
+}
+
+/// Reads the whole of `assets/items.json`.
+pub fn Items.parse(json: [u8]) -> Items fails { std.json.Bad, BadData } {
+    let r = Items.new()
+    let c = std.json.Cursor.new(json)
+    while c.next_field()? is .Some(field) {
+        let name = key_text(field.key_raw)?
+        let id = field.value.field("id")?.as_u64()?
+        let item = parse_item(name, field.value)?
+        r.add(id, move item)?
+    }
+    r
+}
+
+pub fn Stack.empty() -> Stack { Stack {} }
+
+pub fn Stack.of(item: u64, count: u64) -> Stack {
+    if item == 0 || count == 0 { return Stack {} }
+    Stack { item, count }
+}
+
+pub fn Stack.is_empty(s: Stack) -> bool { s.item == 0 || s.count == 0 }
+
+pub fn Stack.dup(s: Stack) -> Stack {
+    let patch: Vec<Component> = []
+    for c in s.patch {
+        patch.push(Component { name: c.name.clone(), removed: c.removed, data: c.data.clone() })
+    }
+    Stack { item: s.item, count: s.count, patch }
+}
+
+pub fn Stack.with_count(s: Stack, count: u64) -> Stack {
+    if s.item == 0 || count == 0 { return Stack {} }
+    let out = s.dup()
+    out.count = count
+    out
+}
+
+/// Removes up to `n` items and returns them.
+pub fn Stack.split(mut s: Stack, n: u64) -> Stack {
+    let taken = std.num.min(n, s.count)
+    let out = s.with_count(taken)
+    s.shrink(taken)
+    out
+}
+
+/// Empty stacks are always reset, so no patch or item id lingers.
+pub fn Stack.shrink(mut s: Stack, n: u64) {
+    if n >= s.count {
+        s = Stack {}
+    } else {
+        s.count -= n
+    }
+}
+
+fn same_bytes(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Vanilla `isSameItemSameComponents`: patch order does not matter, counts are ignored.
+pub fn Stack.same(a: Stack, b: Stack) -> bool {
+    if a.is_empty() || b.is_empty() { return a.is_empty() && b.is_empty() }
+    if a.item != b.item || a.patch.len() != b.patch.len() { return false }
+    for x in a.patch {
+        let found = false
+        for y in b.patch {
+            if x.name == y.name {
+                if x.removed != y.removed || (!x.removed && !same_bytes(x.data, y.data)) { return false }
+                found = true
+                break
+            }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+fn patched(s: Stack, name: str) -> Option<u64> {
+    for i in 0..s.patch.len() {
+        if s.patch[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Stack.max_size(s: Stack, items: Items) -> u64 {
+    let item = if s.is_empty() { 0u64 } else { s.item }
+    if patched(s, MAX_STACK_SIZE) is .Some(i) {
+        if s.patch[i].removed { return 1 }
+        let text = std.bytes.Bytes.new()
+        text.push_bytes(s.patch[i].data.view_of())
+        let parsed = std.json.Cursor.new(text.view_of()).as_u64() catch { std.json.Bad { .. } => 1u64 }
+        return std.num.clamp(parsed, 1, MAX_COUNT)
+    }
+    if item >= items.list.len() { return 1 }
+    if item == 0 { return 64 }
+    items.list[item].max
+}
+
+/// Equipment slot of the stack and whether a player may wear it.
+pub fn Stack.equip(s: Stack, items: Items) -> (Equip, bool) {
+    if s.is_empty() || s.item >= items.list.len() { return (Equip.None, false) }
+    if patched(s, EQUIPPABLE) is .Some(i) {
+        if s.patch[i].removed { return (Equip.None, false) }
+        let item = Item {}
+        try { read_equippable(std.json.Cursor.new(s.patch[i].data.view_of()), mut item)? } catch {
+            std.json.Bad { .. } => { item.equip = .None }
+        }
+        return (item.equip, item.player_equips)
+    }
+    (items.list[s.item].equip, items.list[s.item].player_equips)
+}
+
+/// Curse of binding is the only vanilla enchantment that prevents an armor change.
+pub fn Stack.binds(s: Stack) -> bool {
+    if patched(s, ENCHANTMENTS) is .Some(i) {
+        return !s.patch[i].removed && contains_bytes(s.patch[i].data.view_of(), "\"minecraft:binding_curse\"")
+    }
+    false
+}
+
+/// Checks a stack built from client input.
+pub fn Stack.valid(s: Stack, items: Items) -> bool {
+    if s.item >= items.list.len() || s.count > MAX_COUNT || s.patch.len() > MAX_PATCH { return false }
+    for i in 0..s.patch.len() {
+        if s.patch[i].data.len() > MAX_DATA || s.patch[i].name.len() > 256 { return false }
+        if patched(s, s.patch[i].name) is .Some(first) && first != i { return false }
+    }
+    true
+}
+
+fn key_text(raw: [u8]) -> str fails { BadData } {
+    try { std.text.from_utf8_slice(raw)? } catch { std.Malformed { .. } => fail BadData { why: "key encoding" } }
+}

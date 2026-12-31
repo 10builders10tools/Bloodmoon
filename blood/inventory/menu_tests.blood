@@ -1,0 +1,196 @@
+namespace inventory
+
+fn put(mut m: Menu, rules: Rules, slot: u64, item: u64, count: u64) {
+    m.set(slot, Stack.of(item, count), rules)
+}
+
+fn count(m: Menu, slot: u64) -> u64 { m.get(slot).count }
+
+fn item(m: Menu, slot: u64) -> u64 { m.get(slot).item }
+
+fn left_click(mut m: Menu, rules: Rules, slot: i64) { m.click(.Pickup, 0, slot, rules) }
+
+fn right_click(mut m: Menu, rules: Rules, slot: i64) { m.click(.Pickup, 1, slot, rules) }
+
+test "pickup, split, merge, swap and drop" {
+    let rules = test_rules()?
+    let m = Menu.chest(27)
+    put(mut m, rules, 0, 1, 5)
+    right_click(mut m, rules, 0)
+    assert count(m, 0) == 2 && m.cursor.count == 3
+    right_click(mut m, rules, 1)
+    assert count(m, 1) == 1 && m.cursor.count == 2
+    left_click(mut m, rules, 0)
+    assert count(m, 0) == 4 && m.cursor.is_empty()
+    put(mut m, rules, 2, 2, 7)
+    left_click(mut m, rules, 0)
+    left_click(mut m, rules, 2)
+    assert item(m, 2) == 1 && m.cursor.item == 2
+    right_click(mut m, rules, -999)
+    left_click(mut m, rules, -999)
+    assert m.cursor.is_empty() && m.drops.len() == 2 && m.drops[0].count == 1 && m.drops[1].count == 6
+}
+
+test "shift click fills partial stacks first and the far end of the player inventory" {
+    let rules = test_rules()?
+    let m = Menu.chest(27)
+    put(mut m, rules, 0, 1, 10)
+    m.click(.QuickMove, 0, 0, rules)
+    // Last window slot is hotbar slot 8.
+    assert m.stacks[8].count == 10 && count(m, 0) == 0
+    put(mut m, rules, 0, 1, 60)
+    m.click(.QuickMove, 0, 0, rules)
+    assert m.stacks[8].count == 64 && m.stacks[7].count == 6
+    m.click(.QuickMove, 0, 62, rules)
+    assert count(m, 0) == 64 && m.stacks[8].is_empty()
+}
+
+test "clone needs creative and throw drops one or all" {
+    let rules = test_rules()?
+    let m = Menu.chest(27)
+    put(mut m, rules, 0, 3, 5)
+    m.click(.Clone, 2, 0, rules)
+    assert m.cursor.is_empty()
+    m.click(.Throw, 0, 0, rules)
+    m.click(.Throw, 1, 0, rules)
+    assert m.drops.len() == 2 && m.drops[0].count == 1 && m.drops[1].count == 4
+    put(mut m, rules, 0, 3, 5)
+    m.creative = true
+    m.click(.Clone, 2, 0, rules)
+    assert m.cursor.count == 16
+}
+
+test "number keys swap with the hotbar and offhand" {
+    let rules = test_rules()?
+    let m = Menu.chest(27)
+    put(mut m, rules, 0, 1, 5)
+    m.click(.Swap, 3, 0, rules)
+    assert m.stacks[3].count == 5 && count(m, 0) == 0
+    m.click(.Swap, 3, 0, rules)
+    assert m.stacks[3].is_empty() && count(m, 0) == 5
+    m.click(.Swap, 40, 0, rules)
+    assert m.stacks[40].count == 5
+    m.click(.Swap, 9, 0, rules)
+    m.click(.Swap, 40, 100, rules)
+    assert m.stacks[40].count == 5
+}
+
+test "drag shares, places single items and ignores repeated slots" {
+    let rules = test_rules()?
+    let m = Menu.chest(27)
+    m.cursor = Stack.of(1, 10)
+    m.click(.Drag, 0, -999, rules)
+    for slot in [0i64, 1, 2, 2, 2] { m.click(.Drag, 1, slot, rules) }
+    m.click(.Drag, 2, -999, rules)
+    assert count(m, 0) == 3 && count(m, 1) == 3 && count(m, 2) == 3 && m.cursor.count == 1
+    m.click(.Drag, 4, -999, rules)
+    m.click(.Drag, 5, 3, rules)
+    m.click(.Drag, 5, 4, rules)
+    m.click(.Drag, 6, -999, rules)
+    assert m.cursor.is_empty() && count(m, 3) == 1 && count(m, 4) == 0
+    // Middle drag is creative only.
+    m.cursor = Stack.of(1, 1)
+    m.click(.Drag, 8, -999, rules)
+    m.click(.Drag, 9, 5, rules)
+    m.click(.Drag, 9, 6, rules)
+    m.click(.Drag, 10, -999, rules)
+    assert count(m, 5) == 0
+    m.creative = true
+    m.click(.Drag, 10, -999, rules)
+    assert count(m, 5) == 64 && count(m, 6) == 64 && m.cursor.is_empty()
+}
+
+test "double click gathers matching stacks" {
+    let rules = test_rules()?
+    let m = Menu.chest(27)
+    put(mut m, rules, 0, 1, 30)
+    put(mut m, rules, 5, 1, 30)
+    put(mut m, rules, 6, 2, 30)
+    put(mut m, rules, 9, 1, 30)
+    m.cursor = Stack.of(1, 1)
+    m.click(.PickupAll, 0, 1, rules)
+    assert m.cursor.count == 64 && count(m, 0) == 0 && count(m, 5) == 0 && count(m, 9) == 27
+}
+
+test "cursed helmet stays on and only player armor equips" {
+    let rules = test_rules()?
+    let m = Menu.player()
+    let helmet = Stack.of(5, 1)
+    helmet.patch.push(Component {
+        name: "minecraft:enchantments",
+        data: std.bytes.of_str(r#"{"minecraft:binding_curse":1}"#),
+    })
+    m.set(5, move helmet, rules)
+    left_click(mut m, rules, 5)
+    m.click(.QuickMove, 0, 5, rules)
+    m.click(.Throw, 1, 5, rules)
+    assert item(m, 5) == 5 && m.cursor.is_empty() && m.drops.len() == 0
+    m.creative = true
+    m.click(.QuickMove, 0, 5, rules)
+    assert item(m, 5) == 0 && item(m, 9) == 5
+    put(mut m, rules, 10, 6, 1)
+    m.click(.QuickMove, 0, 10, rules)
+    assert item(m, 5) == 0 && item(m, 36) == 6
+    m.click(.QuickMove, 0, 9, rules)
+    assert item(m, 5) == 5
+    put(mut m, rules, 11, 9, 1)
+    m.click(.QuickMove, 0, 11, rules)
+    assert item(m, 45) == 9
+}
+
+test "crafting consumes inputs and leaves remainders" {
+    let rules = test_rules()?
+    let m = Menu.crafting_table()
+    for slot in 1..4 { put(mut m, rules, slot, 7, 1) }
+    put(mut m, rules, 5, 1, 2)
+    m.refresh(rules)
+    assert item(m, 0) == 12
+    left_click(mut m, rules, 0)
+    assert m.cursor.item == 12 && item(m, 1) == 8 && item(m, 2) == 8 && count(m, 5) == 1 && item(m, 0) == 0
+    // The result cannot be written into.
+    left_click(mut m, rules, 0)
+    assert m.cursor.item == 12
+}
+
+test "shift click crafts until the inputs run out" {
+    let rules = test_rules()?
+    let m = Menu.player()
+    put(mut m, rules, 1, 1, 3)
+    put(mut m, rules, 3, 1, 5)
+    m.click(.QuickMove, 0, 0, rules)
+    assert count(m, 1) == 0 && count(m, 3) == 2
+    assert m.stacks[8].item == 2 && m.stacks[8].count == 12
+    assert m.produced.len() == 3 && m.consumed.len() == 6
+}
+
+test "furnace slots route fuel, smeltables and output" {
+    let rules = test_rules()?
+    let m = Menu.furnace(.Smelting)
+    put(mut m, rules, 3, 10, 5)
+    put(mut m, rules, 4, 1, 6)
+    put(mut m, rules, 5, 8, 4)
+    m.click(.QuickMove, 0, 3, rules)
+    m.click(.QuickMove, 0, 4, rules)
+    assert count(m, 0) == 5 && count(m, 1) == 6
+    left_click(mut m, rules, 5)
+    left_click(mut m, rules, 2)
+    assert m.cursor.count == 4 && count(m, 2) == 0
+    left_click(mut m, rules, 1)
+    assert item(m, 1) == 1 && m.cursor.count == 4
+    put(mut m, rules, 1, 0, 0)
+    left_click(mut m, rules, 1)
+    // A bucket stack puts one into the fuel slot.
+    assert count(m, 1) == 1 && m.cursor.count == 3
+}
+
+test "closing returns cursor and grid and drops the overflow" {
+    let rules = test_rules()?
+    let m = Menu.player()
+    for at in 0..36 { m.stacks[at] = Stack.of(2, 64) }
+    m.stacks[20] = Stack.of(1, 63)
+    put(mut m, rules, 1, 1, 3)
+    m.cursor = Stack.of(3, 2)
+    m.close(rules)
+    assert m.stacks[20].count == 64 && m.drops.len() == 2 && m.cursor.is_empty()
+    assert m.drops[0].item == 3 && m.drops[1].count == 2
+}

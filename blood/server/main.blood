@@ -63,8 +63,8 @@ fn close_fd(fd: i32) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move f)
 }
 
-fn drop_client(mut clients: Map<i32, Client>, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Net, std.sys.Poll } {
-    let _ = clients.remove(fd)
+fn drop_client(mut clients: Map<i32, Client>, mut world: World, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Net, std.sys.Poll } {
+    if clients.remove(fd) is .Some(client) { close_window(mut client.conn, mut world, false) }
     std.sys.Poll.deregister(mut poll, fd) ?? ()
     close_fd(fd)
 }
@@ -225,7 +225,7 @@ fn serve(
             }
             let alive = alive && flush(fd, mut client, mut poll)
             clients.insert(fd, move client)
-            if !alive { drop_client(mut clients, mut poll, fd) }
+            if !alive { drop_client(mut clients, mut world, mut poll, fd) }
         }
         let now = std.perf.now_ns()
         if now >= next {
@@ -237,6 +237,11 @@ fn serve(
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
                 if client.conn.state == .Play && !client.conn.closing { act(mut client.conn, mut world, players) }
+                clients.insert(fd, move client)
+            }
+            for fd in fds(clients) {
+                let .Some(client) = clients.remove(fd) else { continue }
+                if client.conn.state == .Play { client.conn.bag.sync(world.boxes, world.items, mut client.conn.outbox, client.conn.compressed) }
                 clients.insert(fd, move client)
             }
             let news = world.take_news(mut view)
@@ -251,7 +256,7 @@ fn serve(
                 let stuck = client.conn.outbox.len() > MAX_OUTBOX ||
                     now - (client.closing_since ?? now) > DRAIN_LIMIT
                 clients.insert(fd, move client)
-                if !alive || done || stuck { drop_client(mut clients, mut poll, fd) }
+                if !alive || done || stuck { drop_client(mut clients, mut world, mut poll, fd) }
             }
             if ticks % 20 == 0 { world.forget_far(mut view, centers(clients)) }
         }
@@ -262,7 +267,7 @@ fn serve(
         kick(mut client.conn, assets, "Server closed")
         let _ = flush(fd, mut client, mut poll)
         clients.insert(fd, move client)
-        drop_client(mut clients, mut poll, fd)
+        drop_client(mut clients, mut world, mut poll, fd)
     }
 }
 

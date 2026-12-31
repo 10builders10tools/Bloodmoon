@@ -1,0 +1,45 @@
+namespace inventory
+
+/// Loads `items.json`, the item tags and the recipes from the repository's `assets` directory.
+pub fn load_rules(assets: str) -> Rules
+needs { std.sys.Fs }
+fails { std.sys.IoError, std.json.Bad, BadData } {
+    let items = Items.parse(std.sys.Fs.read("$assets/items.json")?.view_of())?
+    let recipes = Recipes.new()
+    let base = "$assets/datapack/data/minecraft"
+    for name in json_files("$base/tags/item", "")? {
+        let json = std.sys.Fs.read("$base/tags/item/$name.json")?
+        try { recipes.add_tag(name, json.view_of())? } catch {
+            std.json.Bad { .. } => fail BadData { why: "tag $name" },
+            BadData { why } => fail BadData { why: "tag $name: $why" },
+        }
+    }
+    for name in json_files("$base/recipe", "")? {
+        let json = std.sys.Fs.read("$base/recipe/$name.json")?
+        try { recipes.add(name, json.view_of(), items)? } catch {
+            std.json.Bad { .. } => fail BadData { why: "recipe $name" },
+            BadData { why } => fail BadData { why: "recipe $name: $why" },
+        }
+    }
+    Rules { items, recipes }
+}
+
+// Names without `.json`, subdirectories included, in byte order.
+fn json_files(dir: str, prefix: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    let pending: Vec<str> = [prefix.clone()]
+    while pending.len() > 0 {
+        let under = pending.pop() ?? ""
+        let entries = std.sys.Fs.list("$dir/$under")?
+        for entry in entries {
+            let path = "$under${entry.name}"
+            if entry.kind == std.sys.FileKind.Dir {
+                pending.push("$path/")
+            } else if path.ends_with(".json") {
+                names.push("${path[0..path.len() - 5]}")
+            }
+        }
+    }
+    names.sort()
+    names
+}

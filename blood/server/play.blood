@@ -11,10 +11,6 @@ const SNEAKING_EYES: f64 = 1.27
 const HALF_WIDTH: f64 = 0.3
 const HEIGHT_STANDING: f64 = 1.8
 const HEIGHT_SNEAKING: f64 = 1.5
-const HOTBAR: u64 = 36
-const OFFHAND: u64 = 45
-/// Slots of the player's own window.
-const WINDOW: u64 = 46
 const SNEAK_FLAG: i8 = 32
 
 pub struct Pose {
@@ -32,6 +28,8 @@ pub enum Action {
     Hold { slot: u64 },
     Creative { slot: u64, item: vascular.Slot },
     Pick { position: i64 },
+    Click { click: vascular.ContainerClick },
+    Close { window: i32 },
 }
 
 /// Turns a play packet into an action. `false` when it is none.
@@ -57,6 +55,10 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             Action.Creative { slot: p.slot.to_u64(), item: p.item.slot.clone() }
         } else if id == vascular.ID_IN_PLAY_PICK_ITEM_FROM_BLOCK {
             Action.Pick { position: vascular.PickBlock.get(mut r)?.position }
+        } else if id == vascular.ID_IN_PLAY_CONTAINER_CLICK {
+            Action.Click { click: vascular.ContainerClick.get(mut r)? }
+        } else if id == vascular.ID_IN_PLAY_CONTAINER_CLOSE {
+            Action.Close { window: vascular.get_var(mut r)? }
         } else if id == vascular.ID_IN_PLAY_PLAYER_INPUT {
             c.pose.sneaking = (vascular.PlayerInput.get(mut r)?.flags & SNEAK_FLAG) != 0
             return true
@@ -135,16 +137,13 @@ fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
     correct(mut c, w, at)
 }
 
-fn held(c: Conn, hand: i32) -> u64 {
-    let slot = if hand == 0 { HOTBAR + c.held } else { OFFHAND }
-    let stack = c.slots[slot]
-    if stack.count <= 0 || stack.item < 0 { 0 } else { stack.item.to_u64() }
-}
-
 fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i32, players: Vec<Pose>) {
     if face < 0 || face > 5 || !in_reach(c.pose, clicked) { return }
     let next = beside(clicked, face)
-    let item = held(c, hand)
+    let item = c.bag.held(hand).item
+    // Sneaking with something in a hand places it instead of using the block.
+    let busy = c.pose.sneaking && !(c.bag.held(0).is_empty() && c.bag.held(1).is_empty())
+    if !busy && open_block(mut c, mut w, clicked) { return }
     if w.block(clicked.0, clicked.1, clicked.2) is .Some(there) {
         let at = if w.has_flag(there, bloodmoon_data.FLAG_REPLACEABLE) { clicked } else { next }
         let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
@@ -163,36 +162,24 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
     correct(mut c, w, next)
 }
 
-/// Tells the client one slot of its own window.
-fn send_slot(mut c: Conn, slot: u64) {
-    let body = std.bytes.Bytes.new()
-    vascular.put_var(mut body, vascular.ID_OUT_PLAY_CONTAINER_SET_SLOT)
-    vascular.put_var(mut body, 0)
-    vascular.put_var(mut body, 0)
-    vascular.put_i16(mut body, slot.to_i16())
-    c.slots[slot].put(mut body)
-    send(mut c, body)
-}
-
 /// The middle mouse button: selects the block's item, or puts it in the hand.
 fn pick(mut c: Conn, w: World, at: (i32, i32, i32)) {
     if !in_reach(c.pose, at) { return }
     let .Some(state) = w.block(at.0, at.1, at.2) else { return }
     let item = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].item_id
     if item == 0 || item == bloodmoon_data.NONE { return }
-    let target = c.held
+    if c.bag.window != 0 { return }
+    let target = c.bag.selected()
     let found = false
-    for i in 0..9u64 {
-        if c.slots[HOTBAR + i].count > 0 && c.slots[HOTBAR + i].item == item.to_i32() && !found {
+    for i in 0..HOTBAR_SIZE {
+        if c.bag.menus[0].stacks[i].item == item.to_u64() && !found {
             target = i
             found = true
         }
     }
-    c.held = target
-    if !found {
-        c.slots[HOTBAR + target] = vascular.Slot { count: 1, item: item.to_i32(), added: [], removed: [] }
-        send_slot(mut c, HOTBAR + target)
-    }
+    c.bag.select(target)
+    // The next sync tells the client.
+    if !found { c.bag.menus[0].stacks[target] = inventory.Stack.of(item.to_u64(), 1) }
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_HELD_SLOT)
     vascular.put_var(mut body, target.to_i32())
@@ -212,11 +199,18 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 place(mut c, mut w, hand, unpack_position(position), face, players)
                 c.pose = now
             },
-            .Hold { slot } => { c.held = slot },
+            .Hold { slot } => c.bag.select(slot),
             .Creative { slot, item } => {
-                if slot >= 1 && slot < WINDOW { c.slots[slot] = item.clone() }
+                if w.items.from_wire(item) is .Some(stack) { c.bag.create(slot, stack.dup(), w.items) }
             },
             .Pick { position } => pick(mut c, w, unpack_position(position)),
+            .Click { click } => {
+                // The container may have been broken a moment ago.
+                check_window(mut c, mut w)
+                c.bag.click(mut w.boxes, click, w.items)
+            },
+            .Close { window } => if window == c.bag.window { close_window(mut c, mut w, false) },
         }
     }
+    check_window(mut c, mut w)
 }

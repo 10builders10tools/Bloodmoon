@@ -1,0 +1,92 @@
+namespace inventory
+
+// Writes a click script and this package's answers for the Rust replay. Does nothing unless
+// INVENTORY_ASSETS and INVENTORY_OUT are set.
+
+fn kind_name(kind: u64) -> str {
+    if kind == 0 { return "player" }
+    if kind == 1 { return "table" }
+    if kind == 2 { return "chest" }
+    "furnace"
+}
+
+fn show(s: Stack, rules: Rules) -> str {
+    if s.is_empty() { return "-" }
+    "${rules.items.list[s.item].name}*${s.count}"
+}
+
+fn dump(m: Menu, rules: Rules, mut out: std.bytes.Bytes) {
+    for i in 0..m.slots.len() {
+        if !m.get(i).is_empty() { out.push_str("$i=${show(m.get(i), rules)} ") }
+    }
+    out.push_str("c=${show(m.cursor, rules)} o=${show(m.stacks[OFFHAND], rules)} d=")
+    for s in m.drops { out.push_str("${show(s, rules)},") }
+    out.push_byte('\n')
+}
+
+test "compare: write click script" {
+    provide { std.sys.Host } {
+        let .Some(assets) = std.sys.Env.var("INVENTORY_ASSETS") else { return }
+        let .Some(dir) = std.sys.Env.var("INVENTORY_OUT") else { return }
+        let loaded = try { load_rules(assets)? } catch {
+            BadData { why } => {
+                dbg(why)
+                assert false
+                return
+            },
+            _ => ?,
+        }
+        let rules = loaded
+        // One of each damageable item: two in a grid is the repair recipe, which is not ported.
+        let names: Vec<str> = [
+            "oak_planks", "oak_planks", "stick", "cobblestone", "milk_bucket", "wheat", "sugar", "egg",
+            "iron_ingot", "ender_pearl", "coal", "bucket", "raw_iron", "carved_pumpkin",
+        ]
+        let once: Vec<str> = ["diamond_helmet", "iron_boots", "elytra", "shield"]
+        let script = std.bytes.Bytes.new()
+        let answers = std.bytes.Bytes.new()
+        for seed in 0u64..200 {
+            let r = Rng { state: seed }
+            r.below(2)
+            let kind = seed % 4
+            let m = menu_of(kind)
+            m.creative = seed % 5 == 0
+            script.push_str("new ${kind_name(kind)} ${if m.creative { 1u64 } else { 0u64 }}\n")
+            let singles = 0u64
+            for i in 0..m.slots.len() {
+                if r.below(3) != 0 || m.slots[i].kind == SlotKind.Result || m.slots[i].kind == SlotKind.Output {
+                    continue
+                }
+                let name = names[r.below(names.len())].clone()
+                if m.slots[i].kind == SlotKind.Normal && singles < once.len() && r.below(6) == 0 {
+                    name = once[singles].clone()
+                    singles += 1
+                }
+                let s = Stack.of(rules.items.find(name) ?? 0, 1)
+                let max = s.max_size(rules.items)
+                if m.slots[i].kind == SlotKind.Fuel { name = "coal" }
+                if m.slots[i].kind is .Armor { .. } { continue }
+                if name == "coal" { s = Stack.of(rules.items.find("coal") ?? 0, 1) }
+                s.count = r.below(max) + 1
+                script.push_str("set $i $name ${s.count}\n")
+                m.set(i, move s, rules)
+            }
+            m.refresh(rules)
+            script.push_str("go\n")
+            dump(m, rules, mut answers)
+            for _ in 0..150 {
+                for c in random_clicks(mut r, m.slots.len()) {
+                    let .Some(mode) = Mode.from_wire(c.mode) else { continue }
+                    script.push_str("click ${c.mode} ${c.button} ${c.slot}\n")
+                    m.click(mode, c.button, c.slot, rules)
+                    dump(m, rules, mut answers)
+                }
+            }
+            script.push_str("close\n")
+            m.close(rules)
+            dump(m, rules, mut answers)
+        }
+        std.sys.Fs.write("$dir/script.txt", std.bytes.Bytes.into_vec(move script))?
+        std.sys.Fs.write("$dir/blood.txt", std.bytes.Bytes.into_vec(move answers))?
+    }
+}

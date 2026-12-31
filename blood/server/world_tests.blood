@@ -31,7 +31,10 @@ fn small_world() -> World fails { Bad } {
     }
     let tables = solar.States { opacity: [0, 15], emission: [0, 0], full: [0, 63], partial: [0, 0], face_mask: Vec.filled(12, 0), masks: [] }
     let .Some(light) = solar.Solar.new(tables, -64, SECTIONS, true) else { fail Bad { why: "light tables" } }
-    let w = World.new(move light, [KIND_AIR, KIND_MOTION], move data)
+    let table = inventory.Items.new()
+    try { table.add(1, inventory.Item { name: "stone", max: 64 })? } catch { inventory.BadData { .. } => {} }
+    let items = ItemRules { menus: inventory.Rules { items: table, recipes: inventory.Recipes.new() }, names: [], ids: Map.new(), screens: Map.new() }
+    let w = World.new(move light, [KIND_AIR, KIND_MOTION], move data, move items)
     let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
     for i in 0..64 * 256u64 { blocks[i] = 1 }
     for x in -1i64..2 {
@@ -50,7 +53,7 @@ fn player_at(x: f64, y: f64, z: f64) -> Conn {
     c.pose.x = x
     c.pose.y = y
     c.pose.z = z
-    c.slots[HOTBAR] = vascular.Slot { count: 1, item: 1, added: [], removed: [] }
+    c.bag.menus[0].stacks[0] = inventory.Stack.of(1, 1)
     c
 }
 

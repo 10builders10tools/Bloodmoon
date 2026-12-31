@@ -344,7 +344,7 @@ pub fn load_terrain(assets: str, data_file: str, seed: u64, biomes: Map<str, u64
             ids.push(id.to_u16())
         }
         let g = Generator { router, surface, tree, biome_ids: ids, kinds: kinds.clone() }
-        (g, World.new(move light, move kinds, move game.data))
+        (g, World.new(move light, move kinds, move game.data, load_items(assets)?))
     } catch {
         worldgen.DataError { what } => fail Bad { why: "terrain data: $what" }
         std.json.Bad { .. } => fail Bad { why: "terrain data is not valid JSON" }

@@ -1,0 +1,367 @@
+namespace inventory
+
+const MAX_RECIPE: u64 = 65536
+const MAX_TAG_DEPTH: u64 = 8
+
+/// Sorted item ids an ingredient accepts.
+pub struct Ingredient { pub ids: Vec<u64> = [] }
+
+pub enum Recipe {
+    /// Cells are row major, `width * height` long; an empty ingredient is a blank cell.
+    Shaped { width: u64, height: u64, cells: Vec<Ingredient> }
+    Shapeless { parts: Vec<Ingredient> }
+    /// One input keeps its components; materials are consumed.
+    Transmute { input: Ingredient, material: Ingredient, min: u64, max: u64, add_count: bool }
+}
+
+pub struct Crafting {
+    pub name: str
+    pub recipe: Recipe
+    pub result: Stack
+}
+
+@derive(Copy, Eq)
+pub enum Cooker { Smelting, Blasting, Smoking, Campfire }
+
+pub struct Cooking {
+    pub name: str
+    pub cooker: Cooker
+    pub ingredient: Ingredient
+    pub result: Stack
+    pub ticks: u64
+    pub experience: f64
+}
+
+pub struct Recipes {
+    pub tags: Map<str, Vec<str>>
+    /// Match order is insertion order; add files sorted by name.
+    pub crafting: Vec<Crafting>
+    pub cooking: Vec<Cooking>
+    /// Recipe types this package does not handle, by file.
+    pub skipped: Vec<str>
+}
+
+pub fn Recipes.new() -> Recipes { Recipes { tags: Map.new(), crafting: [], cooking: [], skipped: [] } }
+
+/// Adds an item tag file. Add every tag before the recipes that use it.
+pub fn Recipes.add_tag(mut r: Recipes, name: str, json: [u8]) fails { std.json.Bad, BadData } {
+    if json.len() > MAX_RECIPE { fail BadData { why: "tag too large" } }
+    let list = std.json.Cursor.new(json).field("values")?
+    let values: Vec<str> = []
+    while list.next_elem()? is .Some(v) {
+        let value = v.as_str()?
+        values.push(value)
+    }
+    r.tags.insert(strip_namespace(name), move values)
+}
+
+fn Recipes.expand(r: Recipes, name: str, depth: u64, items: Items, mut out: Vec<u64>) fails { BadData } {
+    if depth > MAX_TAG_DEPTH || out.len() > 65536 { fail BadData { why: "tag nesting" } }
+    if !name.starts_with("#") {
+        if items.find(name) is .Some(id) && !out.contains(id) { out.push(id) }
+        return
+    }
+    let bare = "${name[1..name.len()]}"
+    let tag = strip_namespace(bare)
+    let values = r.tags.lookup(tag) ?? []
+    for v in values { r.expand(v, depth + 1, items, mut out)? }
+}
+
+fn Recipes.ingredient(r: Recipes, c: std.json.Cursor, items: Items) -> Ingredient fails { std.json.Bad, BadData } {
+    let ids: Vec<u64> = []
+    if c.kind()? is .Str {
+        let name = c.as_str()?
+        r.expand(name, 0, items, mut ids)?
+    } else {
+        let list = c
+        while list.next_elem()? is .Some(v) {
+            let name = v.as_str()?
+            r.expand(name, 0, items, mut ids)?
+        }
+    }
+    if ids.is_empty() { fail BadData { why: "ingredient matches nothing" } }
+    ids.sort()
+    Ingredient { ids }
+}
+
+// A transmute result may name no item: it then keeps the input's item, stored here as id 0.
+fn result_of(c: std.json.Cursor, items: Items, may_keep: bool) -> Stack fails { std.json.Bad, BadData } {
+    let out = c.field("result")?
+    let id = 0u64
+    if out.get_field("id")? is .Some(found) {
+        let name = found.as_str()?
+        id = items.find(name) ?? 0
+        if id == 0 { fail BadData { why: "unknown result item" } }
+    } else if !may_keep {
+        fail BadData { why: "recipe result" }
+    }
+    let count = out.u64_or("count", 1)?
+    if count == 0 || count > MAX_COUNT { fail BadData { why: "result count" } }
+    let stack = Stack { item: id, count }
+    if out.get_field("components")? is .Some(found) {
+        let parts = found
+        while parts.next_field()? is .Some(f) {
+            let key = key_text(f.key_raw)?
+            let raw = f.value.raw()?
+            let data: Vec<u8> = []
+            for b in raw { data.push(b) }
+            stack.patch.push(Component { name: key, data })
+        }
+    }
+    stack
+}
+
+fn Recipes.shaped(r: Recipes, c: std.json.Cursor, items: Items) -> Recipe fails { std.json.Bad, BadData } {
+    let rows: Vec<str> = []
+    let list = c.field("pattern")?
+    while list.next_elem()? is .Some(v) {
+        let row = v.as_str()?
+        if rows.len() >= 3 || row.len() > 3 || row.len() == 0 { fail BadData { why: "pattern size" } }
+        rows.push(row)
+    }
+    // Trim blank rows and columns, as the matcher compares the bounding box.
+    let (top, bottom, left, right) = (3u64, 0u64, 3u64, 0u64)
+    for y in 0..rows.len() {
+        if rows[y].len() != rows[0].len() { fail BadData { why: "ragged pattern" } }
+        for x in 0..rows[y].len() {
+            if rows[y].byte(x) != ' ' {
+                top = std.num.min(top, y)
+                bottom = std.num.max(bottom, y + 1)
+                left = std.num.min(left, x)
+                right = std.num.max(right, x + 1)
+            }
+        }
+    }
+    if bottom == 0 { fail BadData { why: "blank pattern" } }
+    let key = c.field("key")?
+    let cells: Vec<Ingredient> = []
+    for y in top..bottom {
+        for x in left..right {
+            let ch = rows[y].byte(x)
+            if ch == ' ' {
+                cells.push(Ingredient {})
+                continue
+            }
+            if ch >= 128 { fail BadData { why: "pattern key" } }
+            let name = ""
+            name.push_byte(ch)
+            let part = r.ingredient(key.field(name)?, items)?
+            cells.push(part)
+        }
+    }
+    Recipe.Shaped { width: right - left, height: bottom - top, cells }
+}
+
+fn Recipes.parse_recipe(r: Recipes, kind: str, c: std.json.Cursor, items: Items) -> Option<Recipe>
+fails { std.json.Bad, BadData } {
+    if kind == "crafting_shaped" {
+        let shaped = r.shaped(c, items)?
+        return .Some(shaped)
+    }
+    if kind == "crafting_shapeless" {
+        let list = c.field("ingredients")?
+        let parts: Vec<Ingredient> = []
+        while list.next_elem()? is .Some(v) {
+            if parts.len() >= 9 { fail BadData { why: "too many ingredients" } }
+            let part = r.ingredient(v, items)?
+            parts.push(part)
+        }
+        return .Some(.Shapeless { parts })
+    }
+    if kind == "crafting_transmute" {
+        let input = r.ingredient(c.field("input")?, items)?
+        let material = r.ingredient(c.field("material")?, items)?
+        let (min, max) = (1u64, 1u64)
+        if c.get_field("material_count")? is .Some(n) {
+            if n.kind()? is .Number {
+                min = n.as_u64()?
+                max = min
+            } else {
+                min = n.u64_or("min", 1)?
+                max = n.u64_or("max", 8)?
+            }
+        }
+        let add_count = c.bool_or("add_material_count_to_result", false)?
+        return .Some(.Transmute { input, material, min, max, add_count })
+    }
+    .None
+}
+
+fn cooker_of(kind: str) -> Option<Cooker> {
+    if kind == "smelting" { return .Some(.Smelting) }
+    if kind == "blasting" { return .Some(.Blasting) }
+    if kind == "smoking" { return .Some(.Smoking) }
+    if kind == "campfire_cooking" { return .Some(.Campfire) }
+    .None
+}
+
+/// Adds one recipe file. Unhandled types are listed in `skipped`.
+pub fn Recipes.add(mut r: Recipes, name: str, json: [u8], items: Items) fails { std.json.Bad, BadData } {
+    if json.len() > MAX_RECIPE { fail BadData { why: "recipe too large" } }
+    let c = std.json.Cursor.new(json)
+    let full = c.field("type")?.as_str()?
+    let kind = strip_namespace(full)
+    if cooker_of(kind) is .Some(cooker) {
+        let ingredient = r.ingredient(c.field("ingredient")?, items)?
+        let result = result_of(c, items, false)?
+        let ticks = c.u64_or("cookingtime", 100)?
+        let experience = c.f64_or("experience", 0.0)?
+        r.cooking.push(Cooking { name: name.clone(), cooker, ingredient, result, ticks, experience })
+        return
+    }
+    match r.parse_recipe(kind, c, items)? {
+        .Some(recipe) => {
+            let result = result_of(c, items, kind == "crafting_transmute")?
+            r.crafting.push(Crafting { name: name.clone(), recipe, result })
+        },
+        .None => r.skipped.push(name.clone()),
+    }
+}
+
+fn accepts(part: Ingredient, s: Stack) -> bool { !s.is_empty() && part.ids.contains(s.item) }
+
+pub fn remainder_of(s: Stack, items: Items) -> Stack {
+    if s.is_empty() || s.item >= items.list.len() { return Stack.empty() }
+    let name = items.list[s.item].remainder.clone()
+    if name.is_empty() { return Stack.empty() }
+    Stack.of(items.find(name) ?? 0, 1)
+}
+
+@derive(Copy)
+struct Grid {
+    width: u64
+    left: u64
+    top: u64
+    w: u64
+    h: u64
+    count: u64
+}
+
+fn bounds(grid: Vec<Stack>, width: u64) -> Grid {
+    let (left, top, right, bottom, count) = (width, width, 0u64, 0u64, 0u64)
+    for i in 0..grid.len() {
+        if grid[i].is_empty() { continue }
+        left = std.num.min(left, i % width)
+        top = std.num.min(top, i / width)
+        right = std.num.max(right, i % width + 1)
+        bottom = std.num.max(bottom, i / width + 1)
+        count += 1
+    }
+    Grid { width, left, top, w: right.saturating_sub(left), h: bottom.saturating_sub(top), count }
+}
+
+fn shaped_fits(grid: Vec<Stack>, g: Grid, cells: Vec<Ingredient>, mirrored: bool) -> bool {
+    for y in 0..g.h {
+        for x in 0..g.w {
+            let column = if mirrored { g.w - 1 - x } else { x }
+            let held = (g.top + y) * g.width + g.left + x
+            let part = y * g.w + column
+            if cells[part].ids.is_empty() {
+                if !grid[held].is_empty() { return false }
+            } else if !accepts(cells[part], grid[held]) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn try_recipe(entry: Crafting, grid: Vec<Stack>, g: Grid, items: Items) -> Option<Stack> {
+    let fits = match entry.recipe {
+        .Shaped { width, height, cells } => {
+            let used = 0u64
+            for cell in cells {
+                if !cell.ids.is_empty() { used += 1 }
+            }
+            width == g.w && height == g.h && used == g.count
+                && (shaped_fits(grid, g, cells, false) || shaped_fits(grid, g, cells, true))
+        },
+        .Shapeless { parts } => shapeless_fits(grid, g, parts),
+        .Transmute { input, material, min, max, add_count } => {
+            return transmute(grid, g, entry.result, input, material, min, max, add_count, items)
+        },
+    }
+    if fits { .Some(entry.result.dup()) } else { .None }
+}
+
+fn shapeless_fits(grid: Vec<Stack>, g: Grid, parts: Vec<Ingredient>) -> bool {
+    if parts.len() != g.count { return false }
+    let used: Vec<bool> = []
+    for _ in 0..parts.len() { used.push(false) }
+    for i in 0..grid.len() {
+        if grid[i].is_empty() { continue }
+        let placed = false
+        for p in 0..parts.len() {
+            if !used[p] && accepts(parts[p], grid[i]) {
+                used[p] = true
+                placed = true
+                break
+            }
+        }
+        if !placed { return false }
+    }
+    true
+}
+
+fn transmute(
+    grid: Vec<Stack>,
+    g: Grid,
+    result: Stack,
+    input: Ingredient,
+    material: Ingredient,
+    min: u64,
+    max: u64,
+    add_count: bool,
+    items: Items,
+) -> Option<Stack> {
+    if g.count < min + 1 || g.count > max + 1 { return .None }
+    let found: Option<u64> = .None
+    let materials = 0u64
+    for i in 0..grid.len() {
+        if grid[i].is_empty() { continue }
+        if accepts(input, grid[i]) {
+            if found.is_some() { return .None }
+            found = .Some(i)
+        } else if accepts(material, grid[i]) {
+            materials += 1
+        } else {
+            return .None
+        }
+    }
+    let .Some(at) = found else { return .None }
+    if materials < min || materials > max { return .None }
+    let out = grid[at].with_count(result.count + if add_count { materials } else { 0u64 })
+    if result.item != 0 { out.item = result.item }
+    // Result components replace the input's.
+    for part in result.patch {
+        let data = part.data.clone()
+        let next = Component { name: part.name.clone(), data }
+        let found_at = out.patch.len()
+        for j in 0..out.patch.len() {
+            if out.patch[j].name == next.name { found_at = j }
+        }
+        if found_at < out.patch.len() { out.patch[found_at] = next } else { out.patch.push(next) }
+    }
+    if out.count == 1 && grid[at].same(out) { return .None }
+    if out.count > MAX_COUNT { return .None }
+    .Some(out)
+}
+
+/// First crafting recipe matching a square grid of the given width.
+pub fn Recipes.find(r: Recipes, grid: Vec<Stack>, width: u64, items: Items) -> Option<Stack> {
+    if width == 0 || width > 3 || grid.len() != width * width { return .None }
+    let g = bounds(grid, width)
+    if g.count == 0 { return .None }
+    for entry in r.crafting {
+        if try_recipe(entry, grid, g, items) is .Some(out) { return .Some(out) }
+    }
+    .None
+}
+
+/// Index into `cooking` of the recipe a furnace of this type uses for the item.
+pub fn Recipes.cooking_for(r: Recipes, cooker: Cooker, item: u64) -> Option<u64> {
+    for i in 0..r.cooking.len() {
+        if r.cooking[i].cooker == cooker && r.cooking[i].ingredient.ids.contains(item) { return .Some(i) }
+    }
+    .None
+}

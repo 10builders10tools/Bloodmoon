@@ -44,12 +44,18 @@ pub struct World {
     asked: Set<u64>,
     /// Chunks whose packet a player waits for.
     waiting: Vec<(i64, i64)>,
+    items: ItemRules,
+    boxes: Boxes,
+    /// By block id.
+    opens: Vec<Opens>,
     changed: Vec<solar.Change>,
     news: Vec<News>,
 }
 
-pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodmoon_data.Data) -> World {
-    World { light, kinds, data, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [] }
+pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodmoon_data.Data, move items: ItemRules) -> World {
+    let opens = opening_blocks(data)
+    let boxes = Boxes { items: Map.new(), viewers: Map.new() }
+    World { light, kinds, data, items, boxes, opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [] }
 }
 
 fn chunk_at(x: i32, z: i32) -> (i64, i64) { ((x >> 4).to_i64(), (z >> 4).to_i64()) }
@@ -68,6 +74,8 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         column.dirty = column.dirty | (1u64 << ((c.y - MIN_Y) >> 4).to_u64())
         column.edited = true
         w.columns.insert(key, move column)
+        // shortcut: what was inside vanishes, drop it once there are item entities.
+        if w.data.states[old.to_u64()].block != w.data.states[c.state.to_u64()].block { let _ = w.boxes.items.remove(box_key((c.x, c.y, c.z))) }
         real.push(c)
         w.changed.push(c)
     }

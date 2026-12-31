@@ -1,0 +1,144 @@
+namespace inventory
+
+pub fn test_items() -> Items fails { std.json.Bad, BadData } {
+    let json = r#"{
+"air":{"id":0,"components":{"minecraft:max_stack_size":64}},
+"planks":{"id":1,"components":{"minecraft:max_stack_size":64,"minecraft:cooking_fuel":{}}},
+"stick":{"id":2,"components":{"minecraft:max_stack_size":64}},
+"ender_pearl":{"id":3,"components":{"minecraft:max_stack_size":16}},
+"diamond_sword":{"id":4,"components":{"minecraft:max_stack_size":1}},
+"diamond_helmet":{"id":5,"components":{"minecraft:max_stack_size":1,"minecraft:equippable":{"slot":"head"}}},
+"wolf_armor":{"id":6,"components":{"minecraft:max_stack_size":1,"minecraft:equippable":{"slot":"body","allowed_entities":"minecraft:wolf"}}},
+"milk_bucket":{"id":7,"crafting_remainder":{"id":"minecraft:bucket"},"components":{"minecraft:max_stack_size":1}},
+"bucket":{"id":8,"components":{"minecraft:max_stack_size":16}},
+"shield":{"id":9,"components":{"minecraft:max_stack_size":1,"minecraft:equippable":{"slot":"offhand"}}},
+"raw_iron":{"id":10,"components":{"minecraft:max_stack_size":64}},
+"iron_ingot":{"id":11,"components":{"minecraft:max_stack_size":64}},
+"cake":{"id":12,"components":{"minecraft:max_stack_size":1}},
+"red_box":{"id":13,"components":{"minecraft:max_stack_size":1}},
+"box":{"id":14,"components":{"minecraft:max_stack_size":1}},
+"red_dye":{"id":15,"components":{"minecraft:max_stack_size":64}}
+}"#
+    Items.parse(std.bytes.of_str(json).view_of())?
+}
+
+pub fn test_rules() -> Rules fails { std.json.Bad, BadData } {
+    let items = test_items()?
+    let recipes = Recipes.new()
+    recipes.add_tag("planks", std.bytes.of_str(r#"{"values":["minecraft:planks"]}"#).view_of())?
+    add(mut recipes, "cake", r#"{"type":"minecraft:crafting_shaped","key":{"A":"minecraft:milk_bucket","B":"minecraft:planks"},"pattern":["AAA"," B "],"result":{"id":"minecraft:cake"}}"#, items)?
+    add(mut recipes, "hoe", r###"{"type":"minecraft:crafting_shaped","key":{"#":"minecraft:planks","|":"minecraft:stick"},"pattern":["##"," |"],"result":{"id":"minecraft:diamond_sword"}}"###, items)?
+    add(mut recipes, "red_box", r#"{"type":"minecraft:crafting_transmute","input":"minecraft:box","material":"minecraft:red_dye","result":{"id":"minecraft:red_box"}}"#, items)?
+    add(mut recipes, "stick", r##"{"type":"minecraft:crafting_shaped","key":{"#":"#minecraft:planks"},"pattern":["# ","# "],"result":{"id":"minecraft:stick","count":4}}"##, items)?
+    add(mut recipes, "zz_iron", r#"{"type":"minecraft:smelting","ingredient":"minecraft:raw_iron","experience":0.7,"cookingtime":200,"result":{"id":"minecraft:iron_ingot"}}"#, items)?
+    add(mut recipes, "zz_shapeless", r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stick",["minecraft:ender_pearl","minecraft:iron_ingot"]],"result":{"id":"minecraft:shield"}}"#, items)?
+    Rules { items, recipes }
+}
+
+fn add(mut r: Recipes, name: str, json: str, items: Items) fails { std.json.Bad, BadData } {
+    r.add(name, std.bytes.of_str(json).view_of(), items)?
+}
+
+fn part(name: str, data: str) -> Component { Component { name: name.clone(), data: std.bytes.of_str(data) } }
+
+fn grid_of(cells: Vec<u64>) -> Vec<Stack> {
+    let out: Vec<Stack> = []
+    for id in cells { out.push(Stack.of(id, 1)) }
+    out
+}
+
+fn found(rules: Rules, cells: Vec<u64>, width: u64) -> u64 {
+    match rules.recipes.find(grid_of(cells), width, rules.items) {
+        .Some(s) => s.item,
+        .None => 0,
+    }
+}
+
+test "stack equality ignores count and patch order" {
+    let a = Stack.of(2, 1)
+    a.patch.push(part("x", "1"))
+    a.patch.push(part("y", "2"))
+    let b = Stack.of(2, 9)
+    b.patch.push(part("y", "2"))
+    b.patch.push(part("x", "1"))
+    assert a.same(b)
+    b.patch[0] = part("y", "3")
+    assert !a.same(b)
+    b.patch[0] = Component { name: "y", removed: true }
+    assert !a.same(b)
+    assert !a.same(Stack.of(2, 1))
+    assert Stack.of(2, 0).same(Stack.empty())
+}
+
+test "max stack size and client stack checks" {
+    let items = test_items()?
+    assert Stack.of(3, 1).max_size(items) == 16
+    let s = Stack.of(3, 1)
+    s.patch.push(part(MAX_STACK_SIZE, "1000"))
+    assert s.max_size(items) == 99
+    s.patch[0] = part(MAX_STACK_SIZE, "nonsense")
+    assert s.max_size(items) == 1
+    s.patch[0] = Component { name: "minecraft:max_stack_size", removed: true }
+    assert s.max_size(items) == 1
+    assert s.valid(items)
+    s.patch.push(part(MAX_STACK_SIZE, "2"))
+    assert !s.valid(items)
+    assert !Stack.of(1000, 1).valid(items)
+    assert !Stack.of(1, 100).valid(items)
+}
+
+test "shaped, mirrored, shapeless and transmute" {
+    let rules = test_rules()?
+    // Vertical planks anywhere in the grid.
+    assert found(rules, [0, 0, 1, 0, 0, 1, 0, 0, 0], 3) == 2
+    assert found(rules, [1, 1, 0, 2], 2) == 4
+    assert found(rules, [1, 1, 2, 0], 2) == 4
+    assert found(rules, [1, 1, 2, 2], 2) == 0
+    assert found(rules, [3, 0, 0, 2], 2) == 9
+    assert found(rules, [11, 2, 0, 0], 2) == 9
+    assert found(rules, [3, 2, 2, 0], 2) == 0
+    assert found(rules, [14, 15, 0, 0], 2) == 13
+    let boxed = Stack.of(14, 1)
+    boxed.patch.push(part("minecraft:container", "[1]"))
+    let out = rules.recipes.find([move boxed, Stack.of(15, 1), Stack.empty(), Stack.empty()], 2, rules.items)
+    let .Some(s) = out else { assert false
+        return }
+    assert s.item == 13 && s.patch.len() == 1
+    assert rules.recipes.cooking_for(.Smelting, 10) == .Some(0)
+    assert rules.recipes.cooking_for(.Blasting, 10) == .None
+}
+
+test "a transmute result without an item keeps the input item" {
+    let items = test_items()?
+    let recipes = Recipes.new()
+    add(mut recipes, "copy", r#"{"type":"minecraft:crafting_transmute","input":"box","material":"stick","add_material_count_to_result":true,"material_count":{"min":1,"max":8},"result":{}}"#, items)?
+    let out = recipes.find([Stack.of(14, 1), Stack.of(2, 1), Stack.of(2, 1), Stack.empty()], 2, items)
+    let .Some(s) = out else { assert false
+        return }
+    assert s.item == 14 && s.count == 3
+}
+
+test "broken recipe and item data is refused" {
+    let items = test_items()?
+    let bad: Vec<str> = [
+        "",
+        "[]",
+        r#"{"type":"minecraft:crafting_shaped"}"#,
+        r#"{"type":"minecraft:crafting_shaped","key":{},"pattern":["AAAA"],"result":{"id":"stick"}}"#,
+        r#"{"type":"minecraft:crafting_shaped","key":{},"pattern":["A"],"result":{"id":"stick"}}"#,
+        r#"{"type":"minecraft:crafting_shaped","key":{},"pattern":[" "],"result":{"id":"stick"}}"#,
+        r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:nothing"],"result":{"id":"stick"}}"#,
+        r#"{"type":"minecraft:crafting_shapeless","ingredients":["stick"],"result":{"id":"stick","count":1000}}"#,
+        r##"{"type":"minecraft:smelting","ingredient":"#loop","result":{"id":"stick"}}"##,
+    ]
+    let recipes = Recipes.new()
+    recipes.add_tag("loop", std.bytes.of_str(r##"{"values":["#loop"]}"##).view_of())?
+    for json in bad {
+        let refused = false
+        try { recipes.add("bad", std.bytes.of_str(json).view_of(), items)? } catch {
+            _ => { refused = true }
+        }
+        assert refused
+    }
+    assert recipes.crafting.len() == 0 && recipes.cooking.len() == 0
+}

@@ -1,0 +1,272 @@
+/// A player's items: their own window, the container they have open, and what their client
+/// believes is in it.
+namespace server
+
+/// The top left of the hotbar and the offhand in the player's own window.
+const HOTBAR: u64 = 36
+const HOTBAR_SIZE: u64 = 9
+const LAST_WINDOW_ID: i32 = 100
+
+/// What items need from the assets.
+pub struct ItemRules {
+    menus: inventory.Rules,
+    /// Component names by network id, and back.
+    names: Vec<str>,
+    ids: Map<str, u64>,
+    /// Menu types by name.
+    screens: Map<str, u64>,
+}
+
+pub struct Bag {
+    /// The player's own window, then the open container. The last one holds the player's items.
+    menus: Vec<inventory.Menu>,
+    /// 0 without an open container.
+    window: i32,
+    last_window: i32,
+    /// The blocks whose items the open container shows, top part first.
+    parts: Vec<(i32, i32, i32)>,
+    /// What the client shows, `.None` when that is not known.
+    seen: Vec<Option<inventory.Stack>>,
+    seen_cursor: Option<inventory.Stack>,
+    revision: i32,
+}
+
+pub fn Bag.new() -> Bag {
+    let own = inventory.Menu.player()
+    own.creative = true
+    let seen: Vec<Option<inventory.Stack>> = []
+    for _ in own.slots { seen.push(.Some(inventory.Stack.empty())) }
+    Bag { menus: [own], window: 0, last_window: 0, parts: [], seen, seen_cursor: .Some(inventory.Stack.empty()), revision: 0 }
+}
+
+fn Bag.top(b: Bag) -> u64 { b.menus.len() - 1 }
+
+/// The stack in a hand: 0 is the main hand.
+pub fn Bag.held(b: Bag, hand: i32) -> inventory.Stack {
+    let i = b.top()
+    let at = if hand == 0 { b.menus[i].selected } else { inventory.OFFHAND }
+    b.menus[i].stacks[at].dup()
+}
+
+pub fn Bag.selected(b: Bag) -> u64 { b.menus[b.top()].selected }
+
+pub fn Bag.select(mut b: Bag, slot: u64) {
+    let i = b.top()
+    b.menus[i].selected = slot
+}
+
+fn varint_text(data: Vec<u8>) -> Vec<u8> {
+    let r = std.bytes.Reader.new(data)
+    let n = read_varint(mut r) catch { Bad { .. } => 1u64 }
+    std.bytes.of_str("$n")
+}
+
+/// `.None` for items and components that do not exist.
+pub fn ItemRules.from_wire(rules: ItemRules, slot: vascular.Slot) -> Option<inventory.Stack> {
+    if slot.count <= 0 || slot.item <= 0 { return .Some(inventory.Stack.empty()) }
+    let out = inventory.Stack.of(slot.item.to_u64(), slot.count.to_u64())
+    for c in slot.added {
+        if c.id < 0 || c.id.to_u64() >= rules.names.len() { return .None }
+        let name = rules.names[c.id.to_u64()].clone()
+        // The menus read this one as text; the others stay as they came.
+        let data = if name == inventory.MAX_STACK_SIZE { varint_text(c.data) } else { c.data.clone() }
+        out.patch.push(inventory.Component { name, removed: false, data })
+    }
+    for id in slot.removed {
+        if id < 0 || id.to_u64() >= rules.names.len() { return .None }
+        out.patch.push(inventory.Component { name: rules.names[id.to_u64()].clone(), removed: true, data: [] })
+    }
+    if !out.valid(rules.menus.items) || out.count > out.max_size(rules.menus.items) { return .None }
+    .Some(out)
+}
+
+pub fn ItemRules.to_wire(rules: ItemRules, s: inventory.Stack) -> vascular.Slot {
+    if s.is_empty() { return vascular.Slot.empty() }
+    let out = vascular.Slot { count: s.count.to_i32(), item: s.item.to_i32(), added: [], removed: [] }
+    for c in s.patch {
+        let id = (rules.ids.lookup(c.name.clone()) ?? 0).to_i32()
+        if c.removed {
+            out.removed.push(id)
+        } else if c.name == inventory.MAX_STACK_SIZE {
+            let data = std.bytes.Bytes.new()
+            put_varint(mut data, s.max_size(rules.menus.items))
+            out.added.push(vascular.Component { id, data: std.bytes.Bytes.into_vec(move data) })
+        } else {
+            out.added.push(vascular.Component { id, data: c.data.clone() })
+        }
+    }
+    out
+}
+
+/// Whether what the client guessed is the stack that is really there. Component values come as
+/// hashes, so only their number is compared.
+fn guessed(guess: Option<vascular.HashedStack>, real: inventory.Stack) -> bool {
+    let .Some(g) = guess else { return real.is_empty() }
+    if g.count <= 0 { return real.is_empty() }
+    g.item.to_i64() == real.item.to_i64() && g.count.to_i64() == real.count.to_i64() && g.added.len() + g.removed.len() == real.patch.len()
+}
+
+fn known(seen: Option<inventory.Stack>, real: inventory.Stack) -> bool {
+    if seen is .Some(s) { s.count == real.count && s.same(real) } else { false }
+}
+
+/// A creative player puts any item into a slot of their own window.
+pub fn Bag.create(mut b: Bag, slot: u64, move stack: inventory.Stack, rules: ItemRules) {
+    if slot == 0 || slot >= b.menus[0].slots.len() || b.window != 0 { return }
+    b.seen[slot] = .Some(stack.dup())
+    b.menus[0].set(slot, move stack, rules.menus)
+    b.menus[0].refresh(rules.menus)
+}
+
+/// One click in a window. Afterwards `sync` corrects what the client guessed wrong.
+pub fn Bag.click(mut b: Bag, mut boxes: Boxes, p: vascular.ContainerClick, rules: ItemRules) {
+    if p.window != b.window { return }
+    let .Some(mode) = inventory.Mode.from_wire(p.mode.to_u64()) else { return }
+    b.fetch(boxes)
+    let i = b.top()
+    b.menus[i].click(mode, p.button.to_i64(), p.slot.to_i64(), rules.menus)
+    b.store(mut boxes)
+    // shortcut: thrown items vanish, drop them once there are item entities.
+    b.menus[i].drops.clear()
+    b.menus[i].consumed.clear()
+    b.menus[i].produced.clear()
+    for c in p.changed {
+        if c.slot < 0 || c.slot.to_u64() >= b.seen.len() { continue }
+        let at = c.slot.to_u64()
+        let real = b.menus[i].get(at)
+        b.seen[at] = if guessed(c.item, real) { .Some(real) } else { .None }
+    }
+    let cursor = b.menus[i].cursor.dup()
+    b.seen_cursor = if guessed(p.carried, cursor) { .Some(cursor) } else { .None }
+}
+
+/// Brings the open container up to date with the blocks it shows.
+fn Bag.fetch(mut b: Bag, boxes: Boxes) {
+    let i = b.top()
+    let at = inventory.PLAYER_SIZE
+    for part in b.parts {
+        let .Some(stacks) = boxes.items.get_view(box_key(part)) else { continue }
+        for s in stacks {
+            if at < b.menus[i].stacks.len() { b.menus[i].stacks[at] = s.dup() }
+            at += 1
+        }
+    }
+}
+
+fn Bag.store(b: Bag, mut boxes: Boxes) {
+    let i = b.top()
+    let at = inventory.PLAYER_SIZE
+    for part in b.parts {
+        let .Some(stacks) = boxes.items.remove(box_key(part)) else { continue }
+        for k in 0..stacks.len() {
+            if at < b.menus[i].stacks.len() { stacks[k] = b.menus[i].stacks[at].dup() }
+            at += 1
+        }
+        boxes.items.insert(box_key(part), move stacks)
+    }
+}
+
+/// Opens a container and returns the packet that shows it. `title` is a translation key.
+pub fn Bag.open(mut b: Bag, move menu: inventory.Menu, kind: u64, move title: str, parts: Vec<(i32, i32, i32)>, rules: ItemRules) -> std.bytes.Bytes {
+    b.close(rules)
+    b.menus[0].close(rules.menus)
+    b.menus[0].drops.clear()
+    b.last_window = b.last_window % LAST_WINDOW_ID + 1
+    b.window = b.last_window
+    b.parts = parts.clone()
+    for i in 0..inventory.PLAYER_SIZE { menu.stacks[i] = b.menus[0].stacks[i].dup() }
+    menu.selected = b.menus[0].selected
+    menu.creative = b.menus[0].creative
+    b.seen.clear()
+    for _ in menu.slots { b.seen.push(.None) }
+    b.seen_cursor = .None
+    b.menus.push(move menu)
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_OPEN_SCREEN)
+    vascular.put_var(mut body, b.window)
+    put_varint(mut body, kind)
+    body.push_byte(TAG_COMPOUND)
+    body.push_byte(TAG_STRING)
+    for text in ["translate", title] {
+        body.push_u16_be(text.len().to_u16())
+        body.push_str(text)
+    }
+    body.push_byte(0)
+    body
+}
+
+/// Closes the open container, or puts back what lies on the crafting grid of the own window.
+pub fn Bag.close(mut b: Bag, rules: ItemRules) {
+    let i = b.top()
+    b.menus[i].close(rules.menus)
+    b.menus[i].drops.clear()
+    if i > 0 {
+        for k in 0..inventory.PLAYER_SIZE { b.menus[0].stacks[k] = b.menus[i].stacks[k].dup() }
+        b.menus[0].selected = b.menus[i].selected
+        let _ = b.menus.pop() catch { NotFound { .. } => inventory.Menu.player() }
+        b.seen.clear()
+        for _ in b.menus[0].slots { b.seen.push(.None) }
+    }
+    b.seen_cursor = .None
+    b.window = 0
+    b.parts.clear()
+}
+
+/// Sends the slots whose content the client does not know yet.
+pub fn Bag.sync(mut b: Bag, boxes: Boxes, rules: ItemRules, mut out: std.bytes.Bytes, compressed: bool) {
+    b.fetch(boxes)
+    let i = b.top()
+    let wrong: Vec<u64> = []
+    for k in 0..b.seen.len() {
+        if !known(b.seen[k], b.menus[i].get(k)) { wrong.push(k) }
+    }
+    let cursor_wrong = !known(b.seen_cursor, b.menus[i].cursor)
+    if wrong.is_empty() && !cursor_wrong { return }
+    b.revision = (b.revision + 1) % 32768
+    let body = std.bytes.Bytes.new()
+    if wrong.len() * 2 > b.seen.len() {
+        let items: Vec<vascular.Slot> = []
+        for k in 0..b.seen.len() { items.push(rules.to_wire(b.menus[i].get(k))) }
+        let all = vascular.ContainerContent { window: b.window, state: b.revision, slots: items, carried: rules.to_wire(b.menus[i].cursor) }
+        all.encode_out_play_container_set_content(mut body)
+        put_frame(mut out, body.view_of(), compressed)
+    } else {
+        for k in wrong {
+            body.clear()
+            let one = vascular.ContainerSlot { window: b.window, state: b.revision, slot: k.to_i16(), item: rules.to_wire(b.menus[i].get(k)) }
+            one.encode_out_play_container_set_slot(mut body)
+            put_frame(mut out, body.view_of(), compressed)
+        }
+        if cursor_wrong {
+            body.clear()
+            let one = vascular.CursorItem { item: rules.to_wire(b.menus[i].cursor) }
+            one.encode_out_play_set_cursor_item(mut body)
+            put_frame(mut out, body.view_of(), compressed)
+        }
+    }
+    for k in wrong { b.seen[k] = .Some(b.menus[i].get(k)) }
+    b.seen_cursor = .Some(b.menus[i].cursor.dup())
+}
+
+pub fn load_items(assets: str) -> ItemRules needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let menus = try { inventory.load_rules(assets)? } catch {
+        inventory.BadData { why } => fail Bad { why: "items: $why" },
+        std.json.Bad { .. } => fail Bad { why: "items.json is not valid JSON" },
+        _ => ?
+    }
+    let ids = keyed_ids("$assets/data_component.json")?
+    let names: Vec<str> = []
+    for name in ids.keys_view() {
+        let id = ids.lookup(name.clone()) ?? 0
+        if id > 1024 { fail Bad { why: "bad id in data_component.json" } }
+        while names.len() <= id { names.push("") }
+        names[id] = name.clone()
+    }
+    let d = std.json.Doc.new()
+    load(mut d, "$assets/screens.json")?
+    let root = d.root()
+    let screens: Map<str, u64> = Map.new()
+    let list = root.elems()
+    while list.next(root) is .Some(name) { screens.insert(name.as_str() ?? "", screens.len()) }
+    ItemRules { menus, names, ids, screens }
+}

@@ -1,0 +1,143 @@
+/// Blocks that open a window, and the items inside them.
+namespace server
+
+const LID_EVENT: u8 = 1
+/// How far from a container its window stays open.
+const WINDOW_REACH: f64 = 9.0
+
+@derive(Copy, Eq)
+pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper }
+
+/// The items of every container block by position, and how many players look into it.
+pub struct Boxes {
+    items: Map<u64, Vec<inventory.Stack>>,
+    viewers: Map<u64, u64>,
+}
+
+fn box_key(at: (i32, i32, i32)) -> u64 { pack_position(at.0, at.1, at.2).to_u64() }
+
+/// What each block opens, by block id.
+pub fn opening_blocks(data: bloodmoon_data.Data) -> Vec<Opens> {
+    let out: Vec<Opens> = []
+    for b in data.blocks {
+        let name = b.name
+        out.push(if name == "crafting_table" { Opens.Table }
+            else if name == "chest" || name == "trapped_chest" || name.ends_with("copper_chest") { .Chest }
+            else if name == "barrel" { .Barrel }
+            else if name == "hopper" { .Hopper }
+            else if name == "dispenser" { .Dispenser }
+            else if name == "dropper" { .Dropper }
+            else { .Nothing })
+    }
+    out
+}
+
+/// The value of a block state's property, empty when it has none of that name.
+pub fn property(data: bloodmoon_data.Data, state: u16, name: str) -> str {
+    let block = data.blocks[data.states[state.to_u64()].block.to_u64()]
+    let rest = (state - block.first_state).to_u64()
+    // The last property changes fastest.
+    for k in 0..block.properties.len() {
+        let p = data.properties[block.properties[block.properties.len() - 1 - k].to_u64()]
+        if p.name == name { return p.values[rest % p.values.len()].clone() }
+        rest = rest / p.values.len()
+    }
+    ""
+}
+
+fn World.opens(w: World, at: (i32, i32, i32)) -> Opens {
+    let .Some(state) = w.block(at.0, at.1, at.2) else { return .Nothing }
+    w.opens[w.data.states[state.to_u64()].block.to_u64()]
+}
+
+/// Blocks of a chest, the half that fills the top rows first.
+fn World.chest_parts(w: World, at: (i32, i32, i32)) -> Vec<(i32, i32, i32)> {
+    let state = w.block(at.0, at.1, at.2) ?? 0
+    let half = property(w.data, state, "type")
+    if half != "left" && half != "right" { return [at] }
+    let facing = property(w.data, state, "facing")
+    let (dx, dz): (i32, i32) = if facing == "north" { (1, 0) } else if facing == "south" { (-1, 0) } else if facing == "east" { (0, 1) } else { (0, -1) }
+    let other = if half == "left" { (at.0 + dx, at.1, at.2 + dz) } else { (at.0 - dx, at.1, at.2 - dz) }
+    let there = w.block(other.0, other.1, other.2) ?? 0
+    let fits = w.data.states[there.to_u64()].block == w.data.states[state.to_u64()].block
+        && property(w.data, there, "facing") == facing
+        && property(w.data, there, "type") == (if half == "left" { "right" } else { "left" })
+    if !fits { return [at] }
+    if half == "right" { [at, other] } else { [other, at] }
+}
+
+fn World.watch(mut w: World, parts: Vec<(i32, i32, i32)>, opened: bool) {
+    for at in parts {
+        let key = box_key(at)
+        let before = w.boxes.viewers.remove(key) ?? 0
+        let now = if opened { before + 1 } else { before.saturating_sub(1) }
+        if now > 0 { w.boxes.viewers.insert(key, now) }
+        if w.opens(at) != .Chest { continue }
+        let state = w.block(at.0, at.1, at.2) ?? 0
+        let lid = vascular.BlockEvent {
+            position: pack_position(at.0, at.1, at.2), action: LID_EVENT, parameter: std.num.min(now, 255).to_u8(),
+            block: w.data.states[state.to_u64()].block.to_i32(),
+        }
+        let body = std.bytes.Bytes.new()
+        lid.encode_out_play_block_event(mut body)
+        w.news.push(News { at: chunk_at(at.0, at.2), body, edge: false, except: -1 })
+    }
+}
+
+/// Opens the block's window. `false` when it has none.
+fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
+    let kind = w.opens(at)
+    if kind == .Nothing { return false }
+    let parts: Vec<(i32, i32, i32)> = if kind == .Chest { w.chest_parts(at) } else if kind == .Table { [] } else { [at] }
+    if kind == .Chest {
+        // A full block on top keeps the lid shut.
+        for p in parts {
+            if w.block(p.0, p.1 + 1, p.2) is .Some(above) && w.has_flag(above, bloodmoon_data.FLAG_SOLID_BLOCK) { return true }
+        }
+    }
+    let (size, screen, title) = match kind {
+        .Chest => if parts.len() == 2 { (27u64, "generic_9x6", "container.chestDouble") } else { (27u64, "generic_9x3", "container.chest") },
+        .Barrel => (27u64, "generic_9x3", "container.barrel"),
+        .Hopper => (5u64, "hopper", "container.hopper"),
+        .Dispenser => (9u64, "generic_3x3", "container.dispenser"),
+        .Dropper => (9u64, "generic_3x3", "container.dropper"),
+        .Table | .Nothing => (0u64, "crafting", "container.crafting"),
+    }
+    for p in parts {
+        if !w.boxes.items.contains(box_key(p)) { w.boxes.items.insert(box_key(p), Vec.filled(size, inventory.Stack.empty())) }
+    }
+    close_window(mut c, mut w, false)
+    let menu = if kind == .Table { inventory.Menu.crafting_table() } else { inventory.Menu.chest(size * parts.len()) }
+    let body = c.bag.open(move menu, w.items.screens.lookup(screen) ?? 0, title.clone(), parts, w.items)
+    c.window_at = at
+    send(mut c, body)
+    w.watch(parts, true)
+    true
+}
+
+/// Closes what the player has open. `tell` when the client did not ask for it.
+pub fn close_window(mut c: Conn, mut w: World, tell: bool) {
+    let window = c.bag.window
+    let parts = c.bag.parts.clone()
+    c.bag.close(w.items)
+    if window == 0 { return }
+    w.watch(parts, false)
+    if tell {
+        let body = std.bytes.Bytes.new()
+        vascular.put_var(mut body, vascular.ID_OUT_PLAY_CONTAINER_CLOSE)
+        vascular.put_var(mut body, window)
+        send(mut c, body)
+    }
+}
+
+/// Closes a window whose block is gone or too far away.
+fn check_window(mut c: Conn, mut w: World) {
+    if c.bag.window == 0 { return }
+    let at = c.window_at
+    let dx = gap(c.pose.x, at.0.to_f64())
+    let dy = gap(c.pose.y + EYES, at.1.to_f64())
+    let dz = gap(c.pose.z, at.2.to_f64())
+    let gone = w.opens(at) == .Nothing
+    for p in c.bag.parts { gone = gone || !w.boxes.items.contains(box_key(p)) }
+    if gone || dx * dx + dy * dy + dz * dz > WINDOW_REACH * WINDOW_REACH { close_window(mut c, mut w, true) }
+}
