@@ -127,7 +127,6 @@ fn World.tick_falling(mut w: World, centers: Vec<(i64, i64)>) {
     let old = std.mem.replace(mut w.ground.falling, [])
     let left: Vec<Falling> = []
     for one in move old {
-        one.news.clear()
         let here = chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32())
         let active = false
         for c in centers { active = active || near(here, c) }
