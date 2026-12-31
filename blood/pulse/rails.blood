@@ -67,7 +67,7 @@ fn Engine.rail_count<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> u64 {
 
 fn Engine.rail_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, source: u64) {
     if !e.rail_valid(l, p, state) {
-        e.remove(l, p, false)
+        e.come_off(l, p)
     } else if e.what(state) == .PoweredRail {
         e.rail_power(l, p, state)
     } else if e.what(state) == .Rail && e.signal_source(source) && e.rail_count(l, p) == 3 {

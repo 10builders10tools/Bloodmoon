@@ -830,3 +830,21 @@ test "a pending fluid tick survives saving, and water at the edge waits for its 
         assert b.amount(at(12, 1, 8)) == 1 && b.engine.saved_ticks().is_empty()
     }
 }
+
+test "water washes a plant away with one drop and lava burns it with none" {
+    provide { std.sys.Host } {
+        for (liquid, drops) in [("water", 1u64), ("lava", 0u64)] {
+            let b = bed()?
+            b.lay(at(0, 1, 1), "torch")
+            b.lay(at(0, 1, 0), liquid)
+            b.run(120)
+            let dropped: u64 = 0
+            let broke: u64 = 0
+            for o in b.out {
+                if o is .Dropped { dropped += 1 }
+                if o is .Broke { broke += 1 }
+            }
+            assert b.is(at(0, 1, 1), liquid) && dropped == drops && broke == 0
+        }
+    }
+}

@@ -157,3 +157,16 @@ test "items fall, come to rest, merge, are saved and picked up without losing an
     let after = again.take_changes()
     assert after.chunks.len() == 1 && after.chunks[0].ground.is_empty()
 }
+
+test "the time of day goes on after a restart, and a damaged clock starts a new day" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodmoon")?
+        let dir = t.path()
+        assert read_time(dir) == 0
+        write_time(dir, 13000) ?? ()
+        assert read_time(dir) == 13000
+        std.sys.Fs.write("$dir/$CLOCK_FILE", [1, 2, 3]) ?? ()
+        assert read_time(dir) == 0
+        t.close()?
+    }
+}

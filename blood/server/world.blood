@@ -57,6 +57,9 @@ pub struct World {
     items: ItemRules,
     boxes: Boxes,
     ground: Ground,
+    survival: SurvivalData,
+    /// A block whose other half goes without a drop, while its player breaks it.
+    withheld: Option<u16>,
     /// What everyone hears this tick.
     talk: Vec<Talk>,
     /// By block id.
@@ -81,7 +84,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     let block_ids: Map<str, u16> = Map.new()
     for i in 0..data.blocks.len() { block_ids.insert(data.blocks[i].name.clone(), i.to_u16()) }
     World {
-        pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -149,7 +152,11 @@ fn World.settle(mut w: World) {
                 event.encode_out_play_block_event(mut body)
                 w.news.push(News { at: chunk_at(x, z), body, edge: false, except: -1 })
             },
-            .Broke { x, y, z, state } => w.show_break(x, y, z, state, -1),
+            .Broke { x, y, z, state } => {
+                w.show_break(x, y, z, state, -1)
+                w.drop_broken((x, y, z), state)
+            },
+            .Dropped { x, y, z, state } => w.drop_broken((x, y, z), state),
             .Burnout { x, y, z } => w.level_event(x, y, z, BURNOUT_EVENT, 0, -1),
             .Fizz { x, y, z } => w.level_event(x, y, z, FIZZ_EVENT, 0, -1),
         }

@@ -97,6 +97,9 @@ pub struct Conn {
     entity: i64,
     pose: Pose,
     flying: bool,
+    vitals: Vitals,
+    /// Attacks of this tick, applied once every player has acted.
+    blows: Vec<Blow>,
     /// What the player has is with the world already.
     left: bool,
     /// The hand they swung since the last tick.
@@ -149,6 +152,8 @@ pub fn Conn.new(now: u64) -> Conn {
         entity: 1,
         pose: Pose { x: 0.5, y: 64.0, z: 0.5, yaw: 0.0, pitch: 0.0, sneaking: false },
         flying: false,
+        vitals: Vitals.new(),
+        blows: [],
         left: false,
         swung: .None,
         listed: Map.new(),
@@ -449,8 +454,8 @@ fn join(mut c: Conn, assets: Assets, now: u64) {
     login.push_byte(0)
     put_varint(mut login, assets.dimension_type)
     put_string(mut login, "minecraft:overworld")
-    // Creative, no previous game mode, not flat, no death location.
-    put_varint(mut login, 1)
+    // Game mode, no previous one, not flat, no death location.
+    put_varint(mut login, c.vitals.mode.id().to_i64().to_u64())
     put_varint(mut login, 0)
     login.push_byte(0)
     login.push_byte(0)
@@ -461,9 +466,14 @@ fn join(mut c: Conn, assets: Assets, now: u64) {
     login.push_byte(0)
     send(mut c, login)
 
-    // Invulnerable, may fly, breaks instantly, then vanilla's fly speed and field of view.
-    let abilities = packet(assets.ids.player_abilities)
-    abilities.push_byte(if c.flying { 13 + FLYING } else { 13 })
+    place_client(mut c)
+}
+
+/// Abilities, held slot, health and position, on joining and on respawning.
+pub fn place_client(mut c: Conn) {
+    // Creative: invulnerable, may fly, breaks instantly. Then vanilla's fly speed and field of view.
+    let abilities = packet(vascular.ID_OUT_PLAY_PLAYER_ABILITIES.to_i64().to_u64())
+    abilities.push_byte(if c.vitals.mode == .Survival { 0 } else if c.flying { 13 + FLYING } else { 13 })
     abilities.push_u32_be(0x3D4CCCCD)
     abilities.push_u32_be(0x3DCCCCCD)
     send(mut c, abilities)
@@ -473,7 +483,7 @@ fn join(mut c: Conn, assets: Assets, now: u64) {
     put_varint(mut held, c.bag.selected())
     send(mut c, held)
 
-    let position = packet(assets.ids.player_position)
+    let position = packet(vascular.ID_OUT_PLAY_PLAYER_POSITION.to_i64().to_u64())
     put_varint(mut position, 1)
     put_f64(mut position, c.pose.x)
     put_f64(mut position, c.pose.y)
@@ -485,8 +495,10 @@ fn join(mut c: Conn, assets: Assets, now: u64) {
     position.push_u32_be(0)
     send(mut c, position)
 
+    send(mut c, health_packet(c.vitals))
+
     // Event 13 with no value: wait for the level chunks.
-    let wait = packet(assets.ids.game_event)
+    let wait = packet(vascular.ID_OUT_PLAY_GAME_EVENT.to_i64().to_u64())
     wait.push_byte(13)
     wait.push_u32_be(0)
     send(mut c, wait)
@@ -503,15 +515,21 @@ fn play(mut c: Conn, assets: Assets, id: u64, mut r: std.bytes.Reader) fails { B
             kick(mut c, assets, "Invalid position")
             return
         }
+        // Positions from before a respawn would undo it.
+        if c.vitals.moving { return }
         c.pose.x = x
         c.pose.y = y
         c.pose.z = z
         if id == assets.ids.in_move_pos_rot { turn(mut c, mut r)? }
+        moved(mut c, mut r)?
     } else if id == assets.ids.in_move_rot {
         turn(mut c, mut r)?
+        moved(mut c, mut r)?
+    } else if id.to_i64().to_i32() == vascular.ID_IN_PLAY_ACCEPT_TELEPORTATION {
+        c.vitals.moving = false
     } else if id.to_i32() == vascular.ID_IN_PLAY_PLAYER_ABILITIES {
         let .Some(flags) = r.u8() else { fail Bad { why: "packet too short" } }
-        c.flying = (flags & FLYING) != 0
+        c.flying = (flags & FLYING) != 0 && c.vitals.mode == .Creative
     } else {
         let _ = queue_action(mut c, id.to_i32(), mut r)?
     }

@@ -49,6 +49,8 @@ pub struct Write {
 pub enum Out {
     Event { x: i32, y: i32, z: i32, action: u8, param: u8, block: u16 },
     Broke { x: i32, y: i32, z: i32, state: u16 },
+    /// Came off without the particles of a break.
+    Dropped { x: i32, y: i32, z: i32, state: u16 },
     Burnout { x: i32, y: i32, z: i32 },
     Fizz { x: i32, y: i32, z: i32 },
 }
@@ -256,6 +258,12 @@ fn Engine.remove<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, moved: bo
     let _ = e.set(l, p, rest, if moved { UPDATE_ALL | UPDATE_MOVE_BY_PISTON } else { UPDATE_ALL })
 }
 
+/// Takes away what lost its support, with its drop.
+fn Engine.come_off<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    e.out.push(Out.Dropped { x: p.x, y: p.y, z: p.z, state: e.get(l, p) })
+    e.remove(l, p, false)
+}
+
 /// The water a block leaves behind.
 fn Engine.fluid_of(e: Engine, state: u16) -> u16 {
     if !e.is_liquid(state) && e.fluid(state).is(WATER) { e.water } else { AIR }
@@ -265,7 +273,6 @@ fn Engine.fluid_of(e: Engine, state: u16) -> u16 {
 pub fn Engine.destroy<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, limit: u16) {
     let old = e.get(l, p)
     if e.rules.is_air(old) { return }
-    // shortcut: no item entities, so a broken block leaves no drop.
     e.out.push(Out.Broke { x: p.x, y: p.y, z: p.z, state: old })
     let _ = e.set_limited(l, p, e.fluid_of(old), UPDATE_ALL, limit)
 }

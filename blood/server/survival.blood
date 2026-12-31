@@ -1,0 +1,1053 @@
+/// Survival as vanilla plays it: mining, hunger, damage, eating and death.
+namespace server
+
+const SURVIVAL_REACH: f64 = 5.5
+const MAX_HEALTH: f32 = 20.0
+const MAX_FOOD: i32 = 20
+const MAX_AIR: i32 = 300
+/// Vanilla's `FoodData`.
+const EXHAUSTION_DROP: f32 = 4.0
+const SAFE_FALL: f64 = 3.0
+/// Ticks without damage after joining, unless the client says it has loaded earlier.
+const LOAD_GRACE: i32 = 60
+/// Ticks a dead body stays visible.
+const DEATH_TICKS: i32 = 20
+/// How long a player is immune to fire blocks after leaving them.
+const FIRE_GRACE: i32 = 20
+
+// Player action packet.
+const DIG_START: i32 = 0
+const DIG_ABORT: i32 = 2
+const DIG_FINISH: i32 = 3
+const RELEASE_USE: i32 = 6
+const CANCEL_USE: i32 = 7
+
+// Level events: block hit sounds.
+const HIT_EVENT: i32 = 2019
+const HIT_SOUND_EVENT: i32 = 2020
+
+// Entity events.
+const DEATH_EVENT: i8 = 3
+const USED_EVENT: i8 = 9
+const TOOL_BROKE_EVENT: i8 = 47
+const OFFHAND_BROKE_EVENT: i8 = 48
+const FEET_BROKE_EVENT: i8 = 52
+const DROWN_EVENT: i8 = 67
+
+const START_SPRINTING: i32 = 1
+const STOP_SPRINTING: i32 = 2
+const START_GLIDING: i32 = 6
+
+@derive(Copy, Eq)
+pub enum GameMode { Survival, Creative }
+
+/// Vanilla's numbers for them.
+pub fn GameMode.id(m: GameMode) -> i32 { if m == .Survival { 0 } else { 1 } }
+
+@derive(Copy, Eq)
+pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player }
+
+/// Who did it, for the damage packet and the death message.
+pub struct Killer {
+    entity: i64,
+    name: str,
+}
+
+/// What a player asks for that only survival cares about.
+pub enum Request {
+    Moved { pose: Pose, ground: bool, placed: bool },
+    Command { action: i32 },
+    Respawn,
+    Loaded,
+    Attack { entity: i32 },
+    Punch,
+}
+
+@derive(Copy)
+struct Using {
+    hand: i32,
+    slot: u64,
+    item: u64,
+    left: u64,
+}
+
+/// Block breaking, as vanilla's `ServerPlayerGameMode` keeps it.
+@derive(Copy)
+struct Digging {
+    active: bool,
+    at: (i32, i32, i32),
+    start: u64,
+    /// The client finished early; the server finishes it when the time is up.
+    delayed: bool,
+    delayed_at: (i32, i32, i32),
+    delayed_start: u64,
+    stage: i32,
+    face: i32,
+}
+
+pub struct Vitals {
+    mode: GameMode,
+    health: f32,
+    food: i32,
+    saturation: f32,
+    exhaustion: f32,
+    food_timer: i32,
+    air: i32,
+    fire: i32,
+    fall: f64,
+    /// Where the last handled move went, and whether it was on the ground.
+    at: Option<(f64, f64, f64)>,
+    ground: bool,
+    sprinting: bool,
+    gliding: bool,
+    /// Ticks until damage may happen.
+    grace: i32,
+    /// Vanilla's ticks of immunity after a hit, and how hard that was.
+    cooldown: i32,
+    last_hurt: f32,
+    dead_ticks: i32,
+    digging: Digging,
+    using: Option<Using>,
+    /// A respawn is out and not confirmed, so positions are still the old ones.
+    moving: bool,
+    /// Ticks since the last swing, for the attack cooldown, and the item then held.
+    attack_ticks: i32,
+    weapon: u64,
+    /// The square of how far the last move went sideways, for the sweep.
+    step: f64,
+    /// Health, food and whether saturation is gone, as the client knows them.
+    told: Option<(f32, i32, bool)>,
+    told_air: (i32, bool),
+}
+
+pub fn Vitals.new() -> Vitals {
+    Vitals {
+        mode: .Creative, health: MAX_HEALTH, food: MAX_FOOD, saturation: 5.0, exhaustion: 0.0, food_timer: 0, air: MAX_AIR, fire: -FIRE_GRACE,
+        fall: 0.0, at: .None, ground: true, sprinting: false, gliding: false, grace: LOAD_GRACE, cooldown: 0, last_hurt: 0.0, dead_ticks: 0,
+        digging: Digging { active: false, at: (0, 0, 0), start: 0, delayed: false, delayed_at: (0, 0, 0), delayed_start: 0, stage: -1, face: 0 },
+        using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, false),
+    }
+}
+
+pub fn Vitals.dead(v: Vitals) -> bool { v.health <= 0.0 }
+
+fn Vitals.exhaust(mut v: Vitals, amount: f32) {
+    if v.mode == .Survival { v.exhaustion = std.f32.min(v.exhaustion + amount, 40.0) }
+}
+
+/// Vanilla's `FoodData.add`.
+pub fn Vitals.eat(mut v: Vitals, nutrition: i32, saturation: f32) {
+    v.food = std.num.clamp(v.food + nutrition, 0, MAX_FOOD)
+    v.saturation = std.f32.clamp(v.saturation + saturation, 0.0, v.food.to_f64().to_f32())
+}
+
+/// Vanilla's `FoodData.tick` on normal difficulty. `true` when the player is to starve.
+pub fn Vitals.digest(mut v: Vitals) -> bool {
+    if v.exhaustion > EXHAUSTION_DROP {
+        v.exhaustion -= EXHAUSTION_DROP
+        if v.saturation > 0.0 {
+            v.saturation = std.f32.max(v.saturation - 1.0, 0.0)
+        } else {
+            v.food = std.num.max(v.food - 1, 0)
+        }
+    }
+    let hurt = v.health > 0.0 && v.health < MAX_HEALTH
+    if v.saturation > 0.0 && hurt && v.food >= MAX_FOOD {
+        v.food_timer += 1
+        if v.food_timer >= 10 {
+            let spent = std.f32.min(v.saturation, 6.0)
+            v.health = std.f32.min(v.health + spent / 6.0, MAX_HEALTH)
+            v.exhaust(spent)
+            v.food_timer = 0
+        }
+    } else if v.food >= 18 && hurt {
+        v.food_timer += 1
+        if v.food_timer >= 80 {
+            v.health = std.f32.min(v.health + 1.0, MAX_HEALTH)
+            v.exhaust(6.0)
+            v.food_timer = 0
+        }
+    } else if v.food <= 0 {
+        v.food_timer += 1
+        if v.food_timer >= 80 {
+            v.food_timer = 0
+            return v.health > 1.0
+        }
+    } else {
+        v.food_timer = 0
+    }
+    false
+}
+
+/// Takes a survival packet apart. `.None` when it is another one.
+pub fn read_request(id: i32, mut r: std.bytes.Reader) -> Option<Request> fails { Bad, vascular.Bad } {
+    if id == vascular.ID_IN_PLAY_MOVE_PLAYER_STATUS_ONLY {
+        let .Some(flags) = r.u8() else { fail Bad { why: "packet too short" } }
+        .Some(.Moved { pose: Pose { x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0, sneaking: false }, ground: flags % 2 == 1, placed: false })
+    } else if id == vascular.ID_IN_PLAY_PLAYER_COMMAND {
+        .Some(.Command { action: vascular.PlayerCommand.get(mut r)?.action })
+    } else if id == vascular.ID_IN_PLAY_CLIENT_COMMAND {
+        // 0 asks to respawn, the others for statistics and game rules.
+        if read_varint(mut r)? == 0 { .Some(.Respawn) } else { .None }
+    } else if id == vascular.ID_IN_PLAY_PLAYER_LOADED {
+        .Some(.Loaded)
+    } else if id == vascular.ID_IN_PLAY_ATTACK {
+        .Some(.Attack { entity: read_varint(mut r)?.to_i64().to_i32() })
+    } else {
+        .None
+    }
+}
+
+/// The on ground flag that ends a move packet.
+pub fn moved(mut c: Conn, mut r: std.bytes.Reader) fails { Bad } {
+    let .Some(flags) = r.u8() else { fail Bad { why: "packet too short" } }
+    if c.actions.len() == MAX_ACTIONS { fail Bad { why: "too many packets" } }
+    c.actions.push(Action.Survival { ask: .Moved { pose: c.pose.clone(), ground: flags % 2 == 1, placed: true } })
+}
+
+fn World.tell_near(mut w: World, x: f64, z: f64, move body: std.bytes.Bytes, except: i64) {
+    w.news.push(News { at: (chunk_of(x), chunk_of(z)), body, edge: false, except })
+}
+
+fn entity_event(entity: i64, status: i8) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.EntityEvent { entity_id: entity.to_i32(), status }.encode_out_play_entity_event(mut body)
+    body
+}
+
+/// To the player themself and everyone near.
+fn event(mut c: Conn, mut w: World, status: i8) {
+    send(mut c, entity_event(c.entity, status))
+    w.tell_near(c.pose.x, c.pose.z, entity_event(c.entity, status), c.entity)
+}
+
+pub fn health_packet(v: Vitals) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.Health { health: v.health, food: v.food, saturation: v.saturation }.encode_out_play_set_health(mut body)
+    body
+}
+
+/// Sends health when what the client shows changed.
+fn report(mut c: Conn) {
+    let now = (c.vitals.health, c.vitals.food, c.vitals.saturation == 0.0)
+    let same = false
+    if c.vitals.told is .Some(t) { same = t.0 == now.0 && t.1 == now.1 && t.2 == now.2 }
+    if !same {
+        c.vitals.told = .Some(now)
+        send(mut c, health_packet(c.vitals))
+    }
+    // The bubbles and the flames on the player's own screen.
+    let air = c.vitals.air
+    let burning = c.vitals.fire > 0
+    if air != c.vitals.told_air.0 || burning != c.vitals.told_air.1 {
+        c.vitals.told_air = (air, burning)
+        let body = std.bytes.Bytes.new()
+        vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
+        vascular.put_var(mut body, c.entity.to_i32())
+        body.push_byte(DATA_FLAGS)
+        put_varint(mut body, TYPE_BYTE)
+        body.push_byte((if burning { FLAG_BURNING } else { 0 }) | (if c.pose.sneaking { FLAG_SNEAKING } else { 0 }))
+        body.push_byte(DATA_AIR)
+        put_varint(mut body, TYPE_VARINT)
+        vascular.put_var(mut body, air)
+        body.push_byte(DATA_END)
+        send(mut c, body)
+    }
+}
+
+// ---- items in use
+
+const DAMAGE_PART: str = "minecraft:damage"
+const UNBREAKABLE_PART: str = "minecraft:unbreakable"
+
+fn damage_of(s: inventory.Stack) -> u64 {
+    for c in s.patch {
+        if c.name == DAMAGE_PART && !c.removed {
+            let r = std.bytes.Reader.new(c.data.view_of())
+            return read_varint(mut r) catch { Bad { .. } => 0u64 }
+        }
+    }
+    0
+}
+
+/// Vanilla's `hurtAndBreak` on the stack in a slot of the player's inventory.
+fn wear(mut c: Conn, mut w: World, slot: u64, amount: u64) {
+    if c.vitals.mode != .Survival { return }
+    let menu = c.bag.top()
+    let s = c.bag.menus[menu].stacks[slot].dup()
+    if s.is_empty() || s.item >= w.data.items.len() { return }
+    let max = w.data.items[s.item].max_damage.to_u64()
+    if max == 0 { return }
+    for p in s.patch { if p.name == UNBREAKABLE_PART && !p.removed { return } }
+    let level = w.survival.level(s, "unbreaking")
+    let armor = slot >= FIRST_ARMOR && slot < inventory.OFFHAND
+    let skip = if armor { (2 * level).to_f64() / (5 * level + 5).to_f64() } else { level.to_f64() / (level + 1).to_f64() }
+    let taken: u64 = 0
+    for _ in 0..amount {
+        if level == 0 || w.ground.chance() >= skip { taken += 1 }
+    }
+    if taken == 0 { return }
+    let damage = damage_of(s) + taken
+    if damage >= max {
+        s.shrink(1)
+        let status = if armor { FEET_BROKE_EVENT - (slot - FIRST_ARMOR).to_i8() } else if slot == inventory.OFFHAND { OFFHAND_BROKE_EVENT } else { TOOL_BROKE_EVENT }
+        event(mut c, mut w, status)
+    } else {
+        let patch: Vec<inventory.Component> = []
+        for p in s.patch {
+            if p.name != DAMAGE_PART { patch.push(inventory.Component { name: p.name.clone(), removed: p.removed, data: p.data.clone() }) }
+        }
+        let data = std.bytes.Bytes.new()
+        put_varint(mut data, damage)
+        patch.push(inventory.Component { name: DAMAGE_PART.clone(), removed: false, data: std.bytes.Bytes.into_vec(move data) })
+        s.patch = move patch
+    }
+    c.bag.menus[menu].stacks[slot] = move s
+    c.bag.menus[menu].refresh(w.items.menus)
+}
+
+fn Bag.hand_slot(b: Bag, hand: i32) -> u64 { if hand == 0 { b.selected() } else { inventory.OFFHAND } }
+
+/// Placing a block uses the item up.
+pub fn use_up(mut c: Conn, mut w: World, hand: i32) {
+    if c.vitals.mode != .Survival { return }
+    let menu = c.bag.top()
+    let slot = c.bag.hand_slot(hand)
+    c.bag.menus[menu].stacks[slot].shrink(1)
+    c.bag.menus[menu].refresh(w.items.menus)
+}
+
+/// An item that holds others cannot be placed in survival: its contents would be gone.
+// shortcut: shulker boxes keep nothing yet; give them a window, then pass the contents on.
+pub fn holds_items(s: inventory.Stack) -> bool {
+    for p in s.patch { if p.name == "minecraft:container" && !p.removed { return true } }
+    false
+}
+
+fn start_using(mut c: Conn, w: World, hand: i32) {
+    if c.vitals.using is .Some(_) || c.bag.window != 0 || hand < 0 || hand > 1 { return }
+    let s = c.bag.held(hand)
+    if s.is_empty() || s.item >= w.data.items.len() { return }
+    let ticks: u64 = 0
+    if w.survival.traits.get_view(s.item) is .Some(t) { ticks = t.eat }
+    if ticks == 0 { return }
+    if c.vitals.mode == .Survival && w.data.items[s.item].food && c.vitals.food >= MAX_FOOD && !w.data.items[s.item].can_always_eat { return }
+    c.vitals.using = .Some(Using { hand, slot: c.bag.hand_slot(hand), item: s.item, left: ticks })
+}
+
+// shortcut: the effects of golden apples, rotten flesh and the like need status effects.
+fn finish_using(mut c: Conn, mut w: World, using: Using) {
+    let item = using.item
+    if w.data.items[item].food {
+        c.vitals.eat(w.data.items[item].nutrition.to_i32(), w.data.items[item].saturation)
+    }
+    send(mut c, entity_event(c.entity, USED_EVENT))
+    if c.vitals.mode != .Survival { return }
+    let menu = c.bag.top()
+    c.bag.menus[menu].stacks[using.slot].shrink(1)
+    let leaves = ""
+    if w.survival.traits.get_view(item) is .Some(t) { leaves = t.leaves.clone() }
+    if w.items.menus.items.find(leaves) is .Some(id) {
+        let rest = inventory.Stack.of(id, 1)
+        if c.bag.menus[menu].stacks[using.slot].is_empty() {
+            c.bag.menus[menu].stacks[using.slot] = move rest
+        } else {
+            c.bag.menus[menu].give(mut rest, w.items.menus)
+            if !rest.is_empty() { c.bag.thrown.push(rest) }
+        }
+    }
+    c.bag.menus[menu].refresh(w.items.menus)
+}
+
+fn tick_using(mut c: Conn, mut w: World) {
+    let .Some(using) = c.vitals.using else { return }
+    let held = c.bag.held(using.hand)
+    if held.is_empty() || held.item != using.item || c.bag.hand_slot(using.hand) != using.slot {
+        c.vitals.using = .None
+        return
+    }
+    let left = using.left.saturating_sub(1)
+    if left > 0 {
+        c.vitals.using = .Some(Using { hand: using.hand, slot: using.slot, item: using.item, left })
+        return
+    }
+    c.vitals.using = .None
+    finish_using(mut c, mut w, using)
+}
+
+/// Releasing, cancelling and swapping hands end eating.
+pub fn stop_using(mut c: Conn, status: i32) {
+    if status == RELEASE_USE || status == CANCEL_USE || status == SWAP_HANDS { c.vitals.using = .None }
+}
+
+// ---- where the player is
+
+const WATER: u8 = 1
+const LAVA: u8 = 2
+
+fn World.name_at(w: World, x: i32, y: i32, z: i32) -> str {
+    let .Some(state) = w.block(x, y, z) else { return "" }
+    w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
+}
+
+fn World.fluid(w: World, x: i32, y: i32, z: i32) -> u8 {
+    let .Some(state) = w.block(x, y, z) else { return 0 }
+    if w.pulse.fluid_height(state) is .Some((_, lava)) { return if lava { LAVA } else { WATER } }
+    0
+}
+
+/// Whether a point is inside the fluid of its block.
+fn World.point_in(w: World, x: f64, y: f64, z: f64, kind: u8) -> bool {
+    let (cx, cy, cz) = (x.floor().to_i32(), y.floor().to_i32(), z.floor().to_i32())
+    if w.fluid(cx, cy, cz) != kind { return false }
+    if w.fluid(cx, cy + 1, cz) == kind { return true }
+    let .Some((height, _)) = w.pulse.fluid_height(w.block(cx, cy, cz) ?? 0) else { return false }
+    y - cy.to_f64() < height
+}
+
+/// Every block the player's box reaches into.
+fn cells_of(p: Pose) -> Vec<(i32, i32, i32)> {
+    let slack = 0.00001
+    let height = if p.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+    let out: Vec<(i32, i32, i32)> = []
+    for x in (p.x - HALF_WIDTH + slack).floor().to_i32()..(p.x + HALF_WIDTH - slack).floor().to_i32() + 1 {
+        for y in (p.y + slack).floor().to_i32()..(p.y + height - slack).floor().to_i32() + 1 {
+            for z in (p.z - HALF_WIDTH + slack).floor().to_i32()..(p.z + HALF_WIDTH - slack).floor().to_i32() + 1 {
+                out.push((x, y, z))
+            }
+        }
+    }
+    out
+}
+
+@derive(Copy)
+struct Around {
+    water: bool,
+    lava: bool,
+    /// Damage of the fire block stood in, 0 without one.
+    fire: f32,
+    cactus: bool,
+}
+
+fn World.around(w: World, p: Pose) -> Around {
+    let a = Around { water: false, lava: false, fire: 0.0, cactus: false }
+    for (x, y, z) in cells_of(p) {
+        let fluid = w.fluid(x, y, z)
+        if fluid != 0 {
+            if w.point_in(x.to_f64(), std.num.max(p.y, y.to_f64()), z.to_f64(), fluid) {
+                if fluid == WATER { a.water = true } else { a.lava = true }
+            }
+            continue
+        }
+        let name = w.name_at(x, y, z)
+        if name == "fire" { a.fire = std.f32.max(a.fire, 1.0) }
+        if name == "soul_fire" { a.fire = 2.0 }
+        if name == "cactus" { a.cactus = true }
+    }
+    a
+}
+
+/// The block that carries the player: the one under their middle, or else one under an edge.
+fn World.support(w: World, x: f64, y: f64, z: f64) -> (i32, i32, i32) {
+    let below = (y - 0.2).floor().to_i32()
+    let edges: Vec<f64> = [0.0, -HALF_WIDTH, HALF_WIDTH]
+    for dx in edges {
+        for dz in edges {
+            let at = ((x + dx).floor().to_i32(), below, (z + dz).floor().to_i32())
+            let state = w.block(at.0, at.1, at.2) ?? 0
+            if !w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()].is_empty() { return at }
+        }
+    }
+    (x.floor().to_i32(), below, z.floor().to_i32())
+}
+
+fn World.in_wall(w: World, p: Pose) -> bool {
+    let eye = p.y + (if p.sneaking { SNEAKING_EYES } else { EYES })
+    let reach = HALF_WIDTH * 0.8
+    for dx in [-reach, reach] {
+        for dz in [-reach, reach] {
+            let .Some(state) = w.block((p.x + dx).floor().to_i32(), eye.floor().to_i32(), (p.z + dz).floor().to_i32()) else { continue }
+            if w.has_flag(state, bloodmoon_data.FLAG_SOLID_BLOCK) && w.has_flag(state, bloodmoon_data.FLAG_FULL_CUBE) { return true }
+        }
+    }
+    false
+}
+
+/// Whether damage and hunger may act: the client and the land under it are there.
+fn ready(c: Conn, w: World) -> bool {
+    c.vitals.grace <= 0 && w.block(c.pose.x.floor().to_i32(), 0, c.pose.z.floor().to_i32()) is .Some(_)
+}
+
+// ---- damage and death
+
+fn type_name(cause: Cause) -> str {
+    match cause {
+        .Fall => "fall", .Drown => "drown", .Starve => "starve", .Lava => "lava", .InFire => "in_fire", .OnFire => "on_fire",
+        .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world", .Player => "player_attack",
+    }
+}
+
+/// The message's key and, for the log, the same in English.
+fn message_of(cause: Cause, fell: f64) -> (str, str) {
+    match cause {
+        .Fall => if fell > 5.0 { ("death.fell.accident.generic", "fell from a high place") } else { ("death.attack.fall", "hit the ground too hard") },
+        .Drown => ("death.attack.drown", "drowned"),
+        .Starve => ("death.attack.starve", "starved to death"),
+        .Lava => ("death.attack.lava", "tried to swim in lava"),
+        .InFire => ("death.attack.inFire", "went up in flames"),
+        .OnFire => ("death.attack.onFire", "burned to death"),
+        .Cactus => ("death.attack.cactus", "was pricked to death"),
+        .HotFloor => ("death.attack.hotFloor", "discovered the floor was lava"),
+        .InWall => ("death.attack.inWall", "suffocated in a wall"),
+        .Void => ("death.attack.outOfWorld", "fell out of the world"),
+        .Player => ("death.attack.player", "was slain"),
+    }
+}
+
+/// The damage types vanilla's `bypasses_armor` tag lists.
+fn ignores_armor(cause: Cause) -> bool {
+    cause == .Fall || cause == .Drown || cause == .Starve || cause == .OnFire || cause == .InWall || cause == .Void
+}
+
+/// Armor points and protection enchantments take their share, as vanilla's `CombatRules`.
+fn absorb(mut c: Conn, mut w: World, cause: Cause, amount: f32) -> f32 {
+    let menu = c.bag.top()
+    let armor = 0.0f32
+    let toughness = 0.0f32
+    let protection: u64 = 0
+    for slot in FIRST_ARMOR..inventory.OFFHAND {
+        let s = c.bag.menus[menu].stacks[slot].dup()
+        if s.is_empty() { continue }
+        if w.survival.traits.get_view(s.item) is .Some(t) {
+            let fits = false
+            if t.worn is .Some(k) { fits = k == slot }
+            if fits {
+                armor += t.armor
+                toughness += t.toughness
+            }
+        }
+        protection += w.survival.level(s, "protection")
+        if cause == .Fall { protection += 3 * w.survival.level(s, "feather_falling") }
+        if cause == .Lava || cause == .InFire || cause == .OnFire || cause == .HotFloor { protection += 2 * w.survival.level(s, "fire_protection") }
+    }
+    let damage = amount
+    if !ignores_armor(cause) {
+        // A client can claim any height, and no armor lasts this long anyway.
+        let each = std.num.clamp((amount / 4.0).floor().to_u64(), 1, 10000)
+        for slot in FIRST_ARMOR..inventory.OFFHAND {
+            let item = c.bag.menus[menu].stacks[slot].item
+            let wears = false
+            if w.survival.traits.get_view(item) is .Some(t) { wears = t.wears }
+            if wears { wear(mut c, mut w, slot, each) }
+        }
+        let share = std.f32.clamp(armor - damage / (2.0 + toughness / 4.0), armor * 0.2, 20.0)
+        damage = damage * (1.0 - share / 25.0)
+    }
+    if cause != .Starve && cause != .Void {
+        damage = damage * (1.0 - std.num.min(protection, 20).to_f64().to_f32() / 25.0)
+    }
+    damage
+}
+
+pub fn hurt(mut c: Conn, mut w: World, cause: Cause, amount: f32) {
+    let _ = hurt_by(mut c, mut w, cause, amount, .None)
+}
+
+/// Vanilla's `hurtServer`. `false` when nothing came of it.
+pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<Killer>) -> bool {
+    if c.vitals.mode != .Survival || c.vitals.dead() || !ready(c, w) || amount <= 0.0 { return false }
+    let full = c.vitals.cooldown <= 10
+    let taken = amount
+    if !full {
+        if amount <= c.vitals.last_hurt { return false }
+        taken = amount - c.vitals.last_hurt
+    } else {
+        c.vitals.cooldown = 20
+    }
+    c.vitals.last_hurt = amount
+    taken = absorb(mut c, mut w, cause, taken)
+    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player { 0.1 } else { 0.0 }
+    if taken > 0.0 {
+        c.vitals.exhaust(tiring)
+        c.vitals.health = std.f32.max(c.vitals.health - taken, 0.0)
+    }
+    if full {
+        // One more than the id, so that 0 is nobody.
+        let source: i32 = 0
+        if by is .Some(k) { source = k.entity.to_i32() + 1 }
+        let body = std.bytes.Bytes.new()
+        let one = vascular.DamageEvent {
+            entity_id: c.entity.to_i32(), source_type: (w.survival.damage_types.lookup(type_name(cause)) ?? 0).to_i32(), source_cause: source,
+            source_direct: source, position: .None,
+        }
+        one.encode_out_play_damage_event(mut body)
+        w.tell_near(c.pose.x, c.pose.z, move body, -1)
+    }
+    if c.vitals.dead() { die(mut c, mut w, cause, by) }
+    true
+}
+
+/// `killer` is empty when nobody did it.
+fn death_text(name: str, cause: Cause, fell: f64, killer: str) -> vascular.Text {
+    let text = vascular.Text.plain("")
+    text.translate = message_of(cause, fell).0.clone()
+    text.with.push(vascular.Text.plain(name))
+    if !killer.is_empty() { text.with.push(vascular.Text.plain(killer)) }
+    text
+}
+
+/// Everything the player has goes on the ground, once: the bag is emptied in the same tick and
+/// saved in the same batch as the land it lands on.
+fn drop_everything(mut c: Conn, mut w: World) {
+    // Puts the cursor and the crafting grid back, or into what is to be thrown.
+    close_window(mut c, mut w, true)
+    let all: Vec<inventory.Stack> = []
+    for slot in 0..inventory.PLAYER_SIZE {
+        all.push(c.bag.menus[0].stacks[slot].dup())
+        c.bag.menus[0].stacks[slot] = inventory.Stack.empty()
+    }
+    for s in std.mem.replace(mut c.bag.thrown, []) { all.push(s.dup()) }
+    c.bag.menus[0].refresh(w.items.menus)
+    let from = (c.pose.x, c.pose.y + (if c.pose.sneaking { SNEAKING_EYES } else { EYES }) - 0.3, c.pose.z)
+    for s in all {
+        if s.is_empty() || w.survival.level(s, "vanishing_curse") > 0 { continue }
+        let power = w.ground.chance() * 0.5
+        let way = w.ground.chance() * TURN
+        w.drop(s.dup(), from, (-std.f64.sin(way) * power, 0.2, std.f64.cos(way) * power), THROWN_DELAY)
+    }
+}
+
+/// Takes the cracks of an unfinished break off the block.
+fn stop_digging(mut c: Conn, mut w: World) {
+    if c.vitals.digging.active { show_stage(c, mut w, c.vitals.digging.at, -1) }
+    c.vitals.digging.active = false
+    c.vitals.digging.delayed = false
+}
+
+fn die(mut c: Conn, mut w: World, cause: Cause, by: Option<Killer>) {
+    let fell = c.vitals.fall
+    let killer = ""
+    if by is .Some(k) { killer = k.name.clone() }
+    let kill = std.bytes.Bytes.new()
+    let message = death_text(c.name, cause, fell, killer).to_nbt()
+    vascular.CombatKill { player_id: c.entity.to_i32(), message }.encode_out_play_player_combat_kill(mut kill)
+    send(mut c, kill)
+    let line = "${c.name} ${message_of(cause, fell).1}"
+    if !killer.is_empty() { line = "$line by $killer" }
+    w.talk.push(Talk { body: system_message(death_text(c.name, cause, fell, killer)), line: move line })
+    event(mut c, mut w, DEATH_EVENT)
+    stop_digging(mut c, mut w)
+    drop_everything(mut c, mut w)
+    c.vitals.using = .None
+    c.vitals.fire = -FIRE_GRACE
+    c.vitals.fall = 0.0
+    c.vitals.dead_ticks = 0
+    w.keep(c)
+    w.save_soon = true
+}
+
+fn respawn(mut c: Conn, mut w: World) {
+    if !c.vitals.dead() { return }
+    let mode = c.vitals.mode
+    c.vitals = Vitals.new()
+    c.vitals.mode = mode
+    c.vitals.moving = true
+    let (x, y, z) = w.survival.spawn
+    c.pose = Pose { x, y, z, yaw: 0.0, pitch: 0.0, sneaking: false }
+    c.flying = false
+    let body = std.bytes.Bytes.new()
+    let spawn = vascular.SpawnInfo {
+        dimension_type: w.survival.dimension_type, dimension: "minecraft:overworld", gamemode: mode.id().to_i64().to_u8(), previous_gamemode: -1,
+        flat: false, death: .None, portal_cooldown: 0, sea_level: 63,
+    }
+    vascular.Respawn { spawn, data_kept: 0 }.encode_out_play_respawn(mut body)
+    send(mut c, body)
+    // The client threw its world away, so everything is sent again.
+    c.center = .None
+    c.chunks.clear()
+    c.items_shown = Set.new()
+    c.shown = Set.new()
+    for k in 0..c.bag.seen.len() { c.bag.seen[k] = .None }
+    c.bag.seen_cursor = .None
+    place_client(mut c)
+}
+
+// ---- moving
+
+fn wears_elytra(c: Conn, w: World) -> bool {
+    let s = c.bag.menus[c.bag.top()].stacks[FIRST_ARMOR + 2].dup()
+    !s.is_empty() && w.items.menus.items.list[s.item].name == "elytra"
+}
+
+/// Vanilla's `fallOn` of the block landed on.
+fn land(mut c: Conn, mut w: World, p: Pose) {
+    let at = w.support(p.x, p.y, p.z)
+    let state = w.block(at.0, at.1, at.2) ?? 0
+    let block = w.data.states[state.to_u64()].block.to_u64()
+    let name = w.data.blocks[block].name.clone()
+    let distance = c.vitals.fall * (1.0 - w.data.blocks[block].fall_distance_reduction.to_f64())
+    let share = if name == "hay_block" || name == "honey_block" { 0.2 }
+        else if (name == "slime_block" && !p.sneaking) || name == "powder_snow" { 0.0 }
+        else { 1.0 }
+    let damage = ((distance + 0.000001 - SAFE_FALL) * share).floor()
+    if damage > 0.0 { hurt(mut c, mut w, .Fall, damage.to_f32()) }
+}
+
+/// What one move costs and does, as vanilla's `handleMovePlayer`.
+fn travel(mut c: Conn, mut w: World, p: Pose, ground: bool, placed: bool) {
+    let was = c.vitals.ground
+    c.vitals.ground = ground
+    if ground { c.vitals.gliding = false }
+    let dx = 0.0
+    let dy = 0.0
+    let dz = 0.0
+    if placed {
+        if c.vitals.at is .Some(old) {
+            dx = p.x - old.0
+            dy = p.y - old.1
+            dz = p.z - old.2
+        }
+        c.vitals.at = .Some((p.x, p.y, p.z))
+        c.vitals.step = dx * dx + dz * dz
+    }
+    if c.vitals.mode != .Survival || c.vitals.dead() {
+        c.vitals.fall = 0.0
+        return
+    }
+    if was && !ground && dy > 0.0 { c.vitals.exhaust(if c.vitals.sprinting { 0.2 } else { 0.05 }) }
+    let now = if placed { p.clone() } else { c.pose.clone() }
+    let around = w.around(now)
+    let flat = std.f64.round(std.f64.sqrt(dx * dx + dz * dz) * 100.0)
+    let full = std.f64.round(std.f64.sqrt(dx * dx + dy * dy + dz * dz) * 100.0)
+    let eyes_wet = w.point_in(now.x, now.y + (if now.sneaking { SNEAKING_EYES } else { EYES }), now.z, WATER)
+    if eyes_wet {
+        c.vitals.exhaust((0.01 * full * 0.01).to_f32())
+    } else if around.water {
+        c.vitals.exhaust((0.01 * flat * 0.01).to_f32())
+    } else if ground && c.vitals.sprinting {
+        c.vitals.exhaust((0.1 * flat * 0.01).to_f32())
+    }
+    if dy < 0.0 { c.vitals.fall -= dy }
+    if around.water { c.vitals.fall = 0.0 }
+    if around.lava { c.vitals.fall = c.vitals.fall * 0.5 }
+    // Gliding slowly forgives, as with vanilla's elytra.
+    if c.vitals.gliding && dy > -0.5 && c.vitals.fall > 1.0 { c.vitals.fall = 1.0 }
+    // shortcut: only the block at the feet's middle is looked at for ladders and webs.
+    let inside = w.name_at(now.x.floor().to_i32(), now.y.floor().to_i32(), now.z.floor().to_i32())
+    if inside == "cobweb" || inside == "powder_snow" || inside == "sweet_berry_bush" || climbs(inside) { c.vitals.fall = 0.0 }
+    if ground {
+        if c.vitals.fall > 0.0 {
+            // Judged, and on death dropped, where it landed.
+            let later = c.pose.clone()
+            c.pose = now.clone()
+            land(mut c, mut w, now)
+            if !c.vitals.dead() { c.pose = later }
+        }
+        c.vitals.fall = 0.0
+    }
+    if dy > 0.0 { c.vitals.fall = 0.0 }
+}
+
+/// Handles what only survival cares about, in the order it was sent.
+pub fn request(mut c: Conn, mut w: World, move ask: Request) {
+    match move ask {
+        .Moved { pose, ground, placed } => travel(mut c, mut w, pose, ground, placed),
+        .Command { action } => {
+            if action == START_SPRINTING { c.vitals.sprinting = true }
+            if action == STOP_SPRINTING { c.vitals.sprinting = false }
+            if action == START_GLIDING && !c.vitals.ground && wears_elytra(c, w) { c.vitals.gliding = true }
+        },
+        .Respawn => respawn(mut c, mut w),
+        .Loaded => c.vitals.grace = 0,
+        .Attack { entity } => attack(mut c, w, entity),
+        .Punch => c.vitals.attack_ticks = 0,
+    }
+}
+
+// ---- the tick
+
+fn breathe_and_burn(mut c: Conn, mut w: World) {
+    let p = c.pose.clone()
+    let around = w.around(p)
+    let eye = p.y + (if p.sneaking { SNEAKING_EYES } else { EYES })
+    if w.in_wall(p) { hurt(mut c, mut w, .InWall, 1.0) }
+    let bubbles = w.name_at(p.x.floor().to_i32(), eye.floor().to_i32(), p.z.floor().to_i32()) == "bubble_column"
+    if w.point_in(p.x, eye, p.z, WATER) && !bubbles {
+        let head = c.bag.menus[c.bag.top()].stacks[FIRST_ARMOR + 3].dup()
+        let extra = w.survival.level(head, "respiration")
+        if extra == 0 || w.ground.chance() < 1.0 / (extra + 1).to_f64() { c.vitals.air -= 1 }
+        if c.vitals.air <= -20 {
+            c.vitals.air = 0
+            event(mut c, mut w, DROWN_EVENT)
+            hurt(mut c, mut w, .Drown, 2.0)
+        }
+    } else if c.vitals.air < MAX_AIR {
+        c.vitals.air = std.num.min(c.vitals.air + 4, MAX_AIR)
+    }
+    if c.vitals.fire > 0 {
+        if c.vitals.fire % 20 == 0 && !around.lava { hurt(mut c, mut w, .OnFire, 1.0) }
+        c.vitals.fire -= 1
+    }
+    if around.lava {
+        c.vitals.fire = std.num.max(c.vitals.fire, 300)
+        hurt(mut c, mut w, .Lava, 4.0)
+    }
+    if around.fire > 0.0 {
+        let more: i32 = if c.vitals.fire >= 0 && w.ground.chance() < 0.5 { 2 } else { 1 }
+        c.vitals.fire += more
+        if c.vitals.fire >= 0 { c.vitals.fire = std.num.max(c.vitals.fire, 160) }
+        hurt(mut c, mut w, .InFire, around.fire)
+    }
+    if around.water || (!around.lava && around.fire == 0.0 && c.vitals.fire <= 0) { c.vitals.fire = -FIRE_GRACE }
+    if around.cactus { hurt(mut c, mut w, .Cactus, 1.0) }
+    if c.vitals.ground && !p.sneaking {
+        let at = w.support(p.x, p.y, p.z)
+        if w.name_at(at.0, at.1, at.2) == "magma_block" { hurt(mut c, mut w, .HotFloor, 1.0) }
+    }
+    if p.y < (MIN_Y - 64).to_f64() { hurt(mut c, mut w, .Void, 4.0) }
+}
+
+/// One tick of one player, after what they asked for.
+pub fn survive(mut c: Conn, mut w: World) {
+    if c.vitals.dead() {
+        c.vitals.dead_ticks = std.num.min(c.vitals.dead_ticks + 1, DEATH_TICKS)
+        report(mut c)
+        return
+    }
+    tick_using(mut c, mut w)
+    // Creative players hit too, so these come before the rest is skipped.
+    let held = c.bag.held(0)
+    let weapon = if held.is_empty() { 0 } else { held.item }
+    c.vitals.attack_ticks = if weapon != c.vitals.weapon { 0 } else { std.num.min(c.vitals.attack_ticks + 1, 1000) }
+    c.vitals.weapon = weapon
+    let loading = !ready(c, w)
+    if loading { c.vitals.grace = std.num.max(c.vitals.grace - 1, 0) }
+    if c.vitals.mode != .Survival { return }
+    tick_digging(mut c, mut w)
+    if loading { return }
+    if c.vitals.cooldown > 0 { c.vitals.cooldown -= 1 }
+    breathe_and_burn(mut c, mut w)
+    if !c.vitals.dead() && c.vitals.digest() { hurt(mut c, mut w, .Starve, 1.0) }
+    report(mut c)
+}
+
+// ---- mining
+
+pub fn reaches(p: Pose, at: (i32, i32, i32), mode: GameMode) -> bool {
+    if mode == .Creative { return in_reach(p, at) }
+    let dx = gap(p.x, at.0.to_f64())
+    let dy = gap(p.y + (if p.sneaking { SNEAKING_EYES } else { EYES }), at.1.to_f64())
+    let dz = gap(p.z, at.2.to_f64())
+    dx * dx + dy * dy + dz * dz < SURVIVAL_REACH * SURVIVAL_REACH
+}
+
+/// Whether the held item gets drops out of the block.
+fn World.right_tool(w: World, state: u16, item: u64) -> bool {
+    !w.has_flag(state, bloodmoon_data.FLAG_TOOL_REQUIRED) || w.survival.mining(w.data, item, w.data.states[state.to_u64()].block.to_u64()).1
+}
+
+/// Vanilla's `getDestroyProgress`: the share of the block broken in one tick.
+pub fn dig_speed(c: Conn, w: World, state: u16) -> f32 {
+    let block = w.data.states[state.to_u64()].block.to_u64()
+    let hardness = w.data.blocks[block].hardness
+    if hardness < 0.0 { return 0.0 }
+    if hardness == 0.0 { return 1.0 }
+    let held = c.bag.held(0)
+    let item = if held.is_empty() { 0 } else { held.item }
+    let speed = w.survival.mining(w.data, item, block).0
+    if speed > 1.0 {
+        let efficiency = w.survival.level(held, "efficiency")
+        if efficiency > 0 { speed += (efficiency * efficiency + 1).to_f64().to_f32() }
+    }
+    let eye = c.pose.y + (if c.pose.sneaking { SNEAKING_EYES } else { EYES })
+    if w.point_in(c.pose.x, eye, c.pose.z, WATER) {
+        let head = c.bag.menus[c.bag.top()].stacks[FIRST_ARMOR + 3].dup()
+        if w.survival.level(head, "aqua_affinity") == 0 { speed = speed * 0.2 }
+    }
+    if !c.vitals.ground { speed = speed / 5.0 }
+    let share: f32 = if w.right_tool(state, item) { 30.0 } else { 100.0 }
+    speed / hardness / share
+}
+
+fn show_stage(c: Conn, mut w: World, at: (i32, i32, i32), stage: i32) {
+    let body = std.bytes.Bytes.new()
+    let one = vascular.BlockDestruction { entity_id: c.entity.to_i32(), position: pack_position(at.0, at.1, at.2), stage: stage.to_i64().to_i8() }
+    one.encode_out_play_block_destruction(mut body)
+    w.tell_near(at.0.to_f64(), at.2.to_f64(), move body, c.entity)
+}
+
+fn progress(c: Conn, w: World, state: u16, start: u64) -> f32 {
+    dig_speed(c, w, state) * (w.pulse.time - start + 1).to_f64().to_f32()
+}
+
+/// Sends the cracks when they changed and returns the progress since `start`.
+fn advance_dig(mut c: Conn, mut w: World, state: u16, at: (i32, i32, i32), start: u64) -> f32 {
+    let done = progress(c, w, state, start)
+    let stage = (std.f32.min(done, 1.0) * 10.0).to_u64().to_i64().to_i32()
+    if stage != c.vitals.digging.stage {
+        show_stage(c, mut w, at, stage)
+        c.vitals.digging.stage = stage
+    }
+    done
+}
+
+fn tick_digging(mut c: Conn, mut w: World) {
+    let d = c.vitals.digging
+    if d.delayed {
+        let state = w.block(d.delayed_at.0, d.delayed_at.1, d.delayed_at.2) ?? 0
+        if w.has_flag(state, bloodmoon_data.FLAG_AIR) {
+            c.vitals.digging.delayed = false
+        } else if advance_dig(mut c, mut w, state, d.delayed_at, d.delayed_start) >= 1.0 {
+            c.vitals.digging.delayed = false
+            destroy(mut c, mut w, d.delayed_at)
+        }
+    } else if d.active {
+        let state = w.block(d.at.0, d.at.1, d.at.2) ?? 0
+        if w.has_flag(state, bloodmoon_data.FLAG_AIR) {
+            stop_digging(mut c, mut w)
+        } else if advance_dig(mut c, mut w, state, d.at, d.start) <= 1.0 {
+            let id = if (w.pulse.time - d.start) % 4 == 0 { HIT_SOUND_EVENT } else { HIT_EVENT }
+            let body = std.bytes.Bytes.new()
+            vascular.put_var(mut body, vascular.ID_OUT_PLAY_LEVEL_EVENT)
+            vascular.put_i32(mut body, id)
+            vascular.put_i64(mut body, pack_position(d.at.0, d.at.1, d.at.2))
+            vascular.put_i32(mut body, d.face)
+            vascular.put_bool(mut body, false)
+            w.tell_near(d.at.0.to_f64(), d.at.2.to_f64(), move body, -1)
+        }
+    }
+}
+
+/// Start, abort and finish of breaking in survival, as `handleBlockBreakAction`.
+pub fn mine(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
+    if !reaches(c.pose, at, .Survival) {
+        if c.vitals.digging.active && status == DIG_ABORT { stop_digging(mut c, mut w) }
+        return
+    }
+    let .Some(state) = w.block(at.0, at.1, at.2) else { return }
+    let air = w.has_flag(state, bloodmoon_data.FLAG_AIR)
+    if status == DIG_START {
+        let first: f32 = if air { 0.0 } else { dig_speed(c, w, state) }
+        if first >= 1.0 { return destroy(mut c, mut w, at) }
+        if c.vitals.digging.active { correct(mut c, w, c.vitals.digging.at) }
+        c.vitals.digging.active = true
+        c.vitals.digging.at = at
+        c.vitals.digging.start = w.pulse.time
+        let stage = (first * 10.0).to_u64().to_i64().to_i32()
+        show_stage(c, mut w, at, stage)
+        c.vitals.digging.stage = stage
+    } else if status == DIG_FINISH {
+        let d = c.vitals.digging
+        if d.at.0 != at.0 || d.at.1 != at.1 || d.at.2 != at.2 || air { return }
+        // The client may be a little ahead.
+        if progress(c, w, state, d.start) >= 0.7 {
+            c.vitals.digging.active = false
+            show_stage(c, mut w, at, -1)
+            destroy(mut c, mut w, at)
+        } else if !d.delayed {
+            c.vitals.digging.active = false
+            c.vitals.digging.delayed = true
+            c.vitals.digging.delayed_at = at
+            c.vitals.digging.delayed_start = d.start
+        }
+    } else if status == DIG_ABORT {
+        c.vitals.digging.active = false
+        let old = c.vitals.digging.at
+        if old.0 != at.0 || old.1 != at.1 || old.2 != at.2 { show_stage(c, mut w, old, -1) }
+        show_stage(c, mut w, at, -1)
+    }
+}
+
+/// Vanilla's `popResource`: somewhere in the block, with a small hop.
+fn World.pop(mut w: World, at: (i32, i32, i32), stack: inventory.Stack) {
+    let x = at.0.to_f64() + 0.25 + w.ground.chance() * 0.5
+    let y = at.1.to_f64() + 0.25 + w.ground.chance() * 0.5 - ITEM_SIZE / 2.0
+    let z = at.2.to_f64() + 0.25 + w.ground.chance() * 0.5
+    let speed: (f64, f64, f64) = (w.ground.chance() * 0.2 - 0.1, 0.2, w.ground.chance() * 0.2 - 0.1)
+    w.drop(stack, (x, y, z), speed, PICKUP_DELAY)
+}
+
+/// The drops of the block that is at `at` as `state`, broken with `tool`.
+fn World.drop_loot(mut w: World, at: (i32, i32, i32), state: u16, tool: inventory.Stack) {
+    let scene = Scene {
+        state, above: w.block(at.0, at.1 + 1, at.2) ?? 0, below: w.block(at.0, at.1 - 1, at.2) ?? 0,
+        tool: if tool.is_empty() { "" } else { w.items.menus.items.list[tool.item].name.clone() },
+        tool_id: tool.item, silk: w.survival.level(tool, "silk_touch"), fortune: w.survival.level(tool, "fortune"),
+    }
+    for (name, count) in w.survival.drops(w.data, move scene, mut w.ground.random) {
+        let .Some(item) = w.items.menus.items.find(name) else { continue }
+        let stack = inventory.Stack.of(item, count)
+        let most = stack.max_size(w.items.menus.items)
+        while !stack.is_empty() {
+            let part = stack.split(most)
+            w.pop(at, part)
+        }
+    }
+}
+
+/// The drops of a block that no player broke by hand.
+fn World.drop_broken(mut w: World, at: (i32, i32, i32), state: u16) {
+    if (w.withheld ?? bloodmoon_data.NONE) != w.data.states[state.to_u64()].block { w.drop_loot(at, state, inventory.Stack.empty()) }
+}
+
+/// Breaks a block for a player, with its drops. What falls with it drops by itself.
+pub fn destroy(mut c: Conn, mut w: World, at: (i32, i32, i32)) {
+    let .Some(state) = w.block(at.0, at.1, at.2) else { return }
+    let survival = c.vitals.mode == .Survival
+    let tool = c.bag.held(0)
+    let right = w.right_tool(state, if tool.is_empty() { 0 } else { tool.item })
+    let block = w.data.states[state.to_u64()].block
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    if !w.pulse.break_block(seen, placing.Pos { x: at.0, y: at.1, z: at.2 }) { return correct(mut c, w, at) }
+    // Before the world shows the break, as tall plants look at their other half.
+    if survival && right { w.drop_loot(at, state, tool) }
+    // The other half of a door or plant drops only when the tool was right.
+    let half = !property(w.data, state, "half").is_empty() || !property(w.data, state, "part").is_empty()
+    if half && !(survival && right) { w.withheld = .Some(block) }
+    // Creative players get no piston for its head either.
+    if !survival && w.data.blocks[block.to_u64()].name == "piston_head" {
+        w.withheld = w.block_ids.lookup(if property(w.data, state, "type") == "sticky" { "sticky_piston" } else { "piston" })
+    }
+    w.show_break(at.0, at.1, at.2, state, c.entity)
+    w.settle()
+    w.withheld = .None
+    if survival {
+        if !tool.is_empty() && w.data.blocks[block.to_u64()].hardness != 0.0 {
+            let per: u64 = 0
+            if w.survival.traits.get_view(tool.item) is .Some(t) { if t.tool { per = t.per_block } }
+            if per > 0 { wear(mut c, mut w, c.bag.selected(), per) }
+        }
+        if right { c.vitals.exhaust(0.005) }
+    }
+    correct(mut c, w, at)
+}
+
+// ---- saving
+
+/// The player's state under vanilla's names.
+pub fn Vitals.fields(v: Vitals) -> Vec<marrow.Field> {
+    [
+        field("playerGameType", .Int(v.mode.id())), field("Health", .Float(v.health)), field("foodLevel", .Int(v.food)),
+        field("foodSaturationLevel", .Float(v.saturation)), field("foodExhaustionLevel", .Float(v.exhaustion)),
+        field("foodTickTimer", .Int(v.food_timer)), field("Air", .Short(std.num.clamp(v.air, -20, MAX_AIR).to_i64().to_i16())),
+        field("Fire", .Short(std.num.clamp(v.fire, -FIRE_GRACE, 32000).to_i64().to_i16())), field("fall_distance", .Double(v.fall)),
+    ]
+}
+
+pub fn Vitals.restore(mut v: Vitals, f: marrow.Field) {
+    if f.tag is .Int(n) {
+        if f.name == "playerGameType" { v.mode = if n == 1 { .Creative } else { .Survival } }
+        if f.name == "foodLevel" { v.food = std.num.clamp(n, 0, MAX_FOOD) }
+        if f.name == "foodTickTimer" { v.food_timer = std.num.clamp(n, 0, 80) }
+    } else if f.tag is .Float(n) {
+        if !n.is_finite() { return }
+        if f.name == "Health" { v.health = std.f32.clamp(n, 0.0, MAX_HEALTH) }
+        if f.name == "foodSaturationLevel" { v.saturation = std.f32.clamp(n, 0.0, 20.0) }
+        if f.name == "foodExhaustionLevel" { v.exhaustion = std.f32.clamp(n, 0.0, 40.0) }
+    } else if f.tag is .Short(n) {
+        if f.name == "Air" { v.air = std.num.clamp(n.to_i32(), -20, MAX_AIR) }
+        if f.name == "Fire" { v.fire = std.num.clamp(n.to_i32(), -FIRE_GRACE, 32000) }
+    } else if f.tag is .Double(n) {
+        if f.name == "fall_distance" && n.is_finite() { v.fall = std.num.clamp(n, 0.0, 30000000.0) }
+    }
+}

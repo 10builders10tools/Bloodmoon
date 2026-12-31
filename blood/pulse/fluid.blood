@@ -268,10 +268,9 @@ fn Engine.spread_to<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, dir: u
         return
     }
     if holds == WATER_PLANT { return }
-    // a liquid drops nothing, so only other blocks are broken first
+    // water leaves the drops behind, lava burns them
     if !e.rules.is_air(state) && !e.is_liquid(state) {
-        if f.kind == LAVA { e.fizz(p) }
-        e.destroy(l, p, UPDATE_LIMIT)
+        if f.kind == LAVA { e.fizz(p) } else { e.out.push(Out.Dropped { x: p.x, y: p.y, z: p.z, state }) }
     }
     let _ = e.set(l, p, e.liquid(f), UPDATE_ALL)
 }
@@ -344,6 +343,13 @@ fn Engine.fluid_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, kind:
         }
     }
     e.spread(l, p, state, f)
+}
+
+/// How high the fluid of a block stands when none is above it, and whether it is lava.
+pub fn Engine.fluid_height(e: Engine, state: u16) -> Option<(f64, bool)> {
+    let f = e.fluid(state)
+    if f.amount == 0 { return .None }
+    .Some((f.amount.to_f64() / 9.0, f.kind == LAVA))
 }
 
 /// Which way the fluid at `p` runs, as a unit vector, and how high it stands. It carries items.

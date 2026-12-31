@@ -118,6 +118,7 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
         field("equipment", .Compound(worn)),
         field(LOOSE, .List(loose)),
     ]
+    for f in c.vitals.fields() { root.push(field(f.name, f.tag.clone())) }
     // Nothing here is nested or long enough to be refused.
     SavedPlayer { id: uuid_text(c.uuid), data: marrow.encode("", root) catch { _ => [] } }
 }
@@ -126,6 +127,7 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
     let doc = marrow.decode(data)?
     let placed = false
     for f in doc.root {
+        c.vitals.restore(f)
         if f.name == "Pos" && f.tag is .List(v) && v.len() == 3 {
             if v[0] is .Double(x) && v[1] is .Double(y) && v[2] is .Double(z) && inside(x) && inside(y) && inside(z) {
                 c.pose.x = x
@@ -168,12 +170,17 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
 pub fn World.welcome(mut w: World, mut c: Conn, assets: Assets, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
     let id = uuid_text(c.uuid)
     c.pose = Pose { x: assets.spawn.0, y: assets.spawn.1, z: assets.spawn.2, yaw: 0.0, pitch: 0.0, sneaking: false }
+    w.survival.spawn = assets.spawn
+    w.survival.dimension_type = assets.dimension_type.to_i64().to_i32()
+    c.vitals.mode = w.survival.mode
     let why = try {
         // shortcut: everyone who ever joined since the start stays in memory, a few KB each.
         if !w.saved.contains(id) {
             if read_player(w.dir, id)? is .Some(data) { w.saved.insert(id.clone(), move data) }
         }
         if w.saved.get_view(id) is .Some(data) { w.restore(mut c, data)? }
+        c.bag.menus[0].creative = c.vitals.mode == .Creative
+        if c.vitals.mode != .Creative { c.flying = false }
         ""
     } catch {
         std.sys.IoError { path, kind } => "$path: $kind",
@@ -186,6 +193,7 @@ pub fn World.welcome(mut w: World, mut c: Conn, assets: Assets, now: u64) needs 
         return
     }
     join(mut c, assets, now)
+    send(mut c, set_time(w.pulse.time))
     w.announce("multiplayer.player.joined", c.name, "${c.name} joined the game")
 }
 
@@ -293,6 +301,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         w.ground.items[i].kept = true
     }
     let out = std.mem.replace(mut w.leaving, Batch.new())
+    out.time = w.pulse.time
     let edited: Vec<u64> = []
     for key in w.columns.keys_view() {
         if w.columns.get_view(key) is .Some(column) && column.edited { edited.push(key) }
