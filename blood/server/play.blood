@@ -57,12 +57,11 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
         } else if id == vascular.ID_IN_PLAY_USE_ITEM {
             let p = vascular.UseItem.get(mut r)?
             acknowledge(mut c, p.sequence)?
-            let pose = c.pose.clone()
             if p.yaw.is_finite() && p.pitch.is_finite() {
-                pose.yaw = p.yaw
-                pose.pitch = p.pitch
+                c.pose.yaw = p.yaw
+                c.pose.pitch = std.num.clamp(p.pitch, -90.0, 90.0)
             }
-            Action.Use { hand: p.hand, pose }
+            Action.Use { hand: p.hand, pose: c.pose.clone() }
         } else if id == vascular.ID_IN_PLAY_SET_CARRIED_ITEM {
             let slot = vascular.CarriedItem.get(mut r)?.slot
             if slot < 0 || slot > 8 { fail Bad { why: "bad hotbar slot" } }
