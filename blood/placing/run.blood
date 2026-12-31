@@ -13,7 +13,7 @@ pub struct Pos {
     pub z: i32
 }
 
-fn Pos.to(p: Pos, dir: u8) -> Pos {
+pub fn Pos.to(p: Pos, dir: u8) -> Pos {
     let d = dir.to_u64()
     Pos { x: p.x + DX[d], y: p.y + DY[d], z: p.z + DZ[d] }
 }
@@ -50,7 +50,7 @@ priv fn read<W: Blocks>(world: W, x: i32, y: i32, z: i32) -> u16 {
     world.state(x, y, z)
 }
 
-fn key(p: Pos) -> u64 {
+pub fn key(p: Pos) -> u64 {
     ((p.x.to_i64() + 33554432).to_u64() << 38) | ((p.z.to_i64() + 33554432).to_u64() << 12) | (p.y.to_i64() + 2048).to_u64()
 }
 

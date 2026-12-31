@@ -1,0 +1,63 @@
+/// Single steps of the rules for an engine that runs the update chain itself.
+namespace placing
+
+/// Kinds whose shape never follows a neighbour, so asking costs nothing.
+fn still(kind: Kind) -> bool {
+    match kind {
+        .Default | .Pillar | .Slab | .Trapdoor | .FaceAway | .FaceWith | .Anvil | .LookAway | .Observer
+        | .Rod | .EndRod | .Command | .Hopper | .Grindstone | .Leaves | .Candle | .TurtleEgg
+        | .Campfire | .Skull | .Chest => true,
+        _ => false,
+    }
+}
+
+/// The block `state` at `p` after its neighbour in direction `dir` became `neighbor`.
+pub fn Rules.shape<W: Blocks>(rules: Rules, world: W, p: Pos, state: u16, dir: u8, neighbor: u16) -> u16 {
+    if still(rules.kind(state)) {
+        return state
+    }
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    run.update(p, state, dir, neighbor)
+}
+
+/// Dust at `p` with the sides it reaches. Power stays.
+pub fn Rules.wire_sides<W: Blocks>(rules: Rules, world: W, p: Pos, state: u16) -> u16 {
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    run.wire_connections(p, state)
+}
+
+/// The block that comes with a placed one, such as the upper half of a door.
+pub fn Rules.partner_of<W: Blocks>(rules: Rules, world: W, p: Pos, state: u16) -> Option<Set> {
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    run.partner(p, state)
+}
+
+/// What the other half of a double chest becomes when `old` at `p` is broken.
+pub fn Rules.chest_after<W: Blocks>(rules: Rules, world: W, p: Pos, old: u16) -> Option<Set> {
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    run.chest_left(p, old)
+}
+
+/// The rail at `p` with the shape its neighbours give it, curving with or without power.
+pub fn Rules.rail_turn<W: Blocks>(rules: Rules, world: W, p: Pos, state: u16, powered: bool) -> u16 {
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    rules.with(state, P_SHAPE, run.rail_shape(p, rules.get(state, P_SHAPE), run.curves(state), powered))
+}
+
+/// The rail beside `p` on side `d` turned towards it.
+pub fn Rules.rail_flank<W: Blocks>(rules: Rules, world: W, p: Pos, d: u8) -> Option<Set> {
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    run.flanking(p, d)
+}

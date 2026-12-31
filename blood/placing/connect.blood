@@ -418,17 +418,26 @@ fn other_chest_type(kind: u8) -> u8 {
     if kind == V_LEFT { V_RIGHT } else { V_LEFT }
 }
 
-/// Breaking one half of a double chest leaves a single one.
-fn Run.split_chest<W: Blocks>(mut run: Run<W>, at: Pos, old: u16) {
+/// What the other half of a double chest becomes when `old` at `at` is broken.
+fn Run.chest_left<W: Blocks>(run: Run<W>, at: Pos, old: u16) -> Option<Set> {
     let rules = run.rules
     let kind = rules.get(old, P_TYPE)
     if rules.kind(old) != .Chest || kind == V_SINGLE || kind == MISSING {
-        return
+        return .None
     }
     let facing = rules.facing(old)
     let side = chest_side(facing, kind)
-    if run.chest_beside(old, at, facing, side, other_chest_type(kind)) is .Some(other) {
-        run.set(at.to(side), rules.with(other, P_TYPE, V_SINGLE), UPDATE_LIMIT)
+    let .Some(other) = run.chest_beside(old, at, facing, side, other_chest_type(kind)) else {
+        return .None
+    }
+    let p = at.to(side)
+    .Some(Set { x: p.x, y: p.y, z: p.z, state: rules.with(other, P_TYPE, V_SINGLE) })
+}
+
+/// Breaking one half of a double chest leaves a single one.
+fn Run.split_chest<W: Blocks>(mut run: Run<W>, at: Pos, old: u16) {
+    if run.chest_left(at, old) is .Some(s) {
+        run.set(Pos { x: s.x, y: s.y, z: s.z }, s.state, UPDATE_LIMIT)
     }
 }
 

@@ -17,121 +17,135 @@ const CCW: [u8; 6] = [0, 1, 4, 5, 3, 2]
 
 // Property value codes. Numbers are their own code; words start at 64, in `WORDS` order.
 const WORDS: [str; 49] = ["down", "up", "north", "south", "west", "east", "true", "false", "top", "bottom", "upper", "lower", "x", "y", "z", "straight", "inner_left", "inner_right", "outer_left", "outer_right", "double", "single", "left", "right", "foot", "head", "floor", "wall", "ceiling", "none", "low", "tall", "side", "north_south", "east_west", "ascending_east", "ascending_west", "ascending_north", "ascending_south", "south_east", "south_west", "north_west", "north_east", "compare", "subtract", "sticky", "normal", "base", "tip"]
-const V_DOWN: u8 = 64
-const V_TRUE: u8 = 70
-const V_FALSE: u8 = 71
-const V_TOP: u8 = 72
-const V_BOTTOM: u8 = 73
-const V_UPPER: u8 = 74
-const V_LOWER: u8 = 75
-const V_X: u8 = 76
-const V_Y: u8 = 77
-const V_Z: u8 = 78
-const V_STRAIGHT: u8 = 79
-const V_INNER_LEFT: u8 = 80
-const V_INNER_RIGHT: u8 = 81
-const V_OUTER_LEFT: u8 = 82
-const V_OUTER_RIGHT: u8 = 83
-const V_DOUBLE: u8 = 84
-const V_SINGLE: u8 = 85
-const V_LEFT: u8 = 86
-const V_RIGHT: u8 = 87
-const V_FOOT: u8 = 88
-const V_HEAD: u8 = 89
-const V_FLOOR: u8 = 90
-const V_WALL: u8 = 91
-const V_CEILING: u8 = 92
-const V_NONE: u8 = 93
-const V_LOW: u8 = 94
-const V_TALL: u8 = 95
-const V_SIDE: u8 = 96
-const V_UP_WORD: u8 = 65
-const V_NORTH_SOUTH: u8 = 97
-const V_EAST_WEST: u8 = 98
-const V_ASC_EAST: u8 = 99
-const V_ASC_WEST: u8 = 100
-const V_ASC_NORTH: u8 = 101
-const V_ASC_SOUTH: u8 = 102
-const V_SOUTH_EAST: u8 = 103
-const V_SOUTH_WEST: u8 = 104
-const V_NORTH_WEST: u8 = 105
-const V_NORTH_EAST: u8 = 106
-const V_COMPARE: u8 = 107
-const V_SUBTRACT: u8 = 108
-const MISSING: u8 = 255
+pub const V_DOWN: u8 = 64
+pub const V_TRUE: u8 = 70
+pub const V_FALSE: u8 = 71
+pub const V_TOP: u8 = 72
+pub const V_BOTTOM: u8 = 73
+pub const V_UPPER: u8 = 74
+pub const V_LOWER: u8 = 75
+pub const V_X: u8 = 76
+pub const V_Y: u8 = 77
+pub const V_Z: u8 = 78
+pub const V_STRAIGHT: u8 = 79
+pub const V_INNER_LEFT: u8 = 80
+pub const V_INNER_RIGHT: u8 = 81
+pub const V_OUTER_LEFT: u8 = 82
+pub const V_OUTER_RIGHT: u8 = 83
+pub const V_DOUBLE: u8 = 84
+pub const V_SINGLE: u8 = 85
+pub const V_LEFT: u8 = 86
+pub const V_RIGHT: u8 = 87
+pub const V_FOOT: u8 = 88
+pub const V_HEAD: u8 = 89
+pub const V_FLOOR: u8 = 90
+pub const V_WALL: u8 = 91
+pub const V_CEILING: u8 = 92
+pub const V_NONE: u8 = 93
+pub const V_LOW: u8 = 94
+pub const V_TALL: u8 = 95
+pub const V_SIDE: u8 = 96
+pub const V_UP_WORD: u8 = 65
+pub const V_NORTH_SOUTH: u8 = 97
+pub const V_EAST_WEST: u8 = 98
+pub const V_ASC_EAST: u8 = 99
+pub const V_ASC_WEST: u8 = 100
+pub const V_ASC_NORTH: u8 = 101
+pub const V_ASC_SOUTH: u8 = 102
+pub const V_SOUTH_EAST: u8 = 103
+pub const V_SOUTH_WEST: u8 = 104
+pub const V_NORTH_WEST: u8 = 105
+pub const V_NORTH_EAST: u8 = 106
+pub const V_COMPARE: u8 = 107
+pub const V_SUBTRACT: u8 = 108
+pub const V_STICKY: u8 = 109
+pub const V_NORMAL: u8 = 110
+pub const MISSING: u8 = 255
 
 // Property keys, in `KEYS` order. North, south, west and east follow the direction numbers.
 const KEYS: [str; 32] = ["down", "up", "north", "south", "west", "east", "facing", "half", "type", "shape", "axis", "waterlogged", "open", "hinge", "powered", "in_wall", "part", "face", "hanging", "attached", "rotation", "layers", "candles", "pickles", "eggs", "persistent", "snowy", "lit", "delay", "mode", "inverted", "occupied"]
-const P_UP: u64 = 1
-const P_FACING: u64 = 6
-const P_HALF: u64 = 7
-const P_TYPE: u64 = 8
-const P_SHAPE: u64 = 9
-const P_AXIS: u64 = 10
-const P_WATER: u64 = 11
-const P_OPEN: u64 = 12
-const P_HINGE: u64 = 13
-const P_POWERED: u64 = 14
-const P_IN_WALL: u64 = 15
-const P_PART: u64 = 16
-const P_FACE: u64 = 17
-const P_HANGING: u64 = 18
-const P_ATTACHED: u64 = 19
-const P_ROTATION: u64 = 20
-const P_LAYERS: u64 = 21
-const P_CANDLES: u64 = 22
-const P_PICKLES: u64 = 23
-const P_EGGS: u64 = 24
-const P_PERSISTENT: u64 = 25
-const P_SNOWY: u64 = 26
-const P_LIT: u64 = 27
-const P_DELAY: u64 = 28
-const P_MODE: u64 = 29
-const P_INVERTED: u64 = 30
-const P_OCCUPIED: u64 = 31
-const P_SIGNAL_FIRE: u64 = 32
-const P_BOTTOM: u64 = 33
-const P_FLOWERS: u64 = 34
-const P_SEGMENTS: u64 = 35
-const NKEYS: u64 = 36
-const LATE_KEYS: [str; 4] = ["signal_fire", "bottom", "flower_amount", "segment_amount"]
+pub const P_UP: u64 = 1
+pub const P_FACING: u64 = 6
+pub const P_HALF: u64 = 7
+pub const P_TYPE: u64 = 8
+pub const P_SHAPE: u64 = 9
+pub const P_AXIS: u64 = 10
+pub const P_WATER: u64 = 11
+pub const P_OPEN: u64 = 12
+pub const P_HINGE: u64 = 13
+pub const P_POWERED: u64 = 14
+pub const P_IN_WALL: u64 = 15
+pub const P_PART: u64 = 16
+pub const P_FACE: u64 = 17
+pub const P_HANGING: u64 = 18
+pub const P_ATTACHED: u64 = 19
+pub const P_ROTATION: u64 = 20
+pub const P_LAYERS: u64 = 21
+pub const P_CANDLES: u64 = 22
+pub const P_PICKLES: u64 = 23
+pub const P_EGGS: u64 = 24
+pub const P_PERSISTENT: u64 = 25
+pub const P_SNOWY: u64 = 26
+pub const P_LIT: u64 = 27
+pub const P_DELAY: u64 = 28
+pub const P_MODE: u64 = 29
+pub const P_INVERTED: u64 = 30
+pub const P_OCCUPIED: u64 = 31
+pub const P_SIGNAL_FIRE: u64 = 32
+pub const P_BOTTOM: u64 = 33
+pub const P_FLOWERS: u64 = 34
+pub const P_SEGMENTS: u64 = 35
+pub const P_POWER: u64 = 36
+pub const P_LOCKED: u64 = 37
+pub const P_EXTENDED: u64 = 38
+pub const P_SHORT: u64 = 39
+pub const P_TRIGGERED: u64 = 40
+pub const P_ENABLED: u64 = 41
+pub const P_DISARMED: u64 = 42
+pub const P_NOTE: u64 = 43
+pub const P_INSTRUMENT: u64 = 44
+pub const P_CRAFTING: u64 = 45
+pub const P_LEVEL: u64 = 46
+pub const P_BITES: u64 = 47
+const NKEYS: u64 = 48
+const LATE_KEYS: [str; 16] = ["signal_fire", "bottom", "flower_amount", "segment_amount", "power", "locked", "extended", "short", "triggered", "enabled", "disarmed", "note", "instrument", "crafting", "level", "bites"]
 
 // Block tag bits, in `TAGS` order.
 const TAGS: [str; 30] = ["slabs", "stairs", "logs", "fences", "wooden_fences", "fence_gates", "walls", "doors", "trapdoors", "leaves", "c:glass_panes", "bars", "copper_chests", "standing_signs", "wall_signs", "ceiling_hanging_signs", "wall_hanging_signs", "rails", "snow", "wall_post_override", "wall_side_shape_override", "unstable_bottom_center", "cannot_support_snow_layer", "support_override_snow_layer", "supports_sugar_cane", "supports_sugar_cane_adjacently", "supports_cactus", "support_override_cactus_flower", "buttons", "stone_buttons"]
-const T_STAIRS: u64 = 1
-const T_FENCES: u64 = 3
-const T_WOODEN_FENCES: u64 = 4
-const T_GATES: u64 = 5
-const T_WALLS: u64 = 6
-const T_DOORS: u64 = 7
-const T_TRAPDOORS: u64 = 8
-const T_LEAVES: u64 = 9
-const T_PANES: u64 = 10
-const T_BARS: u64 = 11
-const T_COPPER_CHESTS: u64 = 12
-const T_STANDING_SIGNS: u64 = 13
-const T_WALL_SIGNS: u64 = 14
-const T_CEILING_SIGNS: u64 = 15
-const T_WALL_HANGING: u64 = 16
-const T_RAILS: u64 = 17
-const T_SNOW: u64 = 18
-const T_POST_OVERRIDE: u64 = 19
-const T_SIDE_OVERRIDE: u64 = 20
-const T_UNSTABLE_BOTTOM: u64 = 21
-const T_NO_SNOW: u64 = 22
-const T_SNOW_OVERRIDE: u64 = 23
-const T_CANE_SOIL: u64 = 24
-const T_CANE_ADJACENT: u64 = 25
-const T_CACTUS_SOIL: u64 = 26
-const T_FLOWER_SOIL: u64 = 27
-const T_BUTTONS: u64 = 28
-const T_STONE_BUTTONS: u64 = 29
+pub const T_STAIRS: u64 = 1
+pub const T_FENCES: u64 = 3
+pub const T_WOODEN_FENCES: u64 = 4
+pub const T_GATES: u64 = 5
+pub const T_WALLS: u64 = 6
+pub const T_DOORS: u64 = 7
+pub const T_TRAPDOORS: u64 = 8
+pub const T_LEAVES: u64 = 9
+pub const T_PANES: u64 = 10
+pub const T_BARS: u64 = 11
+pub const T_COPPER_CHESTS: u64 = 12
+pub const T_STANDING_SIGNS: u64 = 13
+pub const T_WALL_SIGNS: u64 = 14
+pub const T_CEILING_SIGNS: u64 = 15
+pub const T_WALL_HANGING: u64 = 16
+pub const T_RAILS: u64 = 17
+pub const T_SNOW: u64 = 18
+pub const T_POST_OVERRIDE: u64 = 19
+pub const T_SIDE_OVERRIDE: u64 = 20
+pub const T_UNSTABLE_BOTTOM: u64 = 21
+pub const T_NO_SNOW: u64 = 22
+pub const T_SNOW_OVERRIDE: u64 = 23
+pub const T_CANE_SOIL: u64 = 24
+pub const T_CANE_ADJACENT: u64 = 25
+pub const T_CACTUS_SOIL: u64 = 26
+pub const T_FLOWER_SOIL: u64 = 27
+pub const T_BUTTONS: u64 = 28
+pub const T_STONE_BUTTONS: u64 = 29
 // Bits filled from names rather than tags.
-const T_EXCEPTION: u64 = 30
-const T_SIGNAL: u64 = 31
-const T_HAY: u64 = 32
-const T_WATER: u64 = 33
-const T_LAVA: u64 = 34
+pub const T_EXCEPTION: u64 = 30
+pub const T_SIGNAL: u64 = 31
+pub const T_HAY: u64 = 32
+pub const T_WATER: u64 = 33
+pub const T_LAVA: u64 = 34
 
 // Per state bits computed from the shapes.
 const X_OUTLINE_FULL: u8 = 1
@@ -494,27 +508,27 @@ priv fn mark_tag(data: bloodmoon_data.Data, tag_ids: Map<str, u64>, tag: str, bi
 
 // State queries. A state outside the table reads as air.
 
-fn Rules.known(r: Rules, s: u16) -> u16 {
+pub fn Rules.known(r: Rules, s: u16) -> u16 {
     if s.to_u64() < r.states.len() { s } else { r.air }
 }
 
-fn Rules.block(r: Rules, s: u16) -> u64 {
+pub fn Rules.block(r: Rules, s: u16) -> u64 {
     r.states[r.known(s).to_u64()].block.to_u64()
 }
 
-fn Rules.kind(r: Rules, s: u16) -> Kind {
+pub fn Rules.kind(r: Rules, s: u16) -> Kind {
     r.blocks[r.block(s)].kind
 }
 
-fn Rules.tagged(r: Rules, s: u16, tag: u64) -> bool {
+pub fn Rules.tagged(r: Rules, s: u16, tag: u64) -> bool {
     (r.blocks[r.block(s)].tags & (1u64 << tag)) != 0
 }
 
-fn Rules.flag(r: Rules, s: u16, flag: u16) -> bool {
+pub fn Rules.flag(r: Rules, s: u16, flag: u16) -> bool {
     (r.states[r.known(s).to_u64()].flags & flag) != 0
 }
 
-fn Rules.is_air(r: Rules, s: u16) -> bool {
+pub fn Rules.is_air(r: Rules, s: u16) -> bool {
     r.flag(s, bloodmoon_data.FLAG_AIR)
 }
 
@@ -522,12 +536,12 @@ fn Rules.replaceable(r: Rules, s: u16) -> bool {
     r.flag(s, bloodmoon_data.FLAG_REPLACEABLE)
 }
 
-fn Rules.sturdy(r: Rules, s: u16, face: u8) -> bool {
+pub fn Rules.sturdy(r: Rules, s: u16, face: u8) -> bool {
     r.states[r.known(s).to_u64()].side_solid(face)
 }
 
 /// `isCenterSolid` of the top or bottom face.
-fn Rules.center(r: Rules, s: u16, face: u8) -> bool {
+pub fn Rules.center(r: Rules, s: u16, face: u8) -> bool {
     let bit = if face == UP { bloodmoon_data.SIDE_UP_CENTER } else { bloodmoon_data.SIDE_DOWN_CENTER }
     (r.states[r.known(s).to_u64()].sides & bit) != 0
 }
@@ -537,7 +551,7 @@ fn Rules.shape_bit(r: Rules, s: u16, bit: u8) -> bool {
 }
 
 /// Value code of property `key`, `MISSING` when the block has no such property.
-fn Rules.get(r: Rules, s: u16, key: u64) -> u8 {
+pub fn Rules.get(r: Rules, s: u16, key: u64) -> u8 {
     let b = r.block(s)
     let slot = r.slots[b * NKEYS + key]
     if slot.count == 0 {
@@ -547,7 +561,7 @@ fn Rules.get(r: Rules, s: u16, key: u64) -> u8 {
 }
 
 /// `s` with property `key` set; unchanged when the block has no such property or value.
-fn Rules.with(r: Rules, s: u16, key: u64, code: u8) -> u16 {
+pub fn Rules.with(r: Rules, s: u16, key: u64, code: u8) -> u16 {
     let b = r.block(s)
     let slot = r.slots[b * NKEYS + key]
     if slot.count == 0 {
@@ -562,41 +576,53 @@ fn Rules.with(r: Rules, s: u16, key: u64, code: u8) -> u16 {
     s
 }
 
-fn Rules.is(r: Rules, s: u16, key: u64) -> bool {
+pub fn Rules.is(r: Rules, s: u16, key: u64) -> bool {
     r.get(s, key) == V_TRUE
 }
 
-fn Rules.with_bool(r: Rules, s: u16, key: u64, on: bool) -> u16 {
+pub fn Rules.with_bool(r: Rules, s: u16, key: u64, on: bool) -> u16 {
     r.with(s, key, if on { V_TRUE } else { V_FALSE })
 }
 
+/// Where property `key` stands in its list of values, for properties whose words have no code.
+pub fn Rules.index(r: Rules, s: u16, key: u64) -> u16 {
+    let b = r.block(s)
+    let slot = r.slots[b * NKEYS + key]
+    if slot.count == 0 { 0 } else { (r.known(s) - r.blocks[b].first) / slot.stride % slot.count }
+}
+
+pub fn Rules.with_index(r: Rules, s: u16, key: u64, index: u16) -> u16 {
+    let slot = r.slots[r.block(s) * NKEYS + key]
+    if index >= slot.count { s } else { s - r.index(s, key) * slot.stride + index * slot.stride }
+}
+
 /// The `facing` property as a direction.
-fn Rules.facing(r: Rules, s: u16) -> u8 {
+pub fn Rules.facing(r: Rules, s: u16) -> u8 {
     let c = r.get(s, P_FACING)
     if c >= V_DOWN && c < V_DOWN + 6 { c - V_DOWN } else { NORTH }
 }
 
-fn Rules.face_to(r: Rules, s: u16, dir: u8) -> u16 {
+pub fn Rules.face_to(r: Rules, s: u16, dir: u8) -> u16 {
     r.with(s, P_FACING, V_DOWN + dir)
 }
 
-fn Rules.default_state(r: Rules, block: u64) -> u16 {
+pub fn Rules.default_state(r: Rules, block: u64) -> u16 {
     r.blocks[block].default_state
 }
 
-fn opposite(d: u8) -> u8 {
+pub fn opposite(d: u8) -> u8 {
     d ^ 1
 }
 
-fn clockwise(d: u8) -> u8 {
+pub fn clockwise(d: u8) -> u8 {
     CW[d.to_u64()]
 }
 
-fn counter_clockwise(d: u8) -> u8 {
+pub fn counter_clockwise(d: u8) -> u8 {
     CCW[d.to_u64()]
 }
 
 /// 0 is y, 1 is z, 2 is x.
-fn axis(d: u8) -> u8 {
+pub fn axis(d: u8) -> u8 {
     d >> 1
 }
