@@ -154,24 +154,38 @@ fn carver_config(c: std.json.Cursor) -> CarverConfig fails { std.json.Bad, DataE
     out
 }
 
+/// Vanilla's sine table.
+fn sine_table() -> Vec<f32> {
+    let sin: Vec<f32> = Vec.with_capacity(65536)
+    for i in 0..65536u32 {
+        sin.push(std.f64.sin(i.to_f64() / SIN_SCALE).to_f32())
+    }
+    sin[0] = 0.0
+    sin[16384] = 1.0
+    sin[32768] = 0.0
+    sin[49152] = -1.0
+    sin
+}
+
+fn table_sin(sin: Vec<f32>, v: f32) -> f32 {
+    let wide = v.to_f64()
+    if wide >= 0.0 {
+        return sin[((wide * SIN_SCALE + 0.5).to_i64() & 65535).to_u64()]
+    }
+    -sin[((-wide * SIN_SCALE + 0.5).to_i64() & 65535).to_u64()]
+}
+
 /// Reads the carvers of every biome `tree` can pick, from `biome` and `carver`.
 pub fn Carvers.load(dir: str, blocks_file: str, tree: BiomeTree, seed: u64) -> Carvers needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let states = block_states(blocks_file)?
     let out = Carvers {
         seed,
+        sin: sine_table(),
         bedrock: state_of(states, "bedrock")?,
         dirt: state_of(states, "dirt")?,
         grass: state_of(states, "grass_block")?,
         mycelium: state_of(states, "mycelium")?,
     }
-    for i in 0..65536u32 {
-        out.sin.push(std.f64.sin(i.to_f64() / SIN_SCALE).to_f32())
-    }
-    out.sin[0] = 0.0
-    out.sin[16384] = 1.0
-    out.sin[32768] = 0.0
-    out.sin[49152] = -1.0
-
     let used: Set<u8> = Set.new()
     for node in 0..tree.nodes.len() {
         if tree.nodes[node].children.is_empty() {
@@ -230,11 +244,7 @@ fn large_feature_seed(seed: u64, index: u64, chunk_x: i32, chunk_z: i32) -> u64 
 
 // Vanilla looks angles up in a table.
 fn Carvers.sine(c: Carvers, v: f32) -> f32 {
-    let wide = v.to_f64()
-    if wide >= 0.0 {
-        return c.sin[((wide * SIN_SCALE + 0.5).to_i64() & 65535).to_u64()]
-    }
-    -c.sin[((-wide * SIN_SCALE + 0.5).to_i64() & 65535).to_u64()]
+    table_sin(c.sin, v)
 }
 
 fn Carvers.cosine(c: Carvers, v: f32) -> f32 {

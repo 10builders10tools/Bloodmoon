@@ -1,0 +1,922 @@
+namespace worldgen
+
+// Loading of placed and configured features from the data pack, and the order vanilla
+// decorates them in. A feature that needs something not written yet keeps its place in the
+// order, does nothing and is listed in `skipped`.
+
+const NONE: u64 = 0xffffffffffffffff
+const MAX_FEATURE_DEPTH: u64 = 16
+const MAX_ENTRIES: u64 = 100000
+
+const INT_CONSTANT: u64 = 0
+const INT_UNIFORM: u64 = 1
+const INT_WEIGHTED: u64 = 2
+const INT_BIASED: u64 = 3
+const INT_VERY_BIASED: u64 = 4
+const INT_CLAMPED: u64 = 5
+const INT_TRAPEZOID: u64 = 6
+
+const HEIGHT_CONSTANT: u64 = 0
+const HEIGHT_UNIFORM: u64 = 1
+const HEIGHT_TRAPEZOID: u64 = 2
+const HEIGHT_VERY_BIASED: u64 = 3
+
+const Q_TRUE: u64 = 0
+const Q_BLOCKS: u64 = 1
+const Q_FLUIDS: u64 = 2
+const Q_STURDY: u64 = 3
+const Q_SOLID: u64 = 4
+const Q_REPLACEABLE: u64 = 5
+const Q_SURVIVE: u64 = 6
+const Q_INSIDE: u64 = 7
+const Q_Y_RANGE: u64 = 8
+const Q_BELOW_HEIGHTMAP: u64 = 9
+const Q_ANY: u64 = 10
+const Q_ALL: u64 = 11
+const Q_NOT: u64 = 12
+
+const P_STATE: u64 = 0
+const P_WEIGHTED_STATES: u64 = 1
+const P_RULES: u64 = 2
+const P_RANDOM_INT: u64 = 3
+
+const M_COUNT: u64 = 0
+const M_SQUARE: u64 = 1
+const M_HEIGHT_RANGE: u64 = 2
+const M_BIOME: u64 = 3
+const M_RARITY: u64 = 4
+const M_HEIGHTMAP: u64 = 5
+const M_FILTER: u64 = 6
+const M_OFFSET: u64 = 7
+const M_SCAN: u64 = 8
+const M_WATER_DEPTH: u64 = 9
+const M_NOISE_COUNT: u64 = 10
+const M_NOISE_THRESHOLD: u64 = 11
+const M_CHANCE: u64 = 12
+const M_SURFACE_THRESHOLD: u64 = 13
+
+const F_NONE: u64 = 0
+const F_ORE: u64 = 1
+const F_DISK: u64 = 2
+const F_SPRING: u64 = 3
+const F_MAGMA: u64 = 4
+const F_RANDOM_SELECTOR: u64 = 5
+const F_SIMPLE_SELECTOR: u64 = 6
+const F_WEIGHTED_SELECTOR: u64 = 7
+const F_BOOLEAN_SELECTOR: u64 = 8
+const F_SIMPLE_BLOCK: u64 = 9
+const F_COLUMN: u64 = 10
+const F_SEQUENCE: u64 = 11
+
+// The order vanilla lists the overworld biomes in, which breaks ties between features.
+const BIOME_ORDER: [str; 57] = [
+    "mushroom_fields", "deep_frozen_ocean", "frozen_ocean", "deep_cold_ocean", "cold_ocean", "deep_ocean", "ocean",
+    "deep_lukewarm_ocean", "lukewarm_ocean", "warm_ocean", "stony_shore", "swamp", "mangrove_swamp", "snowy_slopes",
+    "snowy_plains", "snowy_beach", "windswept_gravelly_hills", "grove", "windswept_hills", "snowy_taiga",
+    "windswept_forest", "taiga", "plains", "meadow", "beach", "forest", "old_growth_spruce_taiga", "flower_forest",
+    "birch_forest", "dark_forest", "pale_garden", "savanna_plateau", "savanna", "jungle", "badlands", "desert",
+    "wooded_badlands", "jagged_peaks", "stony_peaks", "frozen_river", "river", "ice_spikes", "dappled_forest",
+    "old_growth_pine_taiga", "sunflower_plains", "old_growth_birch_forest", "sparse_jungle", "bamboo_jungle",
+    "eroded_badlands", "windswept_savanna", "cherry_grove", "frozen_peaks", "dripstone_caves", "lush_caves",
+    "sulfur_caves", "deep_dark", "ice_caves",
+]
+
+struct IntRange {
+    kind: u64 = 0
+    low: i32 = 0
+    high: i32 = 0
+    plateau: i32 = 0
+    // Weight and provider of a weighted list, or the source of a clamped one.
+    entries: Vec<(i32, u64)> = []
+}
+
+struct YRange {
+    kind: u64 = 0
+    low: i32 = 0
+    high: i32 = 0
+    extra: i32 = 0
+}
+
+struct Predicate {
+    kind: u64 = 0
+    dx: i32 = 0
+    dy: i32 = 0
+    dz: i32 = 0
+    // By block id.
+    blocks: Vec<bool> = []
+    fluids: u8 = 0
+    direction: u8 = 0
+    state: u16 = 0
+    heightmap: u64 = 0
+    low: i32 = 0
+    high: i32 = 0
+    kids: Vec<u64> = []
+}
+
+struct Provider {
+    kind: u64 = 0
+    state: u16 = 0
+    weighted: Vec<(i32, u16)> = []
+    // Predicate and provider.
+    rules: Vec<(u64, u64)> = []
+    fallback: u64 = 0xffffffffffffffff
+    source: u64 = 0
+    property: str = ""
+    values: u64 = 0
+}
+
+struct Modifier {
+    kind: u64 = 0
+    // Integer providers: the count, or the three offsets.
+    x: u64 = 0
+    y: u64 = 0
+    z: u64 = 0
+    predicate: u64 = 0
+    allowed: u64 = 0xffffffffffffffff
+    height: YRange = YRange {}
+    heightmap: u64 = 0
+    low: i32 = 0
+    high: i32 = 0
+    chance: f32 = 0.0
+    level: f64 = 0.0
+    factor: f64 = 1.0
+}
+
+struct Placed {
+    name: str
+    feature: u64 = 0
+    modifiers: Vec<Modifier> = []
+}
+
+struct Feature { kind: u64 = 0, at: u64 = 0 }
+
+struct OreTarget { rule: u64, state: u16 }
+struct Ore { size: i32, discard: f32, targets: Vec<OreTarget> = [] }
+struct Disk { provider: u64, target: u64, radius: u64, half_height: i32 }
+struct Spring { state: u16, needs_below: bool, rocks: i32, holes: i32, valid: Vec<bool> }
+struct Magma { search: i32, radius: i32, chance: f32 }
+struct Selector {
+    options: Vec<u64> = []
+    chances: Vec<f32> = []
+    weights: Vec<i32> = []
+    fallback: u64 = 0
+}
+struct Column {
+    heights: Vec<u64> = []
+    providers: Vec<u64> = []
+    step: i32 = 1
+    allowed: u64 = 0
+    keep_tip: bool = false
+}
+
+/// Every feature of the overworld biomes, loaded once and only read.
+pub struct Features {
+    dir: str
+    seed: u64
+    mixer: i64
+    palette: Palette
+    sin: Vec<f32> = []
+    foliage: Vec<Simplex> = []
+    ints: Vec<IntRange> = []
+    predicates: Vec<Predicate> = []
+    providers: Vec<Provider> = []
+    placed: Vec<Placed> = []
+    placed_names: Map<str, u64> = []
+    features: Vec<Feature> = []
+    ores: Vec<Ore> = []
+    disks: Vec<Disk> = []
+    springs: Vec<Spring> = []
+    magmas: Vec<Magma> = []
+    selectors: Vec<Selector> = []
+    columns: Vec<Column> = []
+    // Placed features per step, in the order vanilla numbers them.
+    steps: Vec<Vec<u64>> = []
+    // Per biome id and step, the placed features of that biome.
+    biome_steps: Vec<Vec<Vec<u64>>> = []
+    skipped: Vec<str> = []
+}
+
+/// The features that could not be loaded, with what was missing.
+pub fn Features.skipped(f: Features) -> Vec<str> {
+    f.skipped.clone()
+}
+
+fn Features.room(f: Features) fails { DataError } {
+    if f.ints.len() + f.predicates.len() + f.providers.len() + f.features.len() + f.placed.len() > MAX_ENTRIES {
+        fail bad("too many feature entries")
+    }
+}
+
+fn Features.read(f: Features, folder: str, name: str) -> str needs { std.sys.Fs } fails { DataError, std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("${f.dir}/$folder/${safe_name(name)?}.json")?
+}
+
+fn Features.has_file(f: Features, folder: str, name: str) -> bool needs { std.sys.Fs } fails { DataError, std.sys.IoError } {
+    std.sys.Fs.exists("${f.dir}/$folder/${safe_name(name)?}.json")?
+}
+
+fn type_of(c: std.json.Cursor) -> str fails { std.json.Bad, DataError } {
+    short(need(c, ["type"])?.as_str()?)
+}
+
+fn decimal(c: std.json.Cursor, key: str) -> f64 fails { std.json.Bad, DataError } {
+    need(c, [key.clone()])?.as_f64()?
+}
+
+fn small(c: std.json.Cursor, key: str, limit: i32) -> i32 fails { std.json.Bad, DataError } {
+    let v = int_of(need(c, [key.clone()])?)?.to_i32()
+    if v < -limit || v > limit {
+        fail bad("$key out of range")
+    }
+    v
+}
+
+/// The names of a string or a list of strings.
+fn name_list(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad, DataError } {
+    let out: Vec<str> = []
+    if c.kind()? is .Str {
+        out.push(c.as_str()?)
+        return out
+    }
+    let entries = c
+    while entries.next_elem()? is .Some(v) {
+        if out.len() > 4096 {
+            fail bad("name list too long")
+        }
+        out.push(v.as_str()?)
+    }
+    out
+}
+
+/// Blocks by id, from names or `#tag`s.
+fn Features.block_set(mut f: Features, names: Vec<str>) -> Vec<bool> needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let out = Vec.filled<bool>(f.palette.names.len(), false)
+    for name in names {
+        if name.starts_with("#") {
+            let tag = f.palette.tag(name)?
+            for id in 0..out.len() {
+                out[id] = out[id] || f.palette.tags[tag][id]
+            }
+        } else {
+            out[f.palette.id(name)?.to_u64()] = true
+        }
+    }
+    out
+}
+
+/// A block state written as a name, or with `id` and `properties`.
+fn Features.block_state(f: Features, c: std.json.Cursor) -> u16 fails { std.json.Bad, DataError } {
+    if c.kind()? is .Str {
+        return f.palette.state(c.as_str()?)?
+    }
+    let name = need(c, ["id", "Name"])?.as_str()?
+    let state = f.palette.state(name)?
+    if field(c, ["properties", "Properties"])? is .Some(wanted) {
+        let id = f.palette.block[state.to_u64()].to_u64()
+        for i in 0..f.palette.blocks[id].properties.len() {
+            let property = f.palette.blocks[id].properties[i].name.clone()
+            if wanted.opt_field(property)? is .Some(value) {
+                state = f.palette.with(state, property, value.as_str()?)
+            }
+        }
+    }
+    state
+}
+
+fn Features.int(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 fails { std.json.Bad, DataError } {
+    f.room()?
+    if depth > MAX_FEATURE_DEPTH {
+        fail bad("number provider nested too deep")
+    }
+    let out = IntRange {}
+    if !(c.kind()? is .Object) {
+        out.low = int_of(c)?.to_i32()
+    } else {
+        let kind = type_of(c)?
+        if kind == "constant" {
+            out.low = small(c, "value", 4096)?
+        } else if kind == "uniform" || kind == "biased_to_bottom" || kind == "very_biased_to_bottom" {
+            out.kind = if kind == "uniform" { INT_UNIFORM } else if kind == "biased_to_bottom" { INT_BIASED } else { INT_VERY_BIASED }
+            out.low = small(c, "min_inclusive", 4096)?
+            out.high = small(c, "max_inclusive", 4096)?
+        } else if kind == "trapezoid" {
+            out.kind = INT_TRAPEZOID
+            out.low = small(c, "min", 4096)?
+            out.high = small(c, "max", 4096)?
+            out.plateau = small(c, "plateau", 8192)?
+        } else if kind == "clamped" {
+            out.kind = INT_CLAMPED
+            out.low = small(c, "min_inclusive", 4096)?
+            out.high = small(c, "max_inclusive", 4096)?
+            let source = f.int(need(c, ["source"])?, depth + 1)?
+            out.entries.push((0, source))
+        } else if kind == "weighted_list" {
+            out.kind = INT_WEIGHTED
+            let list = need(c, ["distribution"])?
+            while list.next_elem()? is .Some(entry) {
+                let weight = small(entry, "weight", 1000000)?
+                let child = f.int(need(entry, ["data"])?, depth + 1)?
+                out.entries.push((std.num.max(weight, 0), child))
+            }
+        } else {
+            fail bad("number provider $kind")
+        }
+    }
+    if out.kind == INT_CONSTANT && (out.low < -4096 || out.low > 4096) {
+        fail bad("number out of range")
+    }
+    f.ints.push(move out)
+    f.ints.len() - 1
+}
+
+fn y_range(c: std.json.Cursor) -> YRange fails { std.json.Bad, DataError } {
+    if field(c, ["type"])? is .None {
+        return YRange { kind: HEIGHT_CONSTANT, low: anchor(c)? }
+    }
+    let kind = type_of(c)?
+    let out = YRange { low: anchor(need(c, ["min_inclusive"])?)?, high: anchor(need(c, ["max_inclusive"])?)? }
+    if kind == "uniform" {
+        out.kind = HEIGHT_UNIFORM
+    } else if kind == "trapezoid" {
+        out.kind = HEIGHT_TRAPEZOID
+        if field(c, ["plateau"])? is .Some(v) {
+            out.extra = int_of(v)?.to_i32()
+        }
+    } else if kind == "very_biased_to_bottom" {
+        out.kind = HEIGHT_VERY_BIASED
+        out.extra = 1
+        if field(c, ["inner"])? is .Some(v) {
+            out.extra = std.num.clamp(int_of(v)?.to_i32(), 1, 4096)
+        }
+    } else {
+        fail bad("height provider $kind")
+    }
+    if out.low < -4096 || out.low > 4096 || out.high < -4096 || out.high > 4096 || out.extra < -8192 || out.extra > 8192 {
+        fail bad("height out of range")
+    }
+    out
+}
+
+fn heightmap_of(name: str) -> u64 fails { DataError } {
+    if name == "WORLD_SURFACE" { return H_SURFACE }
+    if name == "OCEAN_FLOOR" { return H_OCEAN }
+    if name == "MOTION_BLOCKING" { return H_MOTION }
+    if name == "MOTION_BLOCKING_NO_LEAVES" { return H_NO_LEAVES }
+    if name == "WORLD_SURFACE_WG" { return H_SURFACE_WG }
+    if name == "OCEAN_FLOOR_WG" { return H_OCEAN_WG }
+    fail bad("heightmap $name")
+}
+
+fn direction_of(name: str) -> u8 fails { DataError } {
+    let names: [str; 6] = ["down", "up", "north", "south", "west", "east"]
+    for i in 0..6u64 {
+        if names[i] == name {
+            return i.to_u8()
+        }
+    }
+    fail bad("direction $name")
+}
+
+fn offset_of(c: std.json.Cursor, mut p: Predicate) fails { std.json.Bad, DataError } {
+    if field(c, ["offset"])? is .Some(list) {
+        let entries = list
+        let values: Vec<i32> = []
+        while entries.next_elem()? is .Some(v) {
+            let n = int_of(v)?.to_i32()
+            if values.len() > 2 || n < -64 || n > 64 {
+                fail bad("bad predicate offset")
+            }
+            values.push(n)
+        }
+        if values.len() != 3 {
+            fail bad("bad predicate offset")
+        }
+        p.dx = values[0]
+        p.dy = values[1]
+        p.dz = values[2]
+    }
+}
+
+/// A block predicate, or an ore rule test, which share their shapes.
+fn Features.predicate(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    f.room()?
+    if depth > MAX_FEATURE_DEPTH {
+        fail bad("predicate nested too deep")
+    }
+    let kind = short(need(c, ["type", "predicate_type"])?.as_str()?)
+    let out = Predicate {}
+    offset_of(c, mut out)?
+    if kind == "true" || kind == "always_true" || kind == "unobstructed" {
+        out.kind = Q_TRUE
+    } else if kind == "matching_blocks" {
+        out.kind = Q_BLOCKS
+        out.blocks = f.block_set(name_list(need(c, ["blocks"])?)?)?
+    } else if kind == "matching_block_tag" || kind == "tag_match" {
+        out.kind = Q_BLOCKS
+        out.blocks = f.block_set(["#${need(c, ["tag"])?.as_str()?}"])?
+    } else if kind == "block_match" {
+        out.kind = Q_BLOCKS
+        out.blocks = f.block_set([need(c, ["block"])?.as_str()?])?
+    } else if kind == "matching_fluids" {
+        out.kind = Q_FLUIDS
+        let source: Option<str> = .None
+        if field(c, ["state"])? is .Some(state) {
+            source = .Some(need(state, ["source"])?.as_str()?)
+        }
+        for name in name_list(need(c, ["fluids"])?)? {
+            let fluid = short(name)
+            if fluid == "water" {
+                out.fluids |= FLUID_WATER
+            } else if fluid == "flowing_water" {
+                out.fluids |= FLUID_FLOWING_WATER
+            } else if fluid == "lava" {
+                out.fluids |= FLUID_LAVA
+            } else if fluid == "empty" {
+                out.fluids |= FLUID_NONE
+            } else if fluid == "flowing_lava" {
+                out.fluids |= FLUID_FLOWING_LAVA
+            } else {
+                fail bad("fluid $fluid")
+            }
+        }
+        if source is .Some(wanted) {
+            let sources = FLUID_WATER | FLUID_LAVA
+            out.fluids &= if wanted == "true" { sources } else { FLUID_FLOWING_WATER | FLUID_FLOWING_LAVA }
+        }
+    } else if kind == "has_sturdy_face" {
+        out.kind = Q_STURDY
+        out.direction = direction_of(need(c, ["direction"])?.as_str()?)?
+    } else if kind == "solid" {
+        out.kind = Q_SOLID
+    } else if kind == "replaceable" {
+        out.kind = Q_REPLACEABLE
+    } else if kind == "would_survive" {
+        out.kind = Q_SURVIVE
+        out.state = f.block_state(need(c, ["state"])?)?
+    } else if kind == "inside_world_bounds" {
+        out.kind = Q_INSIDE
+    } else if kind == "height_range" {
+        out.kind = Q_Y_RANGE
+        out.low = anchor(need(c, ["min_inclusive"])?)?
+        out.high = anchor(need(c, ["max_inclusive"])?)?
+    } else if kind == "height_match" {
+        out.kind = Q_Y_RANGE
+        out.low = small(c, "min_inclusive", 100000)?
+        out.high = small(c, "max_inclusive", 100000)?
+    } else if kind == "below_heightmap" {
+        out.kind = Q_BELOW_HEIGHTMAP
+        out.heightmap = heightmap_of(need(c, ["heightmap"])?.as_str()?)?
+    } else if kind == "any_of" || kind == "all_of" {
+        out.kind = if kind == "any_of" { Q_ANY } else { Q_ALL }
+        let list = need(c, ["predicates", "rules"])?
+        while list.next_elem()? is .Some(child) {
+            out.kids.push(f.predicate(child, depth + 1)?)
+        }
+    } else if kind == "not" {
+        out.kind = Q_NOT
+        out.kids.push(f.predicate(need(c, ["predicate", "rule"])?, depth + 1)?)
+    } else {
+        fail bad("predicate $kind")
+    }
+    f.predicates.push(move out)
+    f.predicates.len() - 1
+}
+
+fn Features.provider(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    f.room()?
+    if depth > MAX_FEATURE_DEPTH {
+        fail bad("state provider nested too deep")
+    }
+    if c.kind()? is .Str {
+        let name = c.as_str()?
+        if f.has_file("block_state_provider", name)? {
+            let text = f.read("block_state_provider", name)?
+            return f.provider(std.json.Cursor.new(std.bytes.of_str(text).view_of()), depth + 1)?
+        }
+    }
+    let out = Provider {}
+    let kind = ""
+    if c.kind()? is .Object {
+        if field(c, ["type"])? is .Some(v) {
+            kind = short(v.as_str()?)
+        }
+    }
+    if kind == "" || kind == "simple_state_provider" {
+        out.state = f.block_state(field(c, ["state"])? ?? c)?
+    } else if kind == "weighted" || kind == "weighted_state_provider" {
+        out.kind = P_WEIGHTED_STATES
+        let list = need(c, ["entries"])?
+        while list.next_elem()? is .Some(entry) {
+            let weight = small(entry, "weight", 1000000)?
+            out.weighted.push((std.num.max(weight, 0), f.block_state(need(entry, ["data"])?)?))
+        }
+    } else if kind == "rule_based" || kind == "rule_based_state_provider" {
+        out.kind = P_RULES
+        if field(c, ["fallback"])? is .Some(v) {
+            out.fallback = f.provider(v, depth + 1)?
+        }
+        let list = need(c, ["rules"])?
+        while list.next_elem()? is .Some(rule) {
+            let when = f.predicate(need(rule, ["if_true"])?, depth + 1)?
+            out.rules.push((when, f.provider(need(rule, ["then"])?, depth + 1)?))
+        }
+    } else if kind == "randomized_int" || kind == "randomized_int_state_provider" {
+        out.kind = P_RANDOM_INT
+        out.source = f.provider(need(c, ["source"])?, depth + 1)?
+        out.property = need(c, ["property"])?.as_str()?
+        out.values = f.int(need(c, ["values"])?, depth + 1)?
+    } else {
+        fail bad("state provider $kind")
+    }
+    f.providers.push(move out)
+    f.providers.len() - 1
+}
+
+fn Features.modifier(mut f: Features, c: std.json.Cursor) -> Modifier needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let kind = type_of(c)?
+    let out = Modifier {}
+    if kind == "count" {
+        out.kind = M_COUNT
+        out.x = f.int(need(c, ["count"])?, 0)?
+    } else if kind == "in_square" {
+        out.kind = M_SQUARE
+    } else if kind == "height_range" {
+        out.kind = M_HEIGHT_RANGE
+        out.height = y_range(need(c, ["height"])?)?
+    } else if kind == "biome" {
+        out.kind = M_BIOME
+    } else if kind == "rarity_filter" {
+        out.kind = M_RARITY
+        out.low = small(c, "chance", 1000000)?
+        if out.low < 1 {
+            fail bad("rarity below one")
+        }
+    } else if kind == "heightmap" {
+        out.kind = M_HEIGHTMAP
+        out.heightmap = heightmap_of(need(c, ["heightmap"])?.as_str()?)?
+    } else if kind == "block_predicate_filter" {
+        out.kind = M_FILTER
+        out.predicate = f.predicate(need(c, ["predicate"])?, 0)?
+    } else if kind == "offset" {
+        out.kind = M_OFFSET
+        out.x = f.int(need(c, ["x"])?, 0)?
+        out.y = f.int(need(c, ["y"])?, 0)?
+        out.z = f.int(need(c, ["z"])?, 0)?
+    } else if kind == "random_offset" {
+        out.kind = M_OFFSET
+        out.x = f.int(need(c, ["xz_spread"])?, 0)?
+        out.y = f.int(need(c, ["y_spread"])?, 0)?
+        out.z = out.x
+    } else if kind == "environment_scan" {
+        out.kind = M_SCAN
+        out.low = if need(c, ["direction_of_search"])?.as_str()? == "up" { 1 } else { -1 }
+        out.high = small(c, "max_steps", 64)?
+        out.predicate = f.predicate(need(c, ["target_condition"])?, 0)?
+        if field(c, ["allowed_search_condition"])? is .Some(v) {
+            out.allowed = f.predicate(v, 0)?
+        }
+    } else if kind == "surface_water_depth_filter" {
+        out.kind = M_WATER_DEPTH
+        out.high = small(c, "max_water_depth", 4096)?
+    } else if kind == "noise_based_count" {
+        out.kind = M_NOISE_COUNT
+        out.low = small(c, "noise_to_count_ratio", 4096)?
+        out.factor = decimal(c, "noise_factor")?
+        if field(c, ["noise_offset"])? is .Some(v) {
+            out.level = v.as_f64()?
+        }
+        if !(out.factor.abs() >= 0.001) || !(out.level.abs() <= 16.0) {
+            fail bad("noise count out of range")
+        }
+    } else if kind == "noise_threshold_count" {
+        out.kind = M_NOISE_THRESHOLD
+        out.level = decimal(c, "noise_level")?
+        out.low = small(c, "below_noise", 4096)?
+        out.high = small(c, "above_noise", 4096)?
+    } else if kind == "random_chance" {
+        out.kind = M_CHANCE
+        out.chance = decimal(c, "chance")?.to_f32()
+    } else if kind == "surface_relative_threshold_filter" {
+        out.kind = M_SURFACE_THRESHOLD
+        out.heightmap = heightmap_of(need(c, ["heightmap"])?.as_str()?)?
+        out.low = -100000
+        out.high = 100000
+        if field(c, ["min_inclusive"])? is .Some(v) {
+            out.low = std.num.clamp(v.as_f64()?, -100000.0, 100000.0).to_i32()
+        }
+        if field(c, ["max_inclusive"])? is .Some(v) {
+            out.high = std.num.clamp(v.as_f64()?, -100000.0, 100000.0).to_i32()
+        }
+    } else {
+        fail bad("placement $kind")
+    }
+    out
+}
+
+fn Features.ore(mut f: Features, c: std.json.Cursor) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let ore = Ore { size: small(c, "size", 64)?, discard: decimal(c, "discard_chance_on_air_exposure")?.to_f32() }
+    let list = need(c, ["targets"])?
+    while list.next_elem()? is .Some(target) {
+        let rule = f.predicate(need(target, ["target"])?, 0)?
+        ore.targets.push(OreTarget { rule, state: f.block_state(need(target, ["state"])?)? })
+    }
+    f.ores.push(move ore)
+    f.ores.len() - 1
+}
+
+/// A sub feature of a selector. One that cannot be loaded is listed and does nothing.
+fn Features.option(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if c.kind()? is .Str {
+        let name = short(c.as_str()?)
+        if f.has_file("placed_feature", name)? {
+            return f.named(name, depth)?
+        }
+    }
+    let at = f.placed.len()
+    f.placed.push(Placed { name: "" })
+    f.load_placed(at, "an inline feature", c, depth)?
+    at
+}
+
+fn Features.selector(mut f: Features, c: std.json.Cursor, kind: str, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let out = Selector {}
+    if kind == "random_boolean_selector" {
+        out.options.push(f.option(need(c, ["feature_true"])?, depth)?)
+        out.options.push(f.option(need(c, ["feature_false"])?, depth)?)
+    } else {
+        let list = need(c, ["features"])?
+        while list.next_elem()? is .Some(entry) {
+            if out.options.len() > 256 {
+                fail bad("selector too long")
+            }
+            if kind == "random_selector" {
+                out.chances.push(decimal(entry, "chance")?.to_f32())
+                out.options.push(f.option(need(entry, ["feature"])?, depth)?)
+            } else if kind == "weighted_random_selector" {
+                out.weights.push(std.num.max(small(entry, "weight", 1000000)?, 0))
+                out.options.push(f.option(need(entry, ["data"])?, depth)?)
+            } else {
+                out.options.push(f.option(entry, depth)?)
+            }
+        }
+        if kind == "random_selector" {
+            out.fallback = f.option(need(c, ["default"])?, depth)?
+        } else if out.options.is_empty() && kind != "sequence" {
+            fail bad("empty selector")
+        }
+    }
+    f.selectors.push(move out)
+    f.selectors.len() - 1
+}
+
+fn Features.column_config(mut f: Features, c: std.json.Cursor) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let out = Column { allowed: f.predicate(need(c, ["allowed_placement"])?, 0)? }
+    out.step = if need(c, ["direction"])?.as_str()? == "up" { 1 } else { -1 }
+    out.keep_tip = need(c, ["prioritize_tip"])?.as_bool()?
+    let list = need(c, ["layers"])?
+    while list.next_elem()? is .Some(layer) {
+        if out.heights.len() > 16 {
+            fail bad("too many column layers")
+        }
+        out.heights.push(f.int(need(layer, ["height"])?, 0)?)
+        out.providers.push(f.provider(need(layer, ["provider"])?, 0)?)
+    }
+    f.columns.push(move out)
+    f.columns.len() - 1
+}
+
+fn Features.configured(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    f.room()?
+    if depth > MAX_FEATURE_DEPTH {
+        fail bad("features nested too deep")
+    }
+    if c.kind()? is .Str {
+        let text = f.read("feature", c.as_str()?)?
+        return f.configured(std.json.Cursor.new(std.bytes.of_str(text).view_of()), depth + 1)?
+    }
+    let kind = type_of(c)?
+    let out = Feature {}
+    if kind == "ore" {
+        out = Feature { kind: F_ORE, at: f.ore(c)? }
+    } else if kind == "disk" {
+        let disk = Disk {
+            provider: f.provider(need(c, ["state_provider"])?, 0)?,
+            target: f.predicate(need(c, ["target"])?, 0)?,
+            radius: f.int(need(c, ["radius"])?, 0)?,
+            half_height: small(c, "half_height", 32)?,
+        }
+        f.disks.push(move disk)
+        out = Feature { kind: F_DISK, at: f.disks.len() - 1 }
+    } else if kind == "spring_feature" {
+        let needs_below = if field(c, ["requires_block_below"])? is .Some(v) { v.as_bool()? } else { true }
+        let rocks = if field(c, ["rock_count"])? is .Some(v) { int_of(v)?.to_i32() } else { 4 }
+        let holes = if field(c, ["hole_count"])? is .Some(v) { int_of(v)?.to_i32() } else { 1 }
+        let spring = Spring {
+            state: f.block_state(need(c, ["state"])?)?,
+            needs_below,
+            rocks,
+            holes,
+            valid: f.block_set(name_list(need(c, ["valid_blocks"])?)?)?,
+        }
+        f.springs.push(move spring)
+        out = Feature { kind: F_SPRING, at: f.springs.len() - 1 }
+    } else if kind == "underwater_magma" {
+        f.magmas.push(Magma {
+            search: small(c, "floor_search_range", 64)?,
+            radius: small(c, "placement_radius_around_floor", 8)?,
+            chance: decimal(c, "placement_probability_per_valid_position")?.to_f32(),
+        })
+        out = Feature { kind: F_MAGMA, at: f.magmas.len() - 1 }
+    } else if kind == "random_selector" {
+        out = Feature { kind: F_RANDOM_SELECTOR, at: f.selector(c, kind, depth + 1)? }
+    } else if kind == "simple_random_selector" {
+        out = Feature { kind: F_SIMPLE_SELECTOR, at: f.selector(c, kind, depth + 1)? }
+    } else if kind == "weighted_random_selector" {
+        out = Feature { kind: F_WEIGHTED_SELECTOR, at: f.selector(c, kind, depth + 1)? }
+    } else if kind == "random_boolean_selector" {
+        out = Feature { kind: F_BOOLEAN_SELECTOR, at: f.selector(c, kind, depth + 1)? }
+    } else if kind == "sequence" {
+        out = Feature { kind: F_SEQUENCE, at: f.selector(c, kind, depth + 1)? }
+    } else if kind == "simple_block" {
+        out = Feature { kind: F_SIMPLE_BLOCK, at: f.provider(need(c, ["to_place"])?, 0)? }
+    } else if kind == "block_column" {
+        out = Feature { kind: F_COLUMN, at: f.column_config(c)? }
+    } else {
+        fail bad("feature type $kind")
+    }
+    f.features.push(out)
+    f.features.len() - 1
+}
+
+/// Reads a placed feature object, or a bare configured feature, into `placed[at]`.
+fn Features.fill_placed(mut f: Features, at: u64, c: std.json.Cursor, depth: u64) needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let modifiers: Vec<Modifier> = []
+    let inner = c
+    let placed_object = false
+    if c.kind()? is .Object {
+        placed_object = field(c, ["placement"])?.is_some()
+    }
+    if placed_object {
+        let list = need(c, ["placement"])?
+        while list.next_elem()? is .Some(entry) {
+            if modifiers.len() > 32 {
+                fail bad("too many placement modifiers")
+            }
+            modifiers.push(f.modifier(entry)?)
+        }
+        inner = need(c, ["feature"])?
+    }
+    let feature = f.configured(inner, depth + 1)?
+    f.placed[at].feature = feature
+    f.placed[at].modifiers = modifiers
+}
+
+/// The placed feature of that name, loaded once.
+fn Features.named(mut f: Features, name: str, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let key = short(name)
+    if f.placed_names.lookup(key) is .Some(found) {
+        return found
+    }
+    f.room()?
+    let at = f.placed.len()
+    // Feature 0 does nothing, and stays when loading fails.
+    f.placed.push(Placed { name: key.clone() })
+    f.placed_names.insert(key.clone(), at)
+    let text = f.read("placed_feature", key)?
+    f.load_placed(at, key, std.json.Cursor.new(std.bytes.of_str(text).view_of()), depth)?
+    at
+}
+
+/// `fill_placed`, leaving an empty feature and a note when it needs something not written.
+fn Features.load_placed(mut f: Features, at: u64, label: str, c: std.json.Cursor, depth: u64) needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    try {
+        f.fill_placed(at, c, depth)?
+    } catch {
+        DataError { what } => f.skipped.push("$label: $what")
+        _ => ?,
+    }
+}
+
+// Vanilla's `FeatureSorter`: a depth first order of the "comes before" relation the biome
+// lists give, with ties broken by step and then by first appearance.
+struct Sorter {
+    // Keys are step * 2^32 + first appearance.
+    after: Map<u64, Set<u64>> = []
+    state: Map<u64, u8> = []
+    sorted: Vec<u64> = []
+}
+
+fn Sorter.visit(mut s: Sorter, key: u64, depth: u64) fails { DataError } {
+    let seen = s.state.lookup(key) ?? 0
+    if seen == 2 {
+        return
+    }
+    if seen == 1 || depth > 4096 {
+        fail bad("the biome feature lists contradict each other")
+    }
+    s.state.insert(key, 1)
+    let next: Vec<u64> = []
+    if s.after.lookup(key) is .Some(found) {
+        for k in found.items_view() {
+            next.push(k)
+        }
+    }
+    next.sort()
+    for k in next {
+        s.visit(k, depth + 1)?
+    }
+    s.state.insert(key, 2)
+    s.sorted.push(key)
+}
+
+fn Features.order(mut f: Features, biomes: Vec<str>) needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let sorter = Sorter {}
+    let appearance: Map<u64, u64> = []
+    let by_appearance: Vec<u64> = []
+    let steps: u64 = 0
+    for _ in 0..biomes.len() {
+        f.biome_steps.push([])
+    }
+    for name in BIOME_ORDER {
+        let id: u64 = 0
+        while id < biomes.len() && biomes[id] != name {
+            id += 1
+        }
+        if id == biomes.len() {
+            continue
+        }
+        let text = f.read("biome", name)?
+        let root = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+        let list = need(root, ["features"])?
+        let previous = NONE
+        let step: u64 = 0
+        while list.next_elem()? is .Some(entry) {
+            if step > 31 {
+                fail bad("too many decoration steps")
+            }
+            let mine: Vec<u64> = []
+            for wanted in name_list(entry)? {
+                let placed = f.named(wanted, 0)?
+                mine.push(placed)
+                let found = appearance.lookup(placed) ?? NONE
+                if found == NONE {
+                    found = by_appearance.len()
+                    appearance.insert(placed, found)
+                    by_appearance.push(placed)
+                }
+                let key = (step << 32) | found
+                if !sorter.after.contains(key) {
+                    sorter.after.insert(key, Set.new())
+                }
+                if previous != NONE {
+                    let set: Set<u64> = Set.new()
+                    if sorter.after.lookup(previous) is .Some(known) {
+                        for k in known.items_view() {
+                            let _ = set.insert(k)
+                        }
+                    }
+                    let _ = set.insert(key)
+                    sorter.after.insert(previous, move set)
+                }
+                previous = key
+            }
+            f.biome_steps[id].push(move mine)
+            step += 1
+        }
+        steps = std.num.max(steps, step)
+    }
+    let keys: Vec<u64> = []
+    sorter.after.for_each { key, _ => keys.push(key) }
+    keys.sort()
+    for key in keys {
+        sorter.visit(key, 0)?
+    }
+    for _ in 0..steps {
+        f.steps.push([])
+    }
+    let i = sorter.sorted.len()
+    while i > 0 {
+        i -= 1
+        let key = sorter.sorted[i]
+        f.steps[key >> 32].push(by_appearance[key & 0xffffffff])
+    }
+}
+
+/// Reads the features of every overworld biome from the data pack `worldgen` directory `dir`.
+/// `assets` is the `assets/` directory, and `tree` the biome tree chunks were filled with.
+pub fn Features.load(dir: str, assets: str, tree: BiomeTree, seed: u64) -> Features needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let f = Features {
+        dir: dir.clone(),
+        seed,
+        mixer: biome_mixer_seed(seed),
+        palette: Palette.load(assets)?,
+        sin: sine_table(),
+        foliage: simplex_octaves(2345, 1),
+    }
+    f.features.push(Feature { kind: F_NONE })
+    for tag in PLANT_TAGS {
+        let _ = f.palette.tag(tag)?
+    }
+    f.order(tree.names)?
+    f
+}

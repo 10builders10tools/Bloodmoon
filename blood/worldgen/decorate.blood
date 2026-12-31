@@ -1,0 +1,442 @@
+namespace worldgen
+
+// Decorating one chunk: placement, predicates, state providers and feature dispatch.
+
+const MAX_POSITIONS: u64 = 4096
+
+// The chunk being decorated and everything it may touch.
+struct Deco {
+    area: Area
+    rand: Rand
+    // Biomes of the nine chunks, by x and then z.
+    biomes: Vec<Vec<u8>>
+    chunk_x: i32
+    chunk_z: i32
+}
+
+fn Features.int_get(f: Features, at: u64, mut r: Rand) -> i32 {
+    let kind = f.ints[at].kind
+    let low = f.ints[at].low
+    let high = f.ints[at].high
+    if kind == INT_CONSTANT {
+        return low
+    }
+    if kind == INT_UNIFORM {
+        return r.between(low, high)
+    }
+    if kind == INT_BIASED || kind == INT_VERY_BIASED {
+        if low > high {
+            return low
+        }
+        let first = r.bounded(high - low + 1) + 1
+        return low + r.bounded(if kind == INT_BIASED { first } else { r.bounded(first) + 1 })
+    }
+    if kind == INT_TRAPEZOID {
+        if low > high {
+            return low
+        }
+        let plateau = f.ints[at].plateau
+        if plateau == 0 && high == -low {
+            let a = r.bounded(high + 1)
+            return a - r.bounded(high + 1)
+        }
+        let range = high - low
+        if plateau >= range {
+            return low + r.bounded(range + 1)
+        }
+        let start = (range - plateau) / 2
+        let a = r.bounded(range - start + 1)
+        return low + a + r.bounded(start + 1)
+    }
+    if kind == INT_CLAMPED {
+        return std.num.max(std.num.min(f.int_get(f.ints[at].entries[0].1, mut r), high), low)
+    }
+    let total: i32 = 0
+    for i in 0..f.ints[at].entries.len() {
+        total += f.ints[at].entries[i].0
+    }
+    if total <= 0 {
+        return 0
+    }
+    let chosen = r.bounded(total)
+    for i in 0..f.ints[at].entries.len() {
+        chosen -= f.ints[at].entries[i].0
+        if chosen < 0 {
+            return f.int_get(f.ints[at].entries[i].1, mut r)
+        }
+    }
+    0
+}
+
+fn height_get(h: YRange, mut r: Rand) -> i32 {
+    if h.kind == HEIGHT_CONSTANT {
+        return h.low
+    }
+    let low = h.low
+    let high = h.high
+    if h.kind == HEIGHT_UNIFORM {
+        return r.between(low, high)
+    }
+    if h.kind == HEIGHT_TRAPEZOID {
+        if low > high {
+            return low
+        }
+        let range = high - low
+        if h.extra >= range {
+            return r.between(low, high)
+        }
+        let start = (range - h.extra) / 2
+        let a = r.between(0, range - start)
+        return low + a + r.between(0, start)
+    }
+    if high - low - h.extra < 0 {
+        return low
+    }
+    let upper = r.between(low + h.extra, high)
+    let inner = r.between(low, upper - 1)
+    r.between(low, inner - 1 + h.extra)
+}
+
+fn Features.holds(f: Features, area: Area, at: u64, x: i32, y: i32, z: i32) -> bool {
+    let kind = f.predicates[at].kind
+    let px = x + f.predicates[at].dx
+    let py = y + f.predicates[at].dy
+    let pz = z + f.predicates[at].dz
+    if kind == Q_TRUE {
+        return true
+    }
+    if kind == Q_ANY || kind == Q_ALL {
+        let any = kind == Q_ANY
+        for i in 0..f.predicates[at].kids.len() {
+            if f.holds(area, f.predicates[at].kids[i], x, y, z) == any {
+                return any
+            }
+        }
+        return !any
+    }
+    if kind == Q_NOT {
+        return !f.holds(area, f.predicates[at].kids[0], x, y, z)
+    }
+    if kind == Q_INSIDE {
+        return inside(py)
+    }
+    if kind == Q_Y_RANGE {
+        return py >= f.predicates[at].low && py <= f.predicates[at].high
+    }
+    if kind == Q_BELOW_HEIGHTMAP {
+        return py < area.top(f.predicates[at].heightmap, px, pz)
+    }
+    if kind == Q_SURVIVE {
+        return f.survives(area, f.predicates[at].state, px, py, pz)
+    }
+    let state = area.get(f.palette, px, py, pz)
+    if kind == Q_BLOCKS {
+        return f.predicates[at].blocks[f.palette.block[state.to_u64()].to_u64()]
+    }
+    if kind == Q_FLUIDS {
+        return (f.palette.fluid[state.to_u64()] & f.predicates[at].fluids) != 0
+    }
+    if kind == Q_STURDY {
+        return f.palette.sturdy(state, f.predicates[at].direction)
+    }
+    if kind == Q_SOLID {
+        return f.palette.has(state, FLAG_SOLID)
+    }
+    f.palette.has(state, FLAG_REPLACEABLE)
+}
+
+// The state of a provider, or none when its rules match nothing.
+fn Features.provide_state(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) -> Option<u16> {
+    let kind = f.providers[at].kind
+    if kind == P_STATE {
+        return .Some(f.providers[at].state)
+    }
+    if kind == P_WEIGHTED_STATES {
+        let total: i32 = 0
+        for i in 0..f.providers[at].weighted.len() {
+            total += f.providers[at].weighted[i].0
+        }
+        let chosen = d.rand.bounded(total)
+        for i in 0..f.providers[at].weighted.len() {
+            chosen -= f.providers[at].weighted[i].0
+            if chosen < 0 {
+                return .Some(f.providers[at].weighted[i].1)
+            }
+        }
+        return .None
+    }
+    if kind == P_RULES {
+        for i in 0..f.providers[at].rules.len() {
+            if f.holds(d.area, f.providers[at].rules[i].0, x, y, z) {
+                return f.provide_state(mut d, f.providers[at].rules[i].1, x, y, z)
+            }
+        }
+        if f.providers[at].fallback == NONE {
+            return .None
+        }
+        return f.provide_state(mut d, f.providers[at].fallback, x, y, z)
+    }
+    let .Some(state) = f.provide_state(mut d, f.providers[at].source, x, y, z) else {
+        return .None
+    }
+    let value = f.int_get(f.providers[at].values, mut d.rand)
+    .Some(f.palette.with(state, f.providers[at].property, "$value"))
+}
+
+// The biome vanilla reads at a block, taken from the nine chunks.
+fn Features.biome_at(f: Features, d: Deco, x: i32, y: i32, z: i32) -> u8 {
+    let quart = blend_biome(f.mixer, x, y, z)
+    let cx = (quart.0 >> 2) - d.chunk_x + 1
+    let cz = (quart.2 >> 2) - d.chunk_z + 1
+    // Outside the nine chunks: the centre chunk's edge.
+    let at = if cx < 0 || cx > 2 || cz < 0 || cz > 2 { 4 } else { (cx * 3 + cz).to_u64() }
+    let qy = std.num.clamp(quart.1 + 16, 0, 95)
+    d.biomes[at][(qy + ((quart.0 & 3) + (quart.2 & 3) * 4) * 96).to_u64()]
+}
+
+fn Features.allows_biome(f: Features, d: Deco, placed: u64, x: i32, y: i32, z: i32) -> bool {
+    let biome = f.biome_at(d, x, y, z).to_u64()
+    if biome >= f.biome_steps.len() {
+        return false
+    }
+    for step in 0..f.biome_steps[biome].len() {
+        for i in 0..f.biome_steps[biome][step].len() {
+            if f.biome_steps[biome][step][i] == placed {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// Appends what one modifier turns a position into.
+fn Features.modify(f: Features, mut d: Deco, placed: u64, top: u64, index: u64, x: i32, y: i32, z: i32, mut out: Vec<(i32, i32, i32)>) {
+    let kind = f.placed[placed].modifiers[index].kind
+    if kind == M_SQUARE {
+        let nx = d.rand.bounded(16) + x
+        let nz = d.rand.bounded(16) + z
+        out.push((nx, y, nz))
+        return
+    }
+    if kind == M_HEIGHT_RANGE {
+        let ny = height_get(f.placed[placed].modifiers[index].height, mut d.rand)
+        out.push((x, ny, z))
+        return
+    }
+    if kind == M_HEIGHTMAP {
+        let top = d.area.top(f.placed[placed].modifiers[index].heightmap, x, z)
+        if top > MIN_Y {
+            out.push((x, top, z))
+        }
+        return
+    }
+    if kind == M_OFFSET {
+        let ox = f.int_get(f.placed[placed].modifiers[index].x, mut d.rand)
+        let oy = f.int_get(f.placed[placed].modifiers[index].y, mut d.rand)
+        let oz = f.int_get(f.placed[placed].modifiers[index].z, mut d.rand)
+        out.push((x + ox, y + oy, z + oz))
+        return
+    }
+    if kind == M_SCAN {
+        let .Some(found) = f.scan(d, placed, index, x, y, z) else {
+            return
+        }
+        out.push((x, found, z))
+        return
+    }
+    let count: i32 = 0
+    if kind == M_COUNT {
+        count = f.int_get(f.placed[placed].modifiers[index].x, mut d.rand)
+    } else if kind == M_BIOME {
+        count = if f.allows_biome(d, top, x, y, z) { 1 } else { 0 }
+    } else if kind == M_RARITY {
+        count = if d.rand.float() < 1.0 / f.placed[placed].modifiers[index].low.to_f32() { 1 } else { 0 }
+    } else if kind == M_CHANCE {
+        count = if d.rand.float() < f.placed[placed].modifiers[index].chance { 1 } else { 0 }
+    } else if kind == M_FILTER {
+        count = if f.holds(d.area, f.placed[placed].modifiers[index].predicate, x, y, z) { 1 } else { 0 }
+    } else if kind == M_WATER_DEPTH {
+        let depth = d.area.top(H_SURFACE, x, z) - d.area.top(H_OCEAN, x, z)
+        count = if depth <= f.placed[placed].modifiers[index].high { 1 } else { 0 }
+    } else if kind == M_SURFACE_THRESHOLD {
+        let top = d.area.top(f.placed[placed].modifiers[index].heightmap, x, z)
+        let low = f.placed[placed].modifiers[index].low
+        let high = f.placed[placed].modifiers[index].high
+        count = if top + low <= y && y <= top + high { 1 } else { 0 }
+    } else if kind == M_NOISE_COUNT {
+        let factor = f.placed[placed].modifiers[index].factor
+        let noise = simplex_sum(f.foliage, x.to_f64() / factor, z.to_f64() / factor)
+        let wide = (noise + f.placed[placed].modifiers[index].level) * f.placed[placed].modifiers[index].low.to_f64()
+        count = std.num.clamp(wide.ceil(), 0.0, 4096.0).to_i32()
+    } else if kind == M_NOISE_THRESHOLD {
+        let noise = simplex_sum(f.foliage, x.to_f64() / 200.0, z.to_f64() / 200.0)
+        count = if noise < f.placed[placed].modifiers[index].level { f.placed[placed].modifiers[index].low } else { f.placed[placed].modifiers[index].high }
+    }
+    for _ in 0..std.num.max(count, 0) {
+        if out.len() >= MAX_POSITIONS {
+            return
+        }
+        out.push((x, y, z))
+    }
+}
+
+// `environment_scan`: the first height up or down where the target holds.
+fn Features.scan(f: Features, d: Deco, placed: u64, index: u64, x: i32, y: i32, z: i32) -> Option<i32> {
+    let step = f.placed[placed].modifiers[index].low
+    let target = f.placed[placed].modifiers[index].predicate
+    let allowed = f.placed[placed].modifiers[index].allowed
+    if allowed != NONE && !f.holds(d.area, allowed, x, y, z) {
+        return .None
+    }
+    let at = y
+    for _ in 0..f.placed[placed].modifiers[index].high {
+        if f.holds(d.area, target, x, at, z) {
+            return .Some(at)
+        }
+        at += step
+        if !inside(at) {
+            return .None
+        }
+        if allowed != NONE && !f.holds(d.area, allowed, x, at, z) {
+            break
+        }
+    }
+    if f.holds(d.area, target, x, at, z) {
+        return .Some(at)
+    }
+    .None
+}
+
+// Runs a placed feature from one position. `top` is the placed feature the biome filter
+// asks about.
+fn Features.run_placed(f: Features, mut d: Deco, placed: u64, top: u64, depth: u64, x: i32, y: i32, z: i32) {
+    // Modifiers run depth first: a position goes through all of them before the next one.
+    let stack: Vec<(u64, i32, i32, i32)> = [(0u64, x, y, z)]
+    let next: Vec<(i32, i32, i32)> = []
+    let count = f.placed[placed].modifiers.len()
+    while !stack.is_empty() {
+        let .Some(entry) = stack.get_cloned(stack.len() - 1) else { return }
+        let _ = stack.pop() catch { NotFound { .. } => return }
+        if entry.0 == count {
+            f.run_feature(mut d, f.placed[placed].feature, top, depth, entry.1, entry.2, entry.3)
+            continue
+        }
+        next.clear()
+        f.modify(mut d, placed, top, entry.0, entry.1, entry.2, entry.3, mut next)
+        let i = next.len()
+        while i > 0 {
+            i -= 1
+            if stack.len() < MAX_POSITIONS {
+                stack.push((entry.0 + 1, next[i].0, next[i].1, next[i].2))
+            }
+        }
+    }
+}
+
+fn Features.run_feature(f: Features, mut d: Deco, at: u64, top: u64, depth: u64, x: i32, y: i32, z: i32) {
+    let kind = f.features[at].kind
+    let config = f.features[at].at
+    if kind == F_ORE {
+        f.ore_vein(mut d, config, x, y, z)
+    } else if kind == F_DISK {
+        f.disk(mut d, config, x, y, z)
+    } else if kind == F_SPRING {
+        f.spring(mut d, config, x, y, z)
+    } else if kind == F_MAGMA {
+        f.magma(mut d, config, x, y, z)
+    } else if kind == F_SIMPLE_BLOCK {
+        f.simple_block(mut d, config, x, y, z)
+    } else if kind == F_COLUMN {
+        f.column(mut d, config, x, y, z)
+    } else if kind == F_SEQUENCE && depth < MAX_FEATURE_DEPTH {
+        // Stops at the first part that places nothing.
+        for i in 0..f.selectors[config].options.len() {
+            let before = d.area.sets
+            f.run_placed(mut d, f.selectors[config].options[i], top, depth + 1, x, y, z)
+            if d.area.sets == before {
+                break
+            }
+        }
+    } else if kind != F_NONE && depth < MAX_FEATURE_DEPTH {
+        let chosen = f.select(mut d, kind, config)
+        f.run_placed(mut d, chosen, top, depth + 1, x, y, z)
+    }
+}
+
+// The placed feature a selector picks.
+fn Features.select(f: Features, mut d: Deco, kind: u64, config: u64) -> u64 {
+    if kind == F_RANDOM_SELECTOR {
+        for i in 0..f.selectors[config].options.len() {
+            if d.rand.float() < f.selectors[config].chances[i] {
+                return f.selectors[config].options[i]
+            }
+        }
+        return f.selectors[config].fallback
+    }
+    if kind == F_BOOLEAN_SELECTOR {
+        return f.selectors[config].options[if d.rand.bits(1) != 0 { 0u64 } else { 1u64 }]
+    }
+    if kind == F_WEIGHTED_SELECTOR {
+        let total: i32 = 0
+        for i in 0..f.selectors[config].weights.len() {
+            total += f.selectors[config].weights[i]
+        }
+        let chosen = d.rand.bounded(total)
+        for i in 0..f.selectors[config].weights.len() {
+            chosen -= f.selectors[config].weights[i]
+            if chosen < 0 {
+                return f.selectors[config].options[i]
+            }
+        }
+    }
+    let count = f.selectors[config].options.len()
+    f.selectors[config].options[d.rand.bounded(count.to_u32().to_i32()).to_i64().to_u64()]
+}
+
+/// The blocks that decorating chunk `chunk_x`, `chunk_z` changes, in the order they are
+/// written. `around` and `biomes` are the carved blocks and the `fill_biomes` of the 3x3
+/// chunks around it, by x and then z, and are only read.
+///
+/// A neighbour is seen as carved; vanilla also sees what was decorated there before.
+/// Callers apply the lists of the nine chunks around a position by chunk x, then chunk z.
+pub fn Features.decorate(f: Features, chunk_x: i32, chunk_z: i32, around: Vec<Vec<u16>>, biomes: Vec<Vec<u8>>) -> Vec<Write> fails { DataError } {
+    if biomes.len() != 9 {
+        fail bad("decorating needs nine chunks of biomes")
+    }
+    let seen = Vec.filled<bool>(f.biome_steps.len(), false)
+    let copied: Vec<Vec<u8>> = []
+    for chunk in biomes {
+        if chunk.len() != 1536 {
+            fail bad("biomes of the wrong size")
+        }
+        for biome in chunk {
+            if biome.to_u64() < seen.len() {
+                seen[biome.to_u64()] = true
+            }
+        }
+        copied.push(chunk.clone())
+    }
+    let d = Deco { area: Area.new(f.palette, chunk_x, chunk_z, around)?, rand: Rand.new(0), biomes: copied, chunk_x, chunk_z }
+    let population = population_seed(f.seed, chunk_x * 16, chunk_z * 16)
+    let present = Vec.filled<bool>(f.placed.len(), false)
+    for step in 0..f.steps.len() {
+        for i in 0..present.len() {
+            present[i] = false
+        }
+        for biome in 0..seen.len() {
+            if seen[biome] && step < f.biome_steps[biome].len() {
+                for i in 0..f.biome_steps[biome][step].len() {
+                    present[f.biome_steps[biome][step][i]] = true
+                }
+            }
+        }
+        for index in 0..f.steps[step].len() {
+            let placed = f.steps[step][index]
+            if present[placed] {
+                d.rand = Rand.new(decorator_seed(population, index, step))
+                f.run_placed(mut d, placed, placed, 0, chunk_x * 16, MIN_Y, chunk_z * 16)
+            }
+        }
+    }
+    std.mem.take(mut d.area.writes)
+}

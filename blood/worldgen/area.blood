@@ -1,0 +1,466 @@
+namespace worldgen
+
+// What decorating reads and writes: the blocks of the 3x3 chunks around one chunk, their
+// heightmaps, the block facts and the random source of a feature.
+
+// Heightmap bits of a block state, and the index of the matching heightmap.
+const H_SURFACE: u64 = 0
+const H_OCEAN: u64 = 1
+const H_MOTION: u64 = 2
+const H_NO_LEAVES: u64 = 3
+// Taken before any feature wrote a block.
+const H_SURFACE_WG: u64 = 4
+const H_OCEAN_WG: u64 = 5
+
+const FLUID_NONE: u8 = 16
+const FLUID_WATER: u8 = 1
+const FLUID_FLOWING_WATER: u8 = 2
+const FLUID_LAVA: u8 = 4
+const FLUID_FLOWING_LAVA: u8 = 8
+
+const WIDTH: i32 = 48
+const COLUMNS: u64 = 2304
+
+struct Property { name: str, stride: u16, values: Vec<str> }
+
+struct BlockInfo { first: u16, default: u16, properties: Vec<Property> = [] }
+
+// Block facts copied from the game data.
+struct Palette {
+    dir: str
+    blocks: Vec<BlockInfo> = []
+    names: Vec<str> = []
+    ids: Map<str, u16> = []
+    // Block id per state.
+    block: Vec<u16> = []
+    flags: Vec<u16> = []
+    sides: Vec<u8> = []
+    heights: Vec<u8> = []
+    fluid: Vec<u8> = []
+    tags: Vec<Vec<bool>> = []
+    tag_names: Map<str, u64> = []
+    air: u16 = 0
+    void_air: u16 = 0
+}
+
+// State flags of `blocks.json`.
+const FLAG_AIR: u16 = 1
+const FLAG_REPLACEABLE: u16 = 16
+const FLAG_LIQUID: u16 = 32
+const FLAG_SOLID: u16 = 64
+const FLAG_FULL_CUBE: u16 = 128
+
+fn json_file(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(file)?
+}
+
+fn small_number(c: std.json.Cursor, key: str) -> u16 fails { std.json.Bad, DataError } {
+    let v = need(c, [key.clone()])?.as_i64()?
+    if v < 0 || v > 65535 {
+        fail bad("$key out of range")
+    }
+    v.to_u16()
+}
+
+/// Reads the block facts from an `assets/` directory.
+fn Palette.load(assets: str) -> Palette needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let p = Palette { dir: "$assets/datapack/data/minecraft/tags/block" }
+    let properties: Map<i64, (str, Vec<str>)> = []
+    let text = json_file("$assets/properties.json")?
+    let list = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    while list.next_elem()? is .Some(entry) {
+        let hash = need(entry, ["hash_key"])?.as_i64()?
+        let name = need(entry, ["serialized_name"])?.as_str()?
+        let values: Vec<str> = []
+        let kind = need(entry, ["type"])?.as_str()?
+        if kind == "boolean" {
+            values.push("true")
+            values.push("false")
+        } else if kind == "int" {
+            let low = need(entry, ["min"])?.as_i64()?
+            let high = need(entry, ["max"])?.as_i64()?
+            if low < 0 || high > 255 || low > high {
+                fail bad("property range")
+            }
+            for v in low..=high {
+                values.push("$v")
+            }
+        } else {
+            let names = need(entry, ["values"])?
+            while names.next_elem()? is .Some(v) {
+                if values.len() > 256 {
+                    fail bad("property with too many values")
+                }
+                values.push(v.as_str()?)
+            }
+        }
+        properties.insert(hash, (name, values))
+    }
+    let blocks_text = json_file("$assets/blocks.json")?
+    let blocks = need(std.json.Cursor.new(std.bytes.of_str(blocks_text).view_of()), ["blocks"])?
+    while blocks.next_elem()? is .Some(block) {
+        let id = p.names.len()
+        if id >= 65535 {
+            fail bad("too many blocks")
+        }
+        let name = short(need(block, ["name"])?.as_str()?)
+        let first = p.block.len()
+        let block_flags = small_number(block, "block_flags")?
+        let states = need(block, ["states"])?
+        while states.next_elem()? is .Some(state) {
+            if p.block.len() >= 65535 || small_number(state, "id")?.to_u64() != p.block.len() {
+                fail bad("$name: state ids are not in order")
+            }
+            p.block.push(id.to_u16())
+            p.flags.push(block_flags | small_number(state, "state_flags")?)
+            p.sides.push((small_number(state, "side_flags")? & 255).to_u8())
+        }
+        let count = p.block.len() - first
+        if count == 0 {
+            fail bad("$name: no states")
+        }
+        let default = small_number(block, "default_state_id")?
+        if default.to_u64() < first || default.to_u64() >= first + count {
+            fail bad("$name: default state out of range")
+        }
+        let info = BlockInfo { first: first.to_u16(), default }
+        let keys: Vec<i64> = []
+        let hashes = need(block, ["properties"])?
+        while hashes.next_elem()? is .Some(hash) {
+            if keys.len() > 32 {
+                fail bad("$name: too many properties")
+            }
+            keys.push(hash.as_i64()?)
+        }
+        let stride: u64 = 1
+        for i in 0..keys.len() {
+            let .Some(property) = properties.lookup(keys[keys.len() - 1 - i]) else {
+                fail bad("$name: unknown property")
+            }
+            let size = property.1.len()
+            info.properties.push(Property { name: property.0.clone(), stride: stride.to_u16(), values: property.1.clone() })
+            stride *= size
+            if stride > count {
+                fail bad("$name: properties and states disagree")
+            }
+        }
+        if stride != count {
+            fail bad("$name: properties and states disagree")
+        }
+        p.ids.insert(name.clone(), id.to_u16())
+        p.names.push(name)
+        p.blocks.push(move info)
+    }
+    let leaves = p.tag("leaves")?
+    for state in 0..p.block.len() {
+        let id = p.block[state].to_u64()
+        let flags = p.flags[state]
+        let name = p.names[id].clone()
+        let air = (flags & FLAG_AIR) != 0
+        let liquid = (flags & FLAG_LIQUID) != 0
+        let movement = (flags & FLAG_SOLID) != 0 && name != "cobweb" && name != "bamboo_sapling"
+        let bits: u8 = 0
+        if !air {
+            bits |= 1
+            if movement { bits |= 2 }
+            if movement || liquid { bits |= 4 }
+            if (movement || liquid) && !p.tags[leaves][id] { bits |= 8 }
+        }
+        p.heights.push(bits)
+    }
+    for state in 0..p.block.len() {
+        let id = p.block[state].to_u64()
+        let name = p.names[id].clone()
+        let fluid = FLUID_NONE
+        if p.value(state.to_u16(), "waterlogged") == "true" {
+            fluid = FLUID_WATER
+        } else if name == "water" || name == "lava" {
+            // Level 0 is the source.
+            let source = state.to_u16() == p.blocks[id].first
+            fluid = if name == "water" { if source { FLUID_WATER } else { FLUID_FLOWING_WATER } } else { if source { FLUID_LAVA } else { FLUID_FLOWING_LAVA } }
+        }
+        p.fluid.push(fluid)
+    }
+    p.air = p.state("air")?
+    p.void_air = p.state("void_air")?
+    p
+}
+
+// Adds the members of a tag file, following the tags it names.
+fn Palette.members(p: Palette, name: str, mut out: Vec<bool>, depth: u64) needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if depth > 16 {
+        fail bad("block tags nested too deep")
+    }
+    let text = json_file("${p.dir}/${safe_name(name)?}.json")?
+    let values = need(std.json.Cursor.new(std.bytes.of_str(text).view_of()), ["values"])?
+    while values.next_elem()? is .Some(value) {
+        let entry = if value.kind()? is .Str { value.as_str()? } else { need(value, ["id"])?.as_str()? }
+        if entry.starts_with("#") {
+            p.members(short(entry[1..entry.len()].clone()), mut out, depth + 1)?
+        } else if p.ids.lookup(short(entry)) is .Some(id) {
+            out[id.to_u64()] = true
+        }
+    }
+}
+
+/// Index of a block tag, read the first time it is asked for.
+fn Palette.tag(mut p: Palette, name: str) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let key = short(if name.starts_with("#") { name[1..name.len()].clone() } else { name.clone() })
+    if p.tag_names.lookup(key) is .Some(at) {
+        return at
+    }
+    let out = Vec.filled<bool>(p.names.len(), false)
+    p.members(key, mut out, 0)?
+    p.tag_names.insert(key.clone(), p.tags.len())
+    p.tags.push(move out)
+    p.tags.len() - 1
+}
+
+fn Palette.id(p: Palette, name: str) -> u16 fails { DataError } {
+    let key = short(name)
+    let .Some(id) = p.ids.lookup(key) else {
+        fail bad("unknown block $name")
+    }
+    id
+}
+
+/// Default state of a block.
+fn Palette.state(p: Palette, name: str) -> u16 fails { DataError } {
+    p.blocks[p.id(name)?.to_u64()].default
+}
+
+fn Palette.in_tag(p: Palette, state: u16, tag: u64) -> bool {
+    p.tags[tag][p.block[state.to_u64()].to_u64()]
+}
+
+fn Palette.is(p: Palette, state: u16, name: str) -> bool {
+    p.names[p.block[state.to_u64()].to_u64()] == name
+}
+
+fn Palette.has(p: Palette, state: u16, flag: u16) -> bool {
+    (p.flags[state.to_u64()] & flag) != 0
+}
+
+fn Palette.is_air(p: Palette, state: u16) -> bool {
+    p.has(state, FLAG_AIR)
+}
+
+fn Palette.sturdy(p: Palette, state: u16, direction: u8) -> bool {
+    (p.sides[state.to_u64()] >> direction) & 1 != 0
+}
+
+/// The state with one property changed, or unchanged when the block has no such value.
+fn Palette.with(p: Palette, state: u16, property: str, value: str) -> u16 {
+    let id = p.block[state.to_u64()].to_u64()
+    let offset = state - p.blocks[id].first
+    for i in 0..p.blocks[id].properties.len() {
+        if p.blocks[id].properties[i].name != property {
+            continue
+        }
+        let stride = p.blocks[id].properties[i].stride
+        let count = p.blocks[id].properties[i].values.len().to_u16()
+        for v in 0..p.blocks[id].properties[i].values.len() {
+            if p.blocks[id].properties[i].values[v] == value {
+                let current = offset / stride % count
+                return state - current * stride + v.to_u16() * stride
+            }
+        }
+    }
+    state
+}
+
+fn Palette.value(p: Palette, state: u16, property: str) -> str {
+    let id = p.block[state.to_u64()].to_u64()
+    let offset = state - p.blocks[id].first
+    for i in 0..p.blocks[id].properties.len() {
+        if p.blocks[id].properties[i].name == property {
+            let count = p.blocks[id].properties[i].values.len().to_u16()
+            return p.blocks[id].properties[i].values[(offset / p.blocks[id].properties[i].stride % count).to_u64()].clone()
+        }
+    }
+    ""
+}
+
+/// One block that decorating a chunk changes.
+pub struct Write { pub x: i32, pub y: i32, pub z: i32, pub state: u16 }
+
+struct Area {
+    start_x: i32
+    start_z: i32
+    // y - MIN_Y + (x + z * 48) * 384
+    blocks: Vec<u16>
+    // First free y above each column, per heightmap.
+    heights: Vec<Vec<i32>>
+    writes: Vec<Write> = []
+    // Every block a feature set, changed or not.
+    sets: u64 = 0
+}
+
+fn column_top(p: Palette, blocks: Vec<u16>, column: u64, below: i32, bit: u8) -> i32 {
+    let y = below - 1
+    while y >= 0 && (p.heights[blocks[y.to_u64() + column * 384].to_u64()] & bit) == 0 {
+        y -= 1
+    }
+    y + 1 + MIN_Y
+}
+
+/// `around` holds the blocks of the 3x3 chunks, by x and then z, around `chunk_x`, `chunk_z`.
+fn Area.new(p: Palette, chunk_x: i32, chunk_z: i32, around: Vec<Vec<u16>>) -> Area fails { DataError } {
+    if around.len() != 9 {
+        fail bad("decorating needs nine chunks")
+    }
+    for chunk in around {
+        if chunk.len() != 98304 {
+            fail bad("a chunk of the wrong size")
+        }
+    }
+    let blocks: Vec<u16> = Vec.with_capacity(COLUMNS * 384)
+    for z in 0..48u64 {
+        for x in 0..48u64 {
+            let chunk = x / 16 * 3 + z / 16
+            let from = (x % 16 + z % 16 * 16) * 384
+            for y in 0..384u64 {
+                let state = around[chunk][from + y]
+                if state.to_u64() >= p.block.len() {
+                    fail bad("unknown block state")
+                }
+                blocks.push(state)
+            }
+        }
+    }
+    let heights: Vec<Vec<i32>> = []
+    for _ in 0..6u64 {
+        heights.push(Vec.filled<i32>(COLUMNS, MIN_Y))
+    }
+    for column in 0..COLUMNS {
+        for map in 0..4u64 {
+            heights[map][column] = column_top(p, blocks, column, HEIGHT, 1u8 << map.to_u32().to_u8())
+        }
+        heights[H_SURFACE_WG][column] = heights[H_SURFACE][column]
+        heights[H_OCEAN_WG][column] = heights[H_OCEAN][column]
+    }
+    Area { start_x: chunk_x * 16 - 16, start_z: chunk_z * 16 - 16, blocks, heights }
+}
+
+fn Area.column(a: Area, x: i32, z: i32) -> Option<u64> {
+    let lx = x - a.start_x
+    let lz = z - a.start_z
+    if lx < 0 || lx >= WIDTH || lz < 0 || lz >= WIDTH {
+        return .None
+    }
+    .Some((lx + lz * WIDTH).to_u64())
+}
+
+// Outside the 3x3 chunks everything is air.
+fn Area.get(a: Area, p: Palette, x: i32, y: i32, z: i32) -> u16 {
+    if !inside(y) {
+        return p.void_air
+    }
+    let .Some(column) = a.column(x, z) else {
+        return p.air
+    }
+    a.blocks[(y - MIN_Y).to_u64() + column * 384]
+}
+
+/// Heightmap value: one above the highest block that counts.
+fn Area.top(a: Area, map: u64, x: i32, z: i32) -> i32 {
+    let .Some(column) = a.column(x, z) else {
+        return MIN_Y
+    }
+    a.heights[map][column]
+}
+
+fn Area.set(mut a: Area, p: Palette, x: i32, y: i32, z: i32, state: u16) {
+    if !inside(y) {
+        return
+    }
+    let .Some(column) = a.column(x, z) else {
+        return
+    }
+    let at = (y - MIN_Y).to_u64() + column * 384
+    a.sets += 1
+    if a.blocks[at] == state {
+        return
+    }
+    a.blocks[at] = state
+    a.writes.push(Write { x, y, z, state })
+    for map in 0..4u64 {
+        let bit = 1u8 << map.to_u32().to_u8()
+        if (p.heights[state.to_u64()] & bit) != 0 {
+            if y >= a.heights[map][column] {
+                a.heights[map][column] = y + 1
+            }
+        } else if y + 1 == a.heights[map][column] {
+            a.heights[map][column] = column_top(p, a.blocks, column, y - MIN_Y, bit)
+        }
+    }
+}
+
+// The random source of one feature: xoroshiro read the way Java's `WorldgenRandom` does.
+struct Rand { source: Xoroshiro }
+
+fn Rand.new(seed: u64) -> Rand {
+    Rand { source: Xoroshiro.from_seed(seed) }
+}
+
+fn Rand.bits(mut r: Rand, count: u32) -> u64 {
+    r.source.next_u64() >> (64u32 - count)
+}
+
+@overflow(wrap)
+fn Rand.bounded(mut r: Rand, bound: i32) -> i32 {
+    // Data files can ask for an empty range.
+    if bound <= 0 {
+        return 0
+    }
+    if (bound & (bound - 1)) == 0 {
+        return ((bound.to_i64() * r.bits(31).to_i64()) >> 31).to_i32()
+    }
+    while true {
+        let value = r.bits(31).to_u32().to_i32()
+        let result = value % bound
+        if value - result + (bound - 1) >= 0 {
+            return result
+        }
+    }
+    0
+}
+
+/// Both ends included.
+fn Rand.between(mut r: Rand, low: i32, high: i32) -> i32 {
+    if low > high {
+        return low
+    }
+    r.bounded(high - low + 1) + low
+}
+
+fn Rand.float(mut r: Rand) -> f32 {
+    r.bits(24).to_f32() * std.f32.from_bits(0x33800000)
+}
+
+fn Rand.double(mut r: Rand) -> f64 {
+    let high = r.bits(26)
+    let low = r.bits(27)
+    // 2^-53
+    ((high << 27) + low).to_f64() * std.f32.from_bits(0x25000000).to_f64()
+}
+
+@overflow(wrap)
+fn Rand.long(mut r: Rand) -> i64 {
+    let high = r.bits(32).to_u32().to_i32().to_i64()
+    let low = r.bits(32).to_u32().to_i32().to_i64()
+    (high << 32) + low
+}
+
+@overflow(wrap)
+fn population_seed(world_seed: u64, block_x: i32, block_z: i32) -> u64 {
+    let random = Rand.new(world_seed)
+    let a = random.long() | 1
+    let b = random.long() | 1
+    (block_x.to_i64() * a + block_z.to_i64() * b).to_u64() ^ world_seed
+}
+
+@overflow(wrap)
+fn decorator_seed(population: u64, index: u64, step: u64) -> u64 {
+    population + index + 10000 * step
+}
