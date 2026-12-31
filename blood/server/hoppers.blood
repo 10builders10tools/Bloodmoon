@@ -73,6 +73,7 @@ fn World.is_bare(w: World, parts: Vec<(i32, i32, i32)>) -> bool {
 fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.Stack, side: u8) -> bool {
     w.make_boxes(parts)
     let furnace = w.is_furnace(parts[0])
+    if w.opens(parts[0]) == .Shulker && w.is_shulker_item(stack.item) { return false }
     let bare = w.is_bare(parts)
     let moved = false
     for p in parts {
@@ -276,8 +277,6 @@ fn toward(facing: str) -> (i32, i32, i32) {
 }
 
 /// Vanilla `dispenseFrom`: one item of a random filled slot goes into a container or into the air.
-// shortcut: a dispenser throws every item out, buckets, arrows, spawn eggs, flint and steel and the other
-// special ones are not used yet.
 fn World.dispense(mut w: World, at: (i32, i32, i32)) {
     let kind = w.opens(at)
     if kind != .Dropper && kind != .Dispenser { return }
@@ -306,12 +305,22 @@ fn World.dispense(mut w: World, at: (i32, i32, i32)) {
             return
         }
     }
-    let one = inventory.Stack.empty()
-    if w.boxes.items.remove(key) is .Some(stacks) {
-        one = stacks[slot].split(1)
-        w.boxes.items.insert(key, move stacks)
-        let _ = w.boxes.changed.insert(key)
+    if kind == .Dispenser {
+        w.use_dispenser(at, slot, facing)
+        return
     }
+    let one = w.take_one(at, slot)
+    w.spit(at, facing, move one)
+}
+
+fn World.puff(mut w: World, at: (i32, i32, i32), facing: str, sound: i32) {
+    w.level_event(at.0, at.1, at.2, sound, 0, -1)
+    // the direction, numbered as vanilla does
+    w.level_event(at.0, at.1, at.2, SMOKE_EVENT, side_of(facing).to_u32().to_i32(), -1)
+}
+
+/// Throws one item out of the front.
+fn World.spit(mut w: World, at: (i32, i32, i32), facing: str, move one: inventory.Stack) {
     let d = toward(facing)
     let (dx, dy, dz) = (d.0.to_f64(), d.1.to_f64(), d.2.to_f64())
     let from = (at.0.to_f64() + 0.5 + 0.7 * dx, at.1.to_f64() + 0.5 + 0.7 * dy - (if d.1 == 0 { 0.15625 } else { 0.125 }), at.2.to_f64() + 0.5 + 0.7 * dz)
@@ -319,10 +328,7 @@ fn World.dispense(mut w: World, at: (i32, i32, i32)) {
     let spread: f64 = 0.1033365
     let speed: (f64, f64, f64) = (w.ground.triangle(dx * power, spread), w.ground.triangle(0.2, spread), w.ground.triangle(dz * power, spread))
     w.drop(one, from, speed, 0)
-    w.level_event(at.0, at.1, at.2, CLICK_EVENT, 0, -1)
-    // the direction, numbered as vanilla does
-    let number: i32 = if d.1 < 0 { 0 } else if d.1 > 0 { 1 } else if d.2 < 0 { 2 } else if d.2 > 0 { 3 } else if d.0 < 0 { 4 } else { 5 }
-    w.level_event(at.0, at.1, at.2, SMOKE_EVENT, number, -1)
+    w.puff(at, facing, CLICK_EVENT)
     w.contents_changed([at])
 }
 

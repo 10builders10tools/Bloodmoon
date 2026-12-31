@@ -529,6 +529,37 @@ test "a piston shoves an item along" {
     }
 }
 
+test "an item inside a placed block comes out, and netherite outlasts lava" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        w.drop(item(w, "bread", 1), (2.4, 0.0, 2.5), (0.0, 0.0, 0.0), 10)
+        pass_ticks(mut w, 3)
+        put(mut w, (2, 0, 2), state_of(w, "stone", []))
+        pass_ticks(mut w, 40)
+        let one = w.ground.items[0]
+        assert !w.blocked([one.x - 0.125, one.y, one.z - 0.125], [one.x + 0.125, one.y + 0.25, one.z + 0.125])
+        put(mut w, (8, 0, 8), state_of(w, "lava", []))
+        w.drop(item(w, "netherite_ingot", 1), (8.5, 0.0, 8.5), (0.0, 0.0, 0.0), 10)
+        w.drop(item(w, "bread", 1), (8.5, 0.0, 8.5), (0.0, 0.0, 0.0), 10)
+        pass_ticks(mut w, 40)
+        assert w.ground.items.len() == 2 && w.ground.items[1].stack.item == item(w, "netherite_ingot", 1).item
+    }
+}
+
+test "only stacks that fit together merge" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        for count in [33u64, 33, 40, 20, 5] { w.drop(item(w, "cobblestone", count), (2.5, 0.0, 2.5), (0.0, 0.0, 0.0), 10) }
+        pass_ticks(mut w, 90)
+        let counts: Vec<u64> = []
+        for one in w.ground.items { counts.push(one.stack.count) }
+        counts.sort()
+        let sum = 0u64
+        for n in counts { sum += n }
+        assert sum == 131 && counts[0] + counts[1] > 64
+    }
+}
+
 test "an empty hopper is saved and runs again after loading" {
     provide { std.sys.Host } {
         let w = survival_world()?
@@ -586,5 +617,89 @@ test "hoppers feed a furnace from the top and side and empty it below, over a sa
             }
         }
         assert iron == 3 && slot_count(w, (2, 1, 2), 0) + slot_count(w, (2, 1, 2), 1) == 4
+    }
+}
+
+test "a shulker box carries its contents through breaking, pistons and a dispenser" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        set_with(mut w, (2, 0, 2), "shulker_box", [("facing", "up")])
+        w.boxes.items.insert(box_key((2, 0, 2)), Vec.filled(27, inventory.Stack.empty()))
+        set_slot(mut w, (2, 0, 2), 5, item(w, "cobblestone", 7))
+        // a hopper does not put a box into a box
+        let other = item(w, "red_shulker_box", 1)
+        assert !w.put_in([(2, 0, 2)], mut other, placing.UP)
+        // mining it gives no second, empty box
+        w.drop_loot((2, 0, 2), w.block(2, 0, 2) ?? 0, inventory.Stack.empty())
+        assert w.ground.items.is_empty()
+        put(mut w, (2, 0, 2), 0)
+        w.settle()
+        assert w.ground.items.len() == 1 && count_all(w) == 1
+        let carried = w.ground.items[0].stack.dup()
+        assert carried.patch.len() == 1
+        // the client reads it with the same codec, to the last byte
+        let r = std.bytes.Reader.new(carried.patch[0].data.view_of())
+        vascular.skip_component(vascular.ID_COMPONENT_CONTAINER, mut r, 0) ?? ()
+        assert r.pos() == carried.patch[0].data.len()
+        w.ground.items.clear()
+        set_with(mut w, (4, 0, 4), "dispenser", [("facing", "east"), ("triggered", "false")])
+        w.boxes.items.insert(box_key((4, 0, 4)), Vec.filled(9, inventory.Stack.empty()))
+        set_slot(mut w, (4, 0, 4), 0, move carried)
+        w.dispense((4, 0, 4))
+        assert property(w.data, w.block(5, 0, 4) ?? 0, "facing") == "up" && slot_count(w, (4, 0, 4), 0) == 0
+        assert slot_count(w, (5, 0, 4), 5) == 7
+        // pushed by a piston it breaks into one item, not two
+        set_with(mut w, (6, 0, 4), "piston", [("facing", "west"), ("extended", "false")])
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        let _ = w.pulse.place(seen, placing.Set { x: 7, y: 0, z: 4, state: state_of(w, "redstone_block", []) })
+        w.settle()
+        pass_ticks(mut w, 6)
+        assert property(w.data, w.block(6, 0, 4) ?? 0, "extended") == "true"
+        assert count_all(w) == 1 && w.ground.items[0].stack.patch.len() == 1
+    }
+}
+
+fn dispense_one(mut w: World, name: str) -> u64 {
+    let at: (i32, i32, i32) = (4, 0, 4)
+    w.boxes.items.insert(box_key(at), Vec.filled(9, inventory.Stack.empty()))
+    set_slot(mut w, at, 0, item(w, name, 1))
+    w.dispense(at)
+    slot_count(w, at, 0)
+}
+
+fn in_slot(w: World, at: (i32, i32, i32), slot: u64) -> str {
+    let out = ""
+    if w.boxes.items.get_view(box_key(at)) is .Some(stacks) {
+        if !stacks[slot].is_empty() { out = w.items.menus.items.list[stacks[slot].item].name.clone() }
+    }
+    out
+}
+
+test "a dispenser uses buckets, flint and steel, bone meal, armor and eggs" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        set_with(mut w, (4, 0, 4), "dispenser", [("facing", "east"), ("triggered", "false")])
+        let front: (i32, i32, i32) = (5, 0, 4)
+        // the water goes down and the empty bucket takes its place, then takes it up again
+        assert dispense_one(mut w, "water_bucket") == 1 && in_slot(w, (4, 0, 4), 0) == "bucket"
+        assert name_of(w, front) == "water"
+        w.dispense((4, 0, 4))
+        assert name_of(w, front) == "air" && in_slot(w, (4, 0, 4), 0) == "water_bucket"
+        assert dispense_one(mut w, "flint_and_steel") == 1 && name_of(w, front) == "fire" && w.ground.items.is_empty()
+        put(mut w, front, state_of(w, "wheat", [("age", "0")]))
+        assert dispense_one(mut w, "bone_meal") == 0 && property(w.data, w.block(5, 0, 4) ?? 0, "age") != "0"
+        // nothing to do it on: it stays
+        put(mut w, front, 0)
+        assert dispense_one(mut w, "bone_meal") == 1
+        assert dispense_one(mut w, "pig_spawn_egg") == 0 && w.herd.mobs.len() == 1
+        assert dispense_one(mut w, "arrow") == 0 && w.herd.arrows.is_empty() && w.ground.items.len() == 1
+        w.ground.items.clear()
+        assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.len() == 1
+        w.ground.items.clear()
+        w.wearers = [Wearer { entity: 1, x: 5.5, y: 0.0, z: 4.5, height: HEIGHT_STANDING, bare: [true, true, true, true] }]
+        assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.is_empty()
+        assert w.worn.len() == 1 && w.worn[0].1 == FIRST_ARMOR + 3
+        // the head is taken now
+        assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.len() == 1
     }
 }

@@ -59,6 +59,11 @@ pub struct World {
     ground: Ground,
     hoppers: Hoppers,
     furnaces: Furnaces,
+    /// Where a box went into its item this time, so its loot does not drop a second one.
+    unboxed: Vec<(i32, i32, i32)>,
+    /// Players a dispenser can dress this tick, and what it put on whom.
+    wearers: Vec<Wearer>,
+    worn: Vec<(i32, u64, inventory.Stack)>,
     /// Where the next random tick falls, vanilla's `randValue`.
     random_at: u32,
     /// The entity type of a falling block.
@@ -106,7 +111,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
         if data.entities[i].name == "falling_block" { falling_kind = i.to_u32().to_i32() }
     }
     World {
-        path_types, sound_ids, herd: Herd.new(), bites: [], blasts: [], random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        path_types, sound_ids, herd: Herd.new(), bites: [], blasts: [], random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -128,7 +133,11 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         column.edited = true
         w.columns.insert(key, move column)
         if w.data.states[old.to_u64()].block != w.data.states[c.state.to_u64()].block {
-            if w.boxes.items.remove(box_key((c.x, c.y, c.z))) is .Some(stacks) { w.spill((c.x, c.y, c.z), stacks) }
+            let at = (c.x, c.y, c.z)
+            let packed = w.filled_shulker(at, old)
+            if w.boxes.items.remove(box_key(at)) is .Some(stacks) {
+                if packed { w.drop_shulker(at, old, stacks) } else { w.spill(at, stacks) }
+            }
             w.reset_furnace((c.x, c.y, c.z))
         }
         real.push(c)
@@ -196,6 +205,7 @@ fn World.settle(mut w: World) {
         }
     }
     // after the list: what they drop and change is redstone's business again
+    w.unboxed.clear()
     for at in dispensing { w.dispense(at) }
 }
 

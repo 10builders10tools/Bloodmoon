@@ -263,6 +263,20 @@ fn report(mut c: Conn) {
 const DAMAGE_PART: str = "minecraft:damage"
 const UNBREAKABLE_PART: str = "minecraft:unbreakable"
 
+/// The stack with `damage` written on it.
+fn damaged(s: inventory.Stack, damage: u64) -> inventory.Stack {
+    let out = s.dup()
+    let patch: Vec<inventory.Component> = []
+    for p in out.patch {
+        if p.name != DAMAGE_PART { patch.push(inventory.Component { name: p.name.clone(), removed: p.removed, data: p.data.clone() }) }
+    }
+    let data = std.bytes.Bytes.new()
+    put_varint(mut data, damage)
+    patch.push(inventory.Component { name: DAMAGE_PART.clone(), removed: false, data: std.bytes.Bytes.into_vec(move data) })
+    out.patch = move patch
+    out
+}
+
 fn damage_of(s: inventory.Stack) -> u64 {
     for c in s.patch {
         if c.name == DAMAGE_PART && !c.removed {
@@ -296,14 +310,7 @@ fn wear(mut c: Conn, mut w: World, slot: u64, amount: u64) {
         let status = if armor { FEET_BROKE_EVENT - (slot - FIRST_ARMOR).to_i8() } else if slot == inventory.OFFHAND { OFFHAND_BROKE_EVENT } else { TOOL_BROKE_EVENT }
         event(mut c, mut w, status)
     } else {
-        let patch: Vec<inventory.Component> = []
-        for p in s.patch {
-            if p.name != DAMAGE_PART { patch.push(inventory.Component { name: p.name.clone(), removed: p.removed, data: p.data.clone() }) }
-        }
-        let data = std.bytes.Bytes.new()
-        put_varint(mut data, damage)
-        patch.push(inventory.Component { name: DAMAGE_PART.clone(), removed: false, data: std.bytes.Bytes.into_vec(move data) })
-        s.patch = move patch
+        s = damaged(s, damage)
     }
     c.bag.menus[menu].stacks[slot] = move s
     c.bag.menus[menu].refresh(w.items.menus)
@@ -318,13 +325,6 @@ pub fn use_up(mut c: Conn, mut w: World, hand: i32) {
     let slot = c.bag.hand_slot(hand)
     c.bag.menus[menu].stacks[slot].shrink(1)
     c.bag.menus[menu].refresh(w.items.menus)
-}
-
-/// An item that holds others cannot be placed in survival: its contents would be gone.
-// shortcut: shulker boxes keep nothing yet; give them a window, then pass the contents on.
-pub fn holds_items(s: inventory.Stack) -> bool {
-    for p in s.patch { if p.name == "minecraft:container" && !p.removed { return true } }
-    false
 }
 
 fn start_using(mut c: Conn, w: World, hand: i32) {
@@ -999,6 +999,8 @@ fn World.drop_loot(mut w: World, at: (i32, i32, i32), state: u16, tool: inventor
 /// explosion that broke it, 0 for none.
 fn World.loot_of(mut w: World, at: (i32, i32, i32), state: u16, tool: inventory.Stack, blast: f32) -> Vec<inventory.Stack> {
     let out: Vec<inventory.Stack> = []
+    // a box with things in it drops with them, from `World.set`
+    if w.unboxed.contains(at) || w.filled_shulker(at, state) { return out }
     let scene = Scene.block(
         state, w.block(at.0, at.1 + 1, at.2) ?? 0, w.block(at.0, at.1 - 1, at.2) ?? 0,
         if tool.is_empty() { "" } else { w.items.menus.items.list[tool.item].name.clone() }, tool.item,

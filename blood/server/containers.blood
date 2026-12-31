@@ -6,7 +6,7 @@ const LID_EVENT: u8 = 1
 const WINDOW_REACH: f64 = 9.0
 
 @derive(Copy, Eq)
-pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper, Furnace, BlastFurnace, Smoker }
+pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper, Furnace, BlastFurnace, Smoker, Shulker }
 
 /// The items of every container block by position, and how many players look into it.
 pub struct Boxes {
@@ -23,6 +23,7 @@ pub fn Opens.size(o: Opens) -> u64 {
         .Hopper => 5,
         .Dispenser | .Dropper => 9,
         .Furnace | .BlastFurnace | .Smoker => FURNACE_SLOTS,
+        .Shulker => SHULKER_SLOTS,
         .Table | .Nothing => 0,
     }
 }
@@ -43,6 +44,7 @@ pub fn opening_blocks(data: bloodmoon_data.Data) -> Vec<Opens> {
             else if name == "furnace" { .Furnace }
             else if name == "blast_furnace" { .BlastFurnace }
             else if name == "smoker" { .Smoker }
+            else if name.ends_with("shulker_box") { .Shulker }
             else { .Nothing })
     }
     out
@@ -94,7 +96,7 @@ fn World.watch(mut w: World, parts: Vec<(i32, i32, i32)>, opened: bool) {
         let p = placing.Pos { x: at.0, y: at.1, z: at.2 }
         w.pulse.viewers_changed(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p)
         w.settle()
-        if w.opens(at) != .Chest { continue }
+        if w.opens(at) != .Chest && w.opens(at) != .Shulker { continue }
         let state = w.block(at.0, at.1, at.2) ?? 0
         let lid = vascular.BlockEvent {
             position: pack_position(at.0, at.1, at.2), action: LID_EVENT, parameter: std.num.min(now, 255).to_u8(),
@@ -117,6 +119,12 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
             if w.block(p.0, p.1 + 1, p.2) is .Some(above) && w.has_flag(above, bloodmoon_data.FLAG_SOLID_BLOCK) { return true }
         }
     }
+    // a solid block in front keeps the lid of a shulker box shut
+    if kind == .Shulker {
+        let facing = property(w.data, w.block(at.0, at.1, at.2) ?? 0, "facing")
+        let front = beside_named(at, facing)
+        if w.block(front.0, front.1, front.2) is .Some(one) && w.has_flag(one, bloodmoon_data.FLAG_SOLID_BLOCK) { return true }
+    }
     let size = kind.size()
     let (screen, title) = match kind {
         .Chest => if parts.len() == 2 { ("generic_9x6", "container.chestDouble") } else { ("generic_9x3", "container.chest") },
@@ -127,6 +135,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
         .Furnace => ("furnace", "container.furnace"),
         .BlastFurnace => ("blast_furnace", "container.blast_furnace"),
         .Smoker => ("smoker", "container.smoker"),
+        .Shulker => ("shulker_box", "container.shulkerBox"),
         .Table | .Nothing => ("crafting", "container.crafting"),
     }
     for p in parts {
@@ -136,6 +145,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
     close_window(mut c, mut w, false)
     let menu = if kind == .Table { inventory.Menu.crafting_table() }
         else if size == FURNACE_SLOTS && w.is_furnace(at) { inventory.Menu.furnace(cooker_of(kind)) }
+        else if kind == .Shulker { inventory.Menu.shulker(size) }
         else { inventory.Menu.chest(size * parts.len()) }
     let body = c.bag.open(move menu, w.items.screens.lookup(screen) ?? 0, title.clone(), parts, w.items)
     c.window_at = at
