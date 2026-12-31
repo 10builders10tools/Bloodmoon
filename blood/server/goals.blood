@@ -1,0 +1,414 @@
+/// What a mob wants to do, and how that turns into walking and looking: vanilla's goal
+/// selector, navigation and controls.
+namespace server
+
+const MOVE_FLAG: u8 = 1
+const LOOK_FLAG: u8 = 2
+const JUMP_FLAG: u8 = 4
+
+/// Ticks a look at something lasts once asked for.
+const LOOK_TICKS: i32 = 2
+const HEAD_TURN: f32 = 10.0
+/// How far the head turns from the body.
+const HEAD_MOST: f32 = 75.0
+const STUCK_EVERY: i32 = 100
+
+@derive(Copy, Eq)
+pub enum Goal { Float, Stroll, LookAtPlayer, LookAround }
+
+@derive(Copy)
+struct Rule {
+    priority: u8,
+    flags: u8,
+    goal: Goal,
+}
+
+/// A player as mobs see them.
+@derive(Copy)
+pub struct Prey {
+    entity: i64,
+    x: f64,
+    y: f64,
+    z: f64,
+    eye: f64,
+}
+
+pub struct Brain {
+    /// Who hurt it last, -1 for the land.
+    hurt_by: i64,
+    rules: Vec<Rule>,
+    /// Bit i: rule i is running.
+    running: u32,
+    ticks: i64,
+    path: Vec<(i32, i32, i32)>,
+    /// The next block of the path.
+    next: u64,
+    /// Where the path leads, and how fast to take it.
+    goal: (i32, i32, i32),
+    pace: f64,
+    /// The move control: 0 waits, 1 walks to `wanted`, 2 jumps.
+    moving: u8,
+    wanted: (f64, f64, f64),
+    jump: bool,
+    jump_delay: i32,
+    look: (f64, f64, f64),
+    look_ticks: i32,
+    watched: i64,
+    look_time: i32,
+    around: (f64, f64),
+    /// Getting stuck: ticks on this path, where it was at the last check, and time on one node.
+    stuck_ticks: i32,
+    stuck_at: (f64, f64, f64),
+    node_ticks: i32,
+    node_limit: f64,
+}
+
+/// Vanilla's `registerGoals`, the ones there are.
+pub fn Brain.new(kind: Kind) -> Brain {
+    let rules: Vec<Rule> = if kind == .Zombie {
+        [
+            Rule { priority: 7, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 8, flags: LOOK_FLAG, goal: .LookAtPlayer },
+            Rule { priority: 8, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
+        ]
+    } else {
+        [
+            Rule { priority: 0, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 5, flags: MOVE_FLAG, goal: .Stroll },
+            Rule { priority: 6, flags: LOOK_FLAG, goal: .LookAtPlayer }, Rule { priority: 7, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
+        ]
+    }
+    Brain {
+        hurt_by: -1, rules, running: 0, ticks: 0, path: [], next: 0, goal: (0, 0, 0), pace: 0.0, moving: 0, wanted: (0.0, 0.0, 0.0), jump: false,
+        jump_delay: 0, look: (0.0, 0.0, 0.0), look_ticks: 0, watched: -1, look_time: 0, around: (0.0, 0.0), stuck_ticks: 0,
+        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0,
+    }
+}
+
+pub fn Brain.attacker(mut b: Brain, entity: i64) { b.hurt_by = entity }
+
+fn Brain.walking(b: Brain) -> bool { b.next < b.path.len() }
+
+fn Brain.stop(mut b: Brain) {
+    b.path.clear()
+    b.next = 0
+}
+
+fn Brain.look_at(mut b: Brain, x: f64, y: f64, z: f64) {
+    b.look = (x, y, z)
+    b.look_ticks = LOOK_TICKS
+}
+
+fn follow_range(kind: Kind) -> f32 { if kind == .Zombie { 35.0 } else { 16.0 } }
+
+fn range_of(kind: Kind) -> f64 { if kind == .Zombie { 8.0 } else { 6.0 } }
+
+fn player_in(players: Vec<Prey>, entity: i64) -> Option<Prey> {
+    for p in players { if p.entity == entity { return .Some(p) } }
+    .None
+}
+
+fn distance_to(m: Mob, x: f64, y: f64, z: f64) -> f64 {
+    std.f64.sqrt((x - m.x) * (x - m.x) + (y - m.y) * (y - m.y) + (z - m.z) * (z - m.z))
+}
+
+/// Whether no block is between two points.
+// shortcut: points a fifth of a block apart, cast a ray when a mob sees through a pane's corner.
+fn World.sees(w: World, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+    let (dx, dy, dz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2)
+    let steps = (std.f64.sqrt(dx * dx + dy * dy + dz * dz) * 5.0).ceil().to_i32()
+    for i in 1i32..steps {
+        let t = i.to_f64() / steps.to_f64()
+        let (x, y, z) = (from.0 + dx * t, from.1 + dy * t, from.2 + dz * t)
+        if !w.clear_box([x - 0.001, y - 0.001, z - 0.001], [x + 0.001, y + 0.001, z + 0.001]) { return false }
+    }
+    true
+}
+
+/// Paths to the block, keeping the one it has to there.
+pub fn World.walk_to(w: World, mut m: Mob, target: (i32, i32, i32), pace: f64) -> bool {
+    m.brain.pace = pace
+    if m.brain.walking() && m.brain.goal.0 == target.0 && m.brain.goal.1 == target.1 && m.brain.goal.2 == target.2 { return true }
+    let path = w.find_path(m, target, 1, follow_range(m.kind))
+    m.brain.path = move path
+    m.brain.next = 0
+    m.brain.goal = target
+    m.brain.stuck_ticks = 0
+    m.brain.stuck_at = (m.x, m.y, m.z)
+    m.brain.node_ticks = 0
+    m.brain.node_limit = 0.0
+    m.brain.walking()
+}
+
+/// Vanilla's `LandRandomPos` when `land`, else `DefaultRandomPos`: of ten places around, the
+/// one the mob likes best. Animals like grass.
+fn World.random_spot(mut w: World, m: Mob, sideways: i32, updown: i32, land: bool) -> Option<(i32, i32, i32)> {
+    let best: Option<(i32, i32, i32)> = .None
+    let worth: i32 = -1
+    for _ in 0..10 {
+        let dx = w.herd.below((2 * sideways + 1).to_i64().to_u64()).to_i64().to_i32() - sideways
+        let dy = w.herd.below((2 * updown + 1).to_i64().to_u64()).to_i64().to_i32() - updown
+        let dz = w.herd.below((2 * sideways + 1).to_i64().to_u64()).to_i64().to_i32() - sideways
+        let x = (m.x + dx.to_f64()).floor().to_i32()
+        let y = (m.y + dy.to_f64()).floor().to_i32()
+        let z = (m.z + dz.to_f64()).floor().to_i32()
+        let .Some(below) = w.block(x, y - 1, z) else { continue }
+        if !w.has_flag(below, bloodmoon_data.FLAG_SOLID_RENDER) { continue }
+        if land {
+            // Out of the ground, if that is where it landed.
+            while y < MIN_Y + 384 && w.has_flag(w.block(x, y, z) ?? 0, bloodmoon_data.FLAG_SOLID) { y += 1 }
+            if w.fluid(x, y, z) == WATER { continue }
+        }
+        if malus(m.kind, w.path_at(x, y, z)) != 0.0 { continue }
+        let value: i32 = if !m.kind.monster() && w.name_at(x, y - 1, z) == "grass_block" { 10 } else { 0 }
+        if value > worth {
+            worth = value
+            best = .Some((x, y, z))
+        }
+    }
+    best
+}
+
+/// Vanilla's `FloatGoal`: in water deeper than a small mob stands, or in any lava.
+fn World.swimming(w: World, m: Mob) -> bool {
+    let (depth, lava, _) = w.carried((m.x, m.y, m.z), (0.0, 0.0, 0.0))
+    if depth <= 0.0 { return false }
+    lava || depth > (if m.eyes < 0.4 { 0.0 } else { 0.4 }) || w.fluid(m.x.floor().to_i32(), m.y.floor().to_i32() + 1, m.z.floor().to_i32()) != 0
+}
+
+fn World.can_start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) -> bool {
+    match goal {
+        .Float => w.swimming(m),
+        .Stroll => {
+            // Asked every other tick, so half of vanilla's one in 120.
+            if m.idle >= 100 || w.herd.below(60) != 0 { return false }
+            let wet = w.fluid(m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32()) == WATER
+            let land = wet || w.herd.chance() >= 0.001
+            let spot = w.random_spot(m, if wet { 15 } else { 10 }, 7, land)
+            let .Some(to) = spot else { return false }
+            m.brain.goal = to
+            m.brain.path.clear()
+            true
+        }
+        .LookAtPlayer => {
+            if w.herd.chance() >= 0.02 { return false }
+            let range = range_of(m.kind)
+            let nearest = range
+            let found: i64 = -1
+            for p in players {
+                let d = distance_to(m, p.x, p.y, p.z)
+                if d <= nearest && w.sees((m.x, m.y + m.eyes, m.z), (p.x, p.eye, p.z)) {
+                    nearest = d
+                    found = p.entity
+                }
+            }
+            m.brain.watched = found
+            found >= 0
+        }
+        .LookAround => w.herd.chance() < 0.02,
+    }
+}
+
+fn World.start(mut w: World, mut m: Mob, goal: Goal) {
+    match goal {
+        .Float => {}
+        .Stroll => {
+            let to = m.brain.goal
+            m.brain.path.clear()
+            let _ = w.walk_to(mut m, to, 1.0)
+        }
+        .LookAtPlayer => m.brain.look_time = (40 + w.herd.below(40).to_i64().to_i32() + 1) / 2,
+        .LookAround => {
+            let angle = TURN * w.herd.chance()
+            m.brain.around = (std.f64.cos(angle), std.f64.sin(angle))
+            m.brain.look_time = 20 + w.herd.below(20).to_i64().to_i32()
+        }
+    }
+}
+
+fn keeps_on(m: Mob, goal: Goal, players: Vec<Prey>, swimming: bool) -> bool {
+    match goal {
+        .Float => swimming,
+        .Stroll => m.brain.walking(),
+        .LookAtPlayer => {
+            let .Some(p) = player_in(players, m.brain.watched) else { return false }
+            distance_to(m, p.x, p.y, p.z) <= range_of(m.kind) && m.brain.look_time > 0
+        }
+        .LookAround => m.brain.look_time >= 0,
+    }
+}
+
+fn World.pursue(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
+    match goal {
+        .Float => if w.herd.chance() < 0.8 { m.brain.jump = true }
+        .Stroll => {}
+        .LookAtPlayer => {
+            if player_in(players, m.brain.watched) is .Some(p) {
+                m.brain.look_at(p.x, p.eye, p.z)
+                m.brain.look_time -= 1
+            }
+        }
+        .LookAround => {
+            m.brain.look_time -= 1
+            m.brain.look_at(m.x + m.brain.around.0, m.y + m.eyes, m.z + m.brain.around.1)
+        }
+    }
+}
+
+/// Vanilla's `GoalSelector.tick`: every other tick goals end and begin, a lower priority taking
+/// the controls of a higher one.
+fn World.select(mut w: World, mut m: Mob, players: Vec<Prey>) {
+    let full = (m.brain.ticks + m.entity) % 2 == 0
+    if full {
+        let swimming = w.swimming(m)
+        for i in 0..m.brain.rules.len() {
+            let bit = 1u32 << i.to_u32()
+            if (m.brain.running & bit) != 0 && !keeps_on(m, m.brain.rules[i].goal, players, swimming) {
+                m.brain.running = m.brain.running & ~bit
+                if m.brain.rules[i].goal == .Stroll { m.brain.stop() }
+            }
+        }
+        for i in 0..m.brain.rules.len() {
+            let bit = 1u32 << i.to_u32()
+            if (m.brain.running & bit) != 0 { continue }
+            let rule = m.brain.rules[i]
+            let taken: u32 = 0
+            let free = true
+            for k in 0..m.brain.rules.len() {
+                let other = 1u32 << k.to_u32()
+                if (m.brain.running & other) == 0 || (m.brain.rules[k].flags & rule.flags) == 0 { continue }
+                if m.brain.rules[k].priority <= rule.priority { free = false }
+                taken = taken | other
+            }
+            if !free || !w.can_start(mut m, rule.goal, players) { continue }
+            for k in 0..m.brain.rules.len() {
+                if (taken & (1u32 << k.to_u32())) != 0 && m.brain.rules[k].goal == .Stroll { m.brain.stop() }
+            }
+            m.brain.running = (m.brain.running & ~taken) | bit
+            w.start(mut m, rule.goal)
+        }
+    }
+    for i in 0..m.brain.rules.len() {
+        let goal = m.brain.rules[i].goal
+        let always = goal == .Float || goal == .LookAround
+        if (m.brain.running & (1u32 << i.to_u32())) != 0 && (full || always) { w.pursue(mut m, goal, players) }
+    }
+}
+
+/// Vanilla's `PathNavigation.tick`: passes the nodes reached and points the move control at
+/// the next one.
+fn World.follow(w: World, mut m: Mob) {
+    if !m.brain.walking() { return }
+    m.brain.stuck_ticks += 1
+    let node = m.brain.path[m.brain.next]
+    let grounded = m.ground || w.fluid(m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32()) != 0
+    if grounded {
+        let most = if m.width > 0.75 { m.width / 2.0 } else { 0.75 - m.width / 2.0 }
+        let near = std.f64.abs(m.x - (node.0.to_f64() + 0.5)) < most && std.f64.abs(m.z - (node.2.to_f64() + 0.5)) < most
+            && std.f64.abs(m.y - node.1.to_f64()) < 1.0
+        if near || w.past(m, node) {
+            m.brain.next += 1
+            m.brain.node_ticks = 0
+            m.brain.node_limit = 0.0
+        }
+        if m.brain.stuck_ticks > STUCK_EVERY {
+            let speed = m.kind.speed() * m.brain.pace
+            let least = speed * speed * 100.0 * 0.25
+            let moved = distance_to(m, m.brain.stuck_at.0, m.brain.stuck_at.1, m.brain.stuck_at.2)
+            if moved < least { m.brain.stop() }
+            m.brain.stuck_ticks = 0
+            m.brain.stuck_at = (m.x, m.y, m.z)
+        }
+    } else if m.y > node.1.to_f64() && m.x.floor().to_i32() == node.0 && m.z.floor().to_i32() == node.2 {
+        m.brain.next += 1
+    }
+    if !m.brain.walking() { return }
+    let to = m.brain.path[m.brain.next]
+    // Three times as long as the walk to a node should take.
+    if m.brain.node_limit == 0.0 {
+        m.brain.node_limit = distance_to(m, to.0.to_f64() + 0.5, to.1.to_f64(), to.2.to_f64() + 0.5) / (m.kind.speed() * m.brain.pace) * 20.0
+    }
+    m.brain.node_ticks += 1
+    if m.brain.node_ticks.to_f64() > m.brain.node_limit * 3.0 {
+        m.brain.stop()
+        return
+    }
+    let y = if (w.block(to.0, to.1 - 1, to.2) ?? 0) == 0 { to.1.to_f64() } else { w.floor_level(to.0, to.1, to.2) }
+    m.brain.wanted = (to.0.to_f64() + 0.5, y, to.2.to_f64() + 0.5)
+    if m.brain.moving != 2 { m.brain.moving = 1 }
+}
+
+/// Whether the mob may turn for the node after this one already.
+fn World.past(w: World, m: Mob, node: (i32, i32, i32)) -> bool {
+    if m.brain.next + 1 >= m.brain.path.len() { return false }
+    let kind = w.path_at(node.0, node.1, node.2)
+    if kind == FIRE_NEAR || kind == DAMAGING_NEAR { return false }
+    let here = (node.0.to_f64() + 0.5 - m.x, node.1.to_f64() - m.y, node.2.to_f64() + 0.5 - m.z)
+    let near = here.0 * here.0 + here.1 * here.1 + here.2 * here.2
+    if near >= 4.0 { return false }
+    let after = m.brain.path[m.brain.next + 1]
+    let on = (after.0.to_f64() + 0.5 - m.x, after.1.to_f64() - m.y, after.2.to_f64() + 0.5 - m.z)
+    if on.0 * on.0 + on.1 * on.1 + on.2 * on.2 >= near && near >= 0.5 { return false }
+    here.0 * on.0 + here.1 * on.1 + here.2 * on.2 < 0.0
+}
+
+/// From `a` towards `b` by at most `most` degrees.
+fn turned(a: f32, b: f32, most: f32) -> f32 {
+    let off = b - a
+    while off >= 180.0 { off -= 360.0 }
+    while off < -180.0 { off += 360.0 }
+    let out = a + std.f32.clamp(off, -most, most)
+    while out >= 360.0 { out -= 360.0 }
+    while out < 0.0 { out += 360.0 }
+    out
+}
+
+fn facing(dx: f64, dz: f64) -> f32 { (std.f64.atan2(dz, dx) * 360.0 / TURN - 90.0).to_f32() }
+
+/// Vanilla's `MoveControl.tick`: how hard to walk, turning and jumping on the way.
+fn World.steer(w: World, mut m: Mob) -> f64 {
+    if m.brain.moving == 2 {
+        if m.ground || w.fluid(m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32()) != 0 { m.brain.moving = 0 }
+        return m.brain.pace
+    }
+    if m.brain.moving != 1 { return 0.0 }
+    m.brain.moving = 0
+    let (dx, dy, dz) = (m.brain.wanted.0 - m.x, m.brain.wanted.1 - m.y, m.brain.wanted.2 - m.z)
+    if dx * dx + dy * dy + dz * dz < 0.00000025 { return 0.0 }
+    m.yaw = turned(m.yaw, facing(dx, dz), 90.0)
+    // Up a block, or out of a low one it stands in.
+    let feet = (m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32())
+    let top = w.floor_level(feet.0, feet.1 + 1, feet.2)
+    let name = w.name_at(feet.0, feet.1, feet.2)
+    let inside = top > feet.1.to_f64() && m.y < top && !name.ends_with("_door") && !name.ends_with("_fence")
+    if (dy > STEP_HEIGHT && dx * dx + dz * dz < std.num.max(1.0, m.width)) || inside {
+        m.brain.jump = true
+        m.brain.moving = 2
+    }
+    m.brain.pace
+}
+
+/// Vanilla's `LookControl` and what the body does about it.
+fn turn_head(mut m: Mob) {
+    if m.brain.look_ticks > 0 {
+        m.brain.look_ticks -= 1
+        m.head_yaw = turned(m.head_yaw, facing(m.brain.look.0 - m.x, m.brain.look.2 - m.z), HEAD_TURN)
+    } else {
+        m.head_yaw = turned(m.head_yaw, m.yaw, HEAD_TURN)
+    }
+    // Walking keeps the head near the body, standing lets the body follow the head.
+    if m.brain.walking() {
+        m.head_yaw = turned(m.yaw, m.head_yaw, HEAD_MOST)
+    } else {
+        m.yaw = turned(m.head_yaw, m.yaw, HEAD_MOST)
+    }
+}
+
+/// How hard the mob walks and whether it jumps.
+pub fn World.think(mut w: World, mut m: Mob, players: Vec<Prey>) -> (f64, bool) {
+    m.brain.ticks += 1
+    m.brain.jump = false
+    w.select(mut m, players)
+    w.follow(mut m)
+    let drive = w.steer(mut m)
+    turn_head(mut m)
+    (drive, m.brain.jump)
+}

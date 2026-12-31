@@ -169,26 +169,31 @@ fn World.free(w: World, low: [f64; 3], high: [f64; 3], axis: u64, step: f64) -> 
     out
 }
 
+/// How far below the surface of the fluid at `at` is, 0 when dry, whether that is lava, and the
+/// velocity `v` after its current.
+fn World.carried(w: World, at: (f64, f64, f64), v: (f64, f64, f64)) -> (f64, bool, (f64, f64, f64)) {
+    let cell = (at.0.floor().to_i32(), at.1.floor().to_i32(), at.2.floor().to_i32())
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    let .Some((fx, fy, fz, height, lava)) = w.pulse.flow(seen, placing.Pos { x: cell.0, y: cell.1, z: cell.2 }) else { return (0.0, false, v) }
+    let depth = cell.1.to_f64() + height - at.1
+    if depth <= 0.0 { return (0.0, false, v) }
+    let scale = (if lava { LAVA_PUSH } else { WATER_PUSH }) * std.num.min(depth / 0.4, 1.0)
+    let (px, pz) = (fx * scale, fz * scale)
+    // a current too weak to notice still moves a resting item a little
+    let weak = std.f64.abs(v.0) < 0.003 && std.f64.abs(v.2) < 0.003 && std.f64.sqrt(px * px + pz * pz) < WEAKEST_PUSH
+    let n = std.f64.sqrt(px * px + pz * pz)
+    let grow = if weak && n > 0.0 { WEAKEST_PUSH / n } else { 1.0 }
+    (depth, lava, (v.0 + px * grow, v.1 + fy * scale * grow, v.2 + pz * grow))
+}
+
 /// One tick of falling, floating and sliding, as vanilla.
 fn World.move_item(w: World, mut one: Item) {
     let cell = (one.x.floor().to_i32(), one.y.floor().to_i32(), one.z.floor().to_i32())
-    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
-    let deep = false
-    if w.pulse.flow(seen, placing.Pos { x: cell.0, y: cell.1, z: cell.2 }) is .Some((fx, fy, fz, height, lava)) {
-        let depth = cell.1.to_f64() + height - one.y
-        if depth > 0.0 {
-            deep = depth > FLOAT_DEPTH
-            let scale = (if lava { LAVA_PUSH } else { WATER_PUSH }) * std.num.min(depth / 0.4, 1.0)
-            let (px, pz) = (fx * scale, fz * scale)
-            // a current too weak to notice still moves a resting item a little
-            let weak = std.f64.abs(one.vx) < 0.003 && std.f64.abs(one.vz) < 0.003 && std.f64.sqrt(px * px + pz * pz) < WEAKEST_PUSH
-            let n = std.f64.sqrt(px * px + pz * pz)
-            let grow = if weak && n > 0.0 { WEAKEST_PUSH / n } else { 1.0 }
-            one.vx += px * grow
-            one.vy += fy * scale * grow
-            one.vz += pz * grow
-        }
-    }
+    let (depth, _, (vx, vy, vz)) = w.carried((one.x, one.y, one.z), (one.vx, one.vy, one.vz))
+    let deep = depth > FLOAT_DEPTH
+    one.vx = vx
+    one.vy = vy
+    one.vz = vz
     if deep {
         one.vx = one.vx * WATER_DRAG
         one.vz = one.vz * WATER_DRAG
@@ -479,6 +484,10 @@ fn doubles(fields: Vec<marrow.Field>, name: str) -> Option<(f64, f64, f64)> {
 fn World.fill_ground(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
     for tag in tags {
         let .Compound(fields) = tag else { continue }
+        if marrow.find_field(fields, "id") is .Some(_) {
+            w.fill_mob(at, fields)
+            continue
+        }
         let .Some(place) = doubles(fields, "Pos") else { continue }
         if (chunk_of(place.0), chunk_of(place.2)) != at { continue }
         if marrow.find_field(fields, "BlockState") is .Some(k) {
