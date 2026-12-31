@@ -156,7 +156,7 @@ pub fn vet(
     verdicts: std.sync.Channel<Verdict>,
 ) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
     let config = http.ClientFetchConfig { allow_http: server.standin, allow_private_ips: server.standin }
-    provide { http.DnsLookup, http.ClientFetch(config) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(config) } {
         loop {
             let ticket = try { tickets.recv()? } catch { std.sync.ChannelClosed { .. } => break }
             let Ticket { fd, entity, name, salt, claim } = move ticket

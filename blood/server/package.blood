@@ -1,6 +1,6 @@
 Package {
     name: "bloodserver"
-    version: "0.0.20"
+    version: "0.0.21"
     entry: "server.main"
     test_caps: [.Fs, .Env]
     deps: [
@@ -11,6 +11,7 @@ Package {
         Dep { name: "placing", caps: [.Env, .Fs, .Stdio] }
         Dep { name: "pulse", caps: [.Env, .Fs, .Stdio] }
         Dep { name: "solar", caps: [.Env, .Fs, .Stdio] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "vascular", caps: [] }
         Dep { name: "worldgen", caps: [] }
     ]
