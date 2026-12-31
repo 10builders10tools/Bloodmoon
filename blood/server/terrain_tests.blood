@@ -9,7 +9,17 @@ test "a chunk body has the right heights and palettes" {
     // The upper half of each layer of the lowest section has another biome.
     let biomes = Vec.filled<u16>(COLUMN_CELLS, 40)
     for i in 0..4096u64 { if i % 256 >= 128 { biomes[i] = 41 } }
-    let body = column_body(blocks, biomes, kinds)
+    let parts: Vec<std.bytes.Bytes> = []
+    let climate: Vec<std.bytes.Bytes> = []
+    for section in 0..SECTIONS {
+        let from = section * 4096
+        parts.push(section_part(blocks.view_of()[from..from + 4096], kinds))
+        let part = std.bytes.Bytes.new()
+        put_values(mut part, biomes.view_of()[from..from + 4096], 1, 8)
+        climate.push(move part)
+    }
+    let body = std.bytes.Bytes.new()
+    put_column(mut body, blocks.view_of(), parts, climate, kinds)
     let r = std.bytes.Reader.new(body.view_of())
     assert read_varint(mut r)? == 3
     for kind in [1u64, 4, 5] {
@@ -48,7 +58,7 @@ test "wide palettes switch to direct ids" {
     let values: Vec<u16> = []
     for i in 0..4096u64 { values.push((i % 300).to_u16()) }
     let out = std.bytes.Bytes.new()
-    put_values(mut out, values, 4, 8)
+    put_values(mut out, values.view_of(), 4, 8)
     // One byte of bits, then 4 ids to a long.
     assert out.len() == 1 + 1024 * 8
     assert out.view_of()[0] == 16

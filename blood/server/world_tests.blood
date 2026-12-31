@@ -1,0 +1,131 @@
+namespace server
+
+fn test_state(block: u16, flags: u16, shape: u16) -> bloodmoon_data.State {
+    bloodmoon_data.State { block, flags, sides: 0, luminance: 0, opacity: 0, sound_type: 255, collision: shape, outline: shape }
+}
+
+fn test_block(id: u16) -> bloodmoon_data.Block {
+    bloodmoon_data.Block {
+        name: "", first_state: id, state_count: 1, default_state: id, hardness: 1.0, blast_resistance: 1.0, slipperiness: 0.6,
+        velocity_multiplier: 1.0, jump_velocity_multiplier: 1.0, bounce_restitution: 0.0, fall_distance_reduction: 1.0, item_id: id,
+        map_color: 0, piston: 0, block_entity_type: bloodmoon_data.NONE, flammable: false, spread_chance: 0, burn_chance: 0,
+        offset_type: 0, max_horizontal_offset: 0.0, max_vertical_offset: 0.0, properties: [],
+    }
+}
+
+fn test_item(id: u16) -> bloodmoon_data.Item {
+    bloodmoon_data.Item {
+        name: "", max_stack_size: 64, max_damage: 0, food: false, nutrition: 0, saturation: 0.0, can_always_eat: false,
+        crafting_remainder: bloodmoon_data.NONE, block: id,
+    }
+}
+
+/// Air, stone, and a loaded 3x3 of chunks with stone below y 0. Item 1 places stone.
+fn small_world() -> World fails { Bad } {
+    let cube = bloodmoon_data.Box3 { min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 1.0, max_y: 1.0, max_z: 1.0 }
+    let data = bloodmoon_data.Data {
+        game_version: "", protocol_version: 0, properties: [], blocks: [test_block(0), test_block(1)],
+        states: [test_state(0, bloodmoon_data.FLAG_AIR | bloodmoon_data.FLAG_REPLACEABLE, 0), test_state(1, bloodmoon_data.FLAG_SOLID, 1)],
+        shapes: [cube], shape_lists: [[], [0]], sound_types: [], sounds: [], items: [test_item(0), test_item(1)], tags: [], fluids: [], biomes: [],
+        entities: [], recipes: [], packets: [],
+    }
+    let tables = solar.States { opacity: [0, 15], emission: [0, 0], full: [0, 63], partial: [0, 0], face_mask: Vec.filled(12, 0), masks: [] }
+    let .Some(light) = solar.Solar.new(tables, -64, SECTIONS, true) else { fail Bad { why: "light tables" } }
+    let w = World.new(move light, [KIND_AIR, KIND_MOTION], move data)
+    let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
+    for i in 0..64 * 256u64 { blocks[i] = 1 }
+    for x in -1i64..2 {
+        for z in -1i64..2 {
+            let empty = Vec.filled(SECTIONS, std.bytes.Bytes.new())
+            w.insert(Made { at: (x, z), blocks: blocks.clone(), parts: empty.clone(), climate: empty.clone() })
+        }
+    }
+    let _ = w.light.take_changed()
+    w
+}
+
+fn player_at(x: f64, y: f64, z: f64) -> Conn {
+    let c = Conn.new(0)
+    c.state = .Play
+    c.pose.x = x
+    c.pose.y = y
+    c.pose.z = z
+    c.slots[HOTBAR] = vascular.Slot { count: 1, item: 1, added: [], removed: [] }
+    c
+}
+
+fn click(c: Conn, at: (i32, i32, i32), face: i32) -> Action {
+    Action.Place { hand: 0, position: pack_position(at.0, at.1, at.2), face, cursor: [0.5, 0.5, 0.5], pose: c.pose.clone() }
+}
+
+test "block positions match the protocol's example" {
+    assert pack_position(18357644, 831, -20882616) == 5046110948485792575
+    let places: Vec<(i32, i32, i32)> = [(18357644, 831, -20882616), (-1, -64, -1), (0, 319, 5), (-30000000, 0, 29999999)]
+    for p in places {
+        let (x, y, z) = p
+        let back = unpack_position(pack_position(x, y, z))
+        assert back.0 == x && back.1 == y && back.2 == z
+    }
+}
+
+test "a player breaks and places blocks" {
+    let w = small_world()?
+    let c = player_at(4.5, 0.0, 4.5)
+    let everyone: Vec<Pose> = [c.pose.clone()]
+    c.actions.push(Action.Dig { status: 0, position: pack_position(6, -1, 4) })
+    // On top of the block east of the feet.
+    c.actions.push(click(c, (5, -1, 4), 1))
+    // Out of reach, both ways.
+    c.actions.push(Action.Dig { status: 0, position: pack_position(12, -1, 4) })
+    c.actions.push(click(c, (12, -1, 4), 1))
+    // Where the player stands.
+    c.actions.push(click(c, (4, -1, 4), 1))
+    // Outside the world and the loaded chunks.
+    c.actions.push(Action.Dig { status: 0, position: pack_position(4, -70, 4) })
+    c.actions.push(click(c, (4, 400, 4), 9))
+    act(mut c, mut w, everyone)
+    assert w.block(6, -1, 4) == .Some(0)
+    assert w.block(5, 0, 4) == .Some(1)
+    assert w.block(12, -1, 4) == .Some(1)
+    assert w.block(12, 0, 4) == .Some(0)
+    assert w.block(4, 0, 4) == .Some(0)
+    assert c.actions.is_empty()
+}
+
+test "news holds the last state once per section" {
+    let w = small_world()?
+    let v = View.new()
+    v.add(Ready { at: (0, 0), frame: std.bytes.Bytes.new() })
+    w.set([solar.Change { x: 3, y: 1, z: 2, state: 1 }])
+    let one = w.take_news(mut v)
+    assert !v.frames.contains(chunk_key((0, 0)))
+    let body = one[0].body
+    assert same(body.view_of(), block_update(3, 1, 2, 1).view_of())
+
+    w.set([solar.Change { x: 3, y: 1, z: 2, state: 0 }, solar.Change { x: 4, y: 1, z: 2, state: 1 }])
+    // No change, not loaded, not a state.
+    w.set([solar.Change { x: 4, y: 1, z: 2, state: 1 }, solar.Change { x: 400, y: 1, z: 2, state: 1 }, solar.Change { x: 5, y: 1, z: 2, state: 9 }])
+    let two = w.take_news(mut v)
+    let r = std.bytes.Reader.new(two[0].body.view_of())
+    assert read_varint(mut r)? == vascular.ID_OUT_PLAY_SECTION_BLOCKS_UPDATE.to_u64()
+    // Section 0, 0, 0.
+    assert read_u64(mut r)? == 0
+    assert read_varint(mut r)? == 2
+    assert read_varint(mut r)? == 0x321
+    assert read_varint(mut r)? == (1 << 12) | 0x421
+    let blocks: u64 = 0
+    for n in two { if !n.edge { blocks += 1 } }
+    assert blocks == 1
+    assert w.take_news(mut v).is_empty()
+}
+
+test "far chunks are dropped, edited ones stay" {
+    let w = small_world()?
+    let v = View.new()
+    w.set([solar.Change { x: 3, y: 1, z: 2, state: 1 }])
+    w.forget_far(mut v, [(1, 0)])
+    assert w.columns.len() == 9
+    w.forget_far(mut v, [(100, 0)])
+    assert w.columns.len() == 1
+    assert w.block(3, 1, 2) == .Some(1)
+}

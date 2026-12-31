@@ -744,6 +744,23 @@ pub fn Solar.set_blocks(mut w: Solar, changes: [Change]) -> u64 {
     accepted
 }
 
+// Blocks of a loaded chunk in y, z, x order.
+pub fn Solar.blocks(w: Solar, cx: i32, cz: i32) -> Option<view Vec<u16>> {
+    let .Some(slot) = w.slot(cx, cz) else {
+        return .None
+    }
+    .Some(w.chunks[slot].states)
+}
+
+// Block state at a position, .None when unloaded or outside the world.
+pub fn Solar.block(w: Solar, x: i32, y: i32, z: i32) -> Option<u16> {
+    let cell = w.locate(x, y, z)
+    if cell == NONE {
+        return .None
+    }
+    .Some(w.state(cell).to_u16())
+}
+
 // Stored light at a position, .None when unloaded or outside the world.
 pub fn Solar.light(w: Solar, layer: u64, x: i32, y: i32, z: i32) -> Option<u8> {
     let cell = w.locate(x, y, z)

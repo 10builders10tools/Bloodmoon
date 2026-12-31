@@ -122,12 +122,12 @@ test "JSON becomes network NBT" {
 fn test_assets() -> Assets {
     let ids = Ids {
         in_intention: 0, in_status_request: 0, in_ping_request: 1, in_hello: 0, in_login_acknowledged: 3,
-        in_select_known_packs: 7, in_finish_configuration: 3, in_keep_alive: 28, in_move_pos: 30, in_move_pos_rot: 31,
+        in_select_known_packs: 7, in_finish_configuration: 3, in_keep_alive: 28, in_move_pos: 30, in_move_pos_rot: 31, in_move_rot: 32,
         status_response: 0, pong_response: 1, login_disconnect: 0, login_finished: 2, setup_compression: 3,
         config_custom_payload: 1, config_disconnect: 2, finish_configuration: 3, registry_data: 7,
         update_enabled_features: 13, update_tags: 14, select_known_packs: 15, play_disconnect: 33, play_login: 51,
         player_position: 74, game_event: 40, chunk_cache_center: 97, chunk_batch_start: 13, chunk_batch_finished: 12,
-        level_chunk: 47, forget_chunk: 39, play_keep_alive: 46, player_abilities: 68,
+        forget_chunk: 39, play_keep_alive: 46, player_abilities: 68,
     }
     Assets { ids, protocol: 779, version: "26.4.1", config: std.bytes.Bytes.new(), dimension_type: 0, biomes: Map.new(), spawn: (0.5, 64.0, 0.5) }
 }
@@ -189,7 +189,7 @@ test "login, configuration and join" {
     }
     assert c.chunks.len() == 289
     // Three chunks east: three columns leave the view and three come in.
-    c.x = 48.5
+    c.pose.x = 48.5
     for _ in 0..8 {
         tick(mut c, assets, mut v, 3)
         build_all(mut v)

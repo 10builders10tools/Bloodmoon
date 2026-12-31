@@ -1,0 +1,222 @@
+/// What a player does in the world. Packets become actions when they arrive and happen in the
+/// next tick, in the order they came.
+namespace server
+
+/// Actions one player may have waiting; a tick's worth never comes close.
+const MAX_ACTIONS: u64 = 8192
+/// Vanilla's creative reach plus the slack the server allows.
+const REACH: f64 = 6.0
+const EYES: f64 = 1.62
+const SNEAKING_EYES: f64 = 1.27
+const HALF_WIDTH: f64 = 0.3
+const HEIGHT_STANDING: f64 = 1.8
+const HEIGHT_SNEAKING: f64 = 1.5
+const HOTBAR: u64 = 36
+const OFFHAND: u64 = 45
+/// Slots of the player's own window.
+const WINDOW: u64 = 46
+const SNEAK_FLAG: i8 = 32
+
+pub struct Pose {
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+    sneaking: bool,
+}
+
+pub enum Action {
+    Dig { status: i32, position: i64 },
+    Place { hand: i32, position: i64, face: i32, cursor: [f32; 3], pose: Pose },
+    Hold { slot: u64 },
+    Creative { slot: u64, item: vascular.Slot },
+    Pick { position: i64 },
+}
+
+/// Turns a play packet into an action. `false` when it is none.
+pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails { Bad } {
+    let action = try {
+        if id == vascular.ID_IN_PLAY_PLAYER_ACTION {
+            let p = vascular.PlayerAction.get(mut r)?
+            acknowledge(mut c, p.sequence)?
+            Action.Dig { status: p.status, position: p.position }
+        } else if id == vascular.ID_IN_PLAY_USE_ITEM_ON {
+            let p = vascular.UseItemOn.get(mut r)?
+            acknowledge(mut c, p.sequence)?
+            Action.Place { hand: p.hand, position: p.position, face: p.face, cursor: [p.cursor_x, p.cursor_y, p.cursor_z], pose: c.pose.clone() }
+        } else if id == vascular.ID_IN_PLAY_USE_ITEM {
+            acknowledge(mut c, vascular.UseItem.get(mut r)?.sequence)?
+            return true
+        } else if id == vascular.ID_IN_PLAY_SET_CARRIED_ITEM {
+            let slot = vascular.CarriedItem.get(mut r)?.slot
+            if slot < 0 || slot > 8 { fail Bad { why: "bad hotbar slot" } }
+            Action.Hold { slot: slot.to_u64() }
+        } else if id == vascular.ID_IN_PLAY_SET_CREATIVE_MODE_SLOT {
+            let p = vascular.CreativeSlot.get(mut r)?
+            Action.Creative { slot: p.slot.to_u64(), item: p.item.slot.clone() }
+        } else if id == vascular.ID_IN_PLAY_PICK_ITEM_FROM_BLOCK {
+            Action.Pick { position: vascular.PickBlock.get(mut r)?.position }
+        } else if id == vascular.ID_IN_PLAY_PLAYER_INPUT {
+            c.pose.sneaking = (vascular.PlayerInput.get(mut r)?.flags & SNEAK_FLAG) != 0
+            return true
+        } else {
+            return false
+        }
+    } catch {
+        Bad { why } => fail Bad { why }
+        _ => fail Bad { why: "malformed packet" }
+    }
+    if c.actions.len() == MAX_ACTIONS { fail Bad { why: "too many packets" } }
+    c.actions.push(move action)
+    true
+}
+
+fn acknowledge(mut c: Conn, sequence: i32) fails { Bad } {
+    if sequence < 0 { fail Bad { why: "bad sequence" } }
+    c.acknowledged = std.num.max(c.acknowledged, sequence)
+}
+
+fn beside(at: (i32, i32, i32), face: i32) -> (i32, i32, i32) {
+    let (x, y, z) = at
+    if face == 0 { (x, y - 1, z) }
+    else if face == 1 { (x, y + 1, z) }
+    else if face == 2 { (x, y, z - 1) }
+    else if face == 3 { (x, y, z + 1) }
+    else if face == 4 { (x - 1, y, z) }
+    else { (x + 1, y, z) }
+}
+
+fn gap(v: f64, low: f64) -> f64 {
+    if v < low { low - v } else if v > low + 1.0 { v - low - 1.0 } else { 0.0 }
+}
+
+/// Whether the player's eyes are near enough to the block.
+fn in_reach(p: Pose, at: (i32, i32, i32)) -> bool {
+    let dx = gap(p.x, at.0.to_f64())
+    let dy = gap(p.y + (if p.sneaking { SNEAKING_EYES } else { EYES }), at.1.to_f64())
+    let dz = gap(p.z, at.2.to_f64())
+    dx * dx + dy * dy + dz * dz < REACH * REACH
+}
+
+/// Whether a block's collision shape would overlap a player.
+fn World.hits(w: World, state: u16, at: (i32, i32, i32), p: Pose) -> bool {
+    let shape = w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()]
+    let height = if p.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+    // Touching is no overlap.
+    let slack = 0.0000001
+    for id in shape {
+        let b = w.data.shapes[id.to_u64()]
+        if at.0.to_f64() + b.max_x > p.x - HALF_WIDTH + slack && at.0.to_f64() + b.min_x < p.x + HALF_WIDTH - slack
+            && at.1.to_f64() + b.max_y > p.y + slack && at.1.to_f64() + b.min_y < p.y + height - slack
+            && at.2.to_f64() + b.max_z > p.z - HALF_WIDTH + slack && at.2.to_f64() + b.min_z < p.z + HALF_WIDTH - slack {
+            return true
+        }
+    }
+    false
+}
+
+fn World.has_flag(w: World, state: u16, flag: u16) -> bool { (w.data.states[state.to_u64()].flags & flag) != 0 }
+
+/// Tells one player what is really there, after a click that may have changed nothing.
+fn correct(mut c: Conn, w: World, at: (i32, i32, i32)) {
+    if w.block(at.0, at.1, at.2) is .Some(state) { send(mut c, block_update(at.0, at.1, at.2, state)) }
+}
+
+fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
+    // Creative players break on the first hit.
+    if status != 0 || !in_reach(c.pose, at) { return }
+    if w.block(at.0, at.1, at.2) is .Some(state) {
+        if !w.has_flag(state, bloodmoon_data.FLAG_AIR) {
+            w.set([solar.Change { x: at.0, y: at.1, z: at.2, state: 0 }])
+            w.show_break(at.0, at.1, at.2, state, c.entity)
+        }
+    }
+    correct(mut c, w, at)
+}
+
+fn held(c: Conn, hand: i32) -> u64 {
+    let slot = if hand == 0 { HOTBAR + c.held } else { OFFHAND }
+    let stack = c.slots[slot]
+    if stack.count <= 0 || stack.item < 0 { 0 } else { stack.item.to_u64() }
+}
+
+fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i32, players: Vec<Pose>) {
+    if face < 0 || face > 5 || !in_reach(c.pose, clicked) { return }
+    let next = beside(clicked, face)
+    let item = held(c, hand)
+    if w.block(clicked.0, clicked.1, clicked.2) is .Some(there) {
+        let at = if w.has_flag(there, bloodmoon_data.FLAG_REPLACEABLE) { clicked } else { next }
+        let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
+        if block != bloodmoon_data.NONE && block != 0 {
+            if w.block(at.0, at.1, at.2) is .Some(old) {
+                let state = w.data.blocks[block.to_u64()].default_state
+                let blocked = false
+                for p in players { blocked = blocked || w.hits(state, at, p) }
+                if !blocked && w.has_flag(old, bloodmoon_data.FLAG_REPLACEABLE) {
+                    w.set([solar.Change { x: at.0, y: at.1, z: at.2, state }])
+                }
+            }
+        }
+    }
+    correct(mut c, w, clicked)
+    correct(mut c, w, next)
+}
+
+/// Tells the client one slot of its own window.
+fn send_slot(mut c: Conn, slot: u64) {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_CONTAINER_SET_SLOT)
+    vascular.put_var(mut body, 0)
+    vascular.put_var(mut body, 0)
+    vascular.put_i16(mut body, slot.to_i16())
+    c.slots[slot].put(mut body)
+    send(mut c, body)
+}
+
+/// The middle mouse button: selects the block's item, or puts it in the hand.
+fn pick(mut c: Conn, w: World, at: (i32, i32, i32)) {
+    if !in_reach(c.pose, at) { return }
+    let .Some(state) = w.block(at.0, at.1, at.2) else { return }
+    let item = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].item_id
+    if item == 0 || item == bloodmoon_data.NONE { return }
+    let target = c.held
+    let found = false
+    for i in 0..9u64 {
+        if c.slots[HOTBAR + i].count > 0 && c.slots[HOTBAR + i].item == item.to_i32() && !found {
+            target = i
+            found = true
+        }
+    }
+    c.held = target
+    if !found {
+        c.slots[HOTBAR + target] = vascular.Slot { count: 1, item: item.to_i32(), added: [], removed: [] }
+        send_slot(mut c, HOTBAR + target)
+    }
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_HELD_SLOT)
+    vascular.put_var(mut body, target.to_i32())
+    send(mut c, body)
+}
+
+/// Does everything the player asked for since the last tick. `players` stand in the way of
+/// blocks.
+pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
+    for action in std.mem.take(mut c.actions) {
+        match action {
+            .Dig { status, position } => dig(mut c, mut w, status, unpack_position(position)),
+            .Place { hand, position, face, pose, .. } => {
+                // As the player stood when clicking.
+                let now = c.pose.clone()
+                c.pose = pose.clone()
+                place(mut c, mut w, hand, unpack_position(position), face, players)
+                c.pose = now
+            },
+            .Hold { slot } => { c.held = slot },
+            .Creative { slot, item } => {
+                if slot >= 1 && slot < WINDOW { c.slots[slot] = item.clone() }
+            },
+            .Pick { position } => pick(mut c, w, unpack_position(position)),
+        }
+    }
+}

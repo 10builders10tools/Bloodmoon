@@ -6,6 +6,8 @@ namespace server
 pub const VERSION: str = "0.0.5"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
+/// A server this far behind skips ticks instead of catching up.
+pub const MAX_BEHIND: u64 = 2 * SECOND
 pub const READ_CHUNK: u64 = 65536
 /// How long a closing connection may take to accept its last bytes.
 pub const DRAIN_LIMIT: u64 = 5 * SECOND
@@ -126,7 +128,7 @@ fn read(fd: i32, mut client: Client, assets: Assets, players: u64, now: u64) -> 
     true
 }
 
-fn accept_all(mut clients: Map<i32, Client>, mut poll: std.sys.Poller, listener: std.os.Fd, now: u64) needs { std.sys.Net, std.sys.Poll } {
+fn accept_all(mut clients: Map<i32, Client>, mut poll: std.sys.Poller, listener: std.os.Fd, mut entities: i64, now: u64) needs { std.sys.Net, std.sys.Poll } {
     loop {
         let next: Option<std.os.Fd> = try {
             .Some(std.sys.Net.accept_nonblocking(listener)?)
@@ -146,7 +148,10 @@ fn accept_all(mut clients: Map<i32, Client>, mut poll: std.sys.Poller, listener:
             std.sys.IoError { .. } => false,
         }
         if watched {
-            clients.insert(fd, Client { conn: Conn.new(now), closing_since: .None, watching_write: false })
+            let conn = Conn.new(now)
+            conn.entity = entities
+            entities += 1
+            clients.insert(fd, Client { conn, closing_since: .None, watching_write: false })
         } else {
             close_fd(fd)
         }
@@ -164,6 +169,22 @@ fn playing(clients: Map<i32, Client>) -> u64 {
     n
 }
 
+fn poses(clients: Map<i32, Client>) -> Vec<Pose> {
+    let out: Vec<Pose> = []
+    for fd in clients.keys_view() {
+        if clients.get_view(fd) is .Some(client) {
+            if client.conn.state == .Play && !client.conn.closing { out.push(client.conn.pose.clone()) }
+        }
+    }
+    out
+}
+
+fn centers(clients: Map<i32, Client>) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for p in poses(clients) { out.push((chunk_of(p.x), chunk_of(p.z))) }
+    out
+}
+
 fn fds(clients: Map<i32, Client>) -> Vec<i32> {
     let out: Vec<i32> = []
     for fd in clients.keys_view() { out.push(fd) }
@@ -176,19 +197,22 @@ fn serve(
     mut poll: std.sys.Poller,
     signals: std.sys.SignalWatcher,
     requests: std.sync.Channel<(i64, i64)>,
-    ready_chunks: std.sync.Channel<Ready>,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    made: std.sync.Channel<Made>,
+    mut world: World,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let clients: Map<i32, Client> = Map.new()
     let ready = Vec.with_capacity(std.sys.POLL_BATCH)
-    let ticked: u64 = 0
+    let next = std.perf.now_ns()
+    let ticks: u64 = 0
+    let entities: i64 = 1
     let view = View.new()
     while std.sys.Signals.try_recv(signals)? is .None {
-        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(TICK))?
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(next - std.num.min(next, std.perf.now_ns())))?
         let now = std.perf.now_ns()
         for i in 0..ready.len() {
             let event = ready[i]
             if event.token.raw == LISTENER {
-                accept_all(mut clients, mut poll, listener, now)
+                accept_all(mut clients, mut poll, listener, mut entities, now)
                 continue
             }
             let fd = event.token.raw.to_i32()
@@ -203,11 +227,23 @@ fn serve(
             clients.insert(fd, move client)
             if !alive { drop_client(mut clients, mut poll, fd) }
         }
-        if now - ticked >= TICK {
-            ticked = now
-            while ready_chunks.try_recv() is .Ok(one) { view.add(move one) }
+        let now = std.perf.now_ns()
+        if now >= next {
+            // Catch up after a slow tick, but not after a long stop.
+            next = if now > next + MAX_BEHIND { now + TICK } else { next + TICK }
+            ticks += 1
+            world.load(made, now)
+            let players = poses(clients)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
+                if client.conn.state == .Play && !client.conn.closing { act(mut client.conn, mut world, players) }
+                clients.insert(fd, move client)
+            }
+            let news = world.take_news(mut view)
+            world.serve(mut view, requests)
+            for fd in fds(clients) {
+                let .Some(client) = clients.remove(fd) else { continue }
+                tell(mut client.conn, news)
                 tick(mut client.conn, assets, mut view, now)
                 if client.conn.closing && client.closing_since is .None { client.closing_since = .Some(now) }
                 let alive = flush(fd, mut client, mut poll)
@@ -217,8 +253,7 @@ fn serve(
                 clients.insert(fd, move client)
                 if !alive || done || stuck { drop_client(mut clients, mut poll, fd) }
             }
-            for at in view.wanted { let _ = requests.try_send(at) }
-            view.wanted.clear()
+            if ticks % 20 == 0 { world.forget_far(mut view, centers(clients)) }
         }
     }
     log("stopping")
@@ -235,7 +270,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Sig
     let args = parse_args(std.os.args())?
     let assets = load_assets(args.assets)?
     log("Preparing the world with seed ${args.seed}")
-    let (generator, world) = load_terrain(args.assets, args.data, args.seed, assets.biomes, assets.ids.level_chunk)?
+    let (generator, world) = load_terrain(args.assets, args.data, args.seed, assets.biomes)?
     assets.spawn = generator.spawn()
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
     let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
@@ -253,17 +288,14 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Sig
     }
     log("BloodMoon $VERSION for Minecraft ${assets.version} listening on ${args.bind}:${args.port} (offline mode, no encryption)")
     let requests: std.sync.Channel<(i64, i64)> = std.sync.Channel.new(0)
-    let ready: std.sync.Channel<Ready> = std.sync.Channel.new(0)
+    let made: std.sync.Channel<Made> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move requests)
-    defer std.sync.Channel.release(move ready)
-    // Only the generator thread ever takes it.
-    let world = std.sync.Mutex.new(move world)
-    defer { let _ = std.sync.Mutex.into_inner(move world) }
+    defer std.sync.Channel.release(move made)
     scope {
-        let builder = fork { world.with { mut w => generate(generator, mut w, requests, ready) } }
+        let builder = fork { generate(generator, requests, made) }
         defer std.tasks.Task.join_ok(move builder)
         defer std.sync.Channel.close(requests)
-        serve(assets, listener, mut poll, signals, requests, ready)?
+        serve(assets, listener, mut poll, signals, requests, made, mut world)?
     }
 }
 
