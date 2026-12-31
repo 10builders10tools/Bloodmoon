@@ -79,7 +79,8 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             Action.Command
         } else if id == vascular.ID_IN_PLAY_PUNCH {
             c.swung = .Some(0)
-            return true
+            // In order with the attack it follows, as it restarts the cooldown.
+            Action.Survival { ask: .Punch }
         } else if id == vascular.ID_IN_PLAY_PLAYER_INPUT {
             c.pose.sneaking = (vascular.PlayerInput.get(mut r)?.flags & SNEAK_FLAG) != 0
             return true

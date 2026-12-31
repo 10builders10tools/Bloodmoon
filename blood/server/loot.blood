@@ -26,10 +26,18 @@ pub struct Traits {
     eat: u64,
     /// What is left after eating, empty for nothing.
     leaves: str,
+    /// What it adds to an attack's damage and speed in the main hand.
+    attack_damage: f32,
+    attack_speed: f32,
+    /// Durability one attack costs.
+    per_attack: u64,
+    /// A spear, which attacks in its own way.
+    pierces: bool,
+    knockback_resistance: f32,
 }
 
 fn Traits.plain() -> Traits {
-    Traits { rules: [], tool: false, speed: 1.0, per_block: 1, armor: 0.0, toughness: 0.0, worn: .None, wears: false, eat: 0, leaves: "" }
+    Traits { rules: [], tool: false, speed: 1.0, per_block: 1, armor: 0.0, toughness: 0.0, worn: .None, wears: false, eat: 0, leaves: "", attack_damage: 0.0, attack_speed: 0.0, per_attack: 0, pierces: false, knockback_resistance: 0.0 }
 }
 
 pub struct SurvivalData {
@@ -99,15 +107,26 @@ fn read_traits(parts: std.json.DocNode) -> Traits {
         while list.next(modifiers) is .Some(one) {
             let kind = text_at(one, "type")
             let slot = armor_slot(text_at(one, "slot"))
+            if text_at(one, "slot") == "mainhand" {
+                if kind == "minecraft:attack_damage" { t.attack_damage = float_at(one, "amount", 0.0) }
+                if kind == "minecraft:attack_speed" { t.attack_speed = float_at(one, "amount", 0.0) }
+            }
             if slot is .None { continue }
             if kind == "minecraft:armor" {
                 t.armor = float_at(one, "amount", 0.0)
                 t.worn = slot
+            } else if kind == "minecraft:knockback_resistance" {
+                t.knockback_resistance = float_at(one, "amount", 0.0)
             } else if kind == "minecraft:armor_toughness" {
                 t.toughness = float_at(one, "amount", 0.0)
             }
         }
     }
+    if parts.get("minecraft:weapon") is .Some(weapon) {
+        t.per_attack = 1
+        if weapon.get("item_damage_per_attack") is .Some(n) { t.per_attack = n.as_u64() ?? 1 }
+    }
+    t.pierces = parts.get("minecraft:piercing_weapon") is .Some(_)
     if parts.get("minecraft:equippable") is .Some(e) {
         t.wears = true
         if e.get("damage_on_hurt") is .Some(b) { t.wears = b.as_bool() ?? true }

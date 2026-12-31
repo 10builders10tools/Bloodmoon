@@ -98,6 +98,8 @@ pub struct Conn {
     pose: Pose,
     flying: bool,
     vitals: Vitals,
+    /// Attacks of this tick, applied once every player has acted.
+    blows: Vec<Blow>,
     /// What the player has is with the world already.
     left: bool,
     /// The hand they swung since the last tick.
@@ -151,6 +153,7 @@ pub fn Conn.new(now: u64) -> Conn {
         pose: Pose { x: 0.5, y: 64.0, z: 0.5, yaw: 0.0, pitch: 0.0, sneaking: false },
         flying: false,
         vitals: Vitals.new(),
+        blows: [],
         left: false,
         swung: .None,
         listed: Map.new(),

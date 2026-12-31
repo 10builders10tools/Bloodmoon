@@ -1,0 +1,226 @@
+/// Players hitting players, as vanilla's `Player.attack`.
+namespace server
+
+/// What a client may reach from the eyes to a box: vanilla's range and its allowance for lag.
+const ATTACK_RANGE: f64 = 3.0
+const CREATIVE_ATTACK_RANGE: f64 = 5.0
+const RANGE_ALLOWANCE: f64 = 3.0
+/// Hits of one player in one tick that are looked at.
+const MAX_BLOWS: u64 = 4
+const BASE_ATTACK_SPEED: f32 = 4.0
+/// Vanilla's walking speed, and what sprinting multiplies it by.
+const WALK_SPEED: f64 = 0.1
+const SPRINT_BOOST: f64 = 1.3
+const DEFAULT_KNOCKBACK: f64 = 0.4
+const SWEEP_KNOCKBACK: f64 = 0.4
+const CRIT_ANIMATION: u8 = 4
+const MAGIC_CRIT_ANIMATION: u8 = 5
+const PLAYER_SOUNDS: i32 = 7
+
+/// The attacker's side of one attack, settled when the client sent it.
+@derive(Copy)
+pub struct Blow {
+    target: i32,
+    damage: f32,
+    /// What enchantments add, and what a sweep is worked out from.
+    magic: f32,
+    base: f32,
+    scale: f32,
+    critical: bool,
+    sweeps: bool,
+    /// Extra knockback of a sprint or an enchantment.
+    push: f64,
+    sprinting: bool,
+    yaw: f32,
+}
+
+fn climbs(name: str) -> bool {
+    name == "ladder" || name == "scaffolding" || name == "vine" || name.ends_with("_vines") || name.ends_with("_vines_plant")
+}
+
+fn sharpness(level: u64) -> f32 { if level == 0 { 0.0 } else { 0.5 * level.to_f64().to_f32() + 0.5 } }
+
+/// How charged the next attack is, from 0 to 1.
+pub fn attack_strength(ticks: i32, speed: f32) -> f32 {
+    let delay = 20.0 / std.f32.max(speed, 0.1)
+    std.f32.clamp((ticks.to_f64().to_f32() + 0.5) / delay, 0.0, 1.0)
+}
+
+/// Takes in an attack on the entity `target`.
+pub fn attack(mut c: Conn, w: World, target: i32) {
+    if c.vitals.dead() || c.vitals.grace > 0 || target.to_i64() == c.entity || c.blows.len() >= MAX_BLOWS { return }
+    let weapon = c.bag.held(0)
+    let damage = 1.0f32
+    let speed = BASE_ATTACK_SPEED
+    if !weapon.is_empty() && w.survival.traits.get_view(weapon.item) is .Some(t) {
+        // Spears are jabbed with another packet.
+        if t.pierces { return }
+        damage += t.attack_damage
+        speed += t.attack_speed
+    }
+    let scale = attack_strength(c.vitals.attack_ticks, speed)
+    let magic = scale * sharpness(w.survival.level(weapon, "sharpness"))
+    let base = damage * (0.2 + scale * scale * 0.8)
+    c.vitals.attack_ticks = 0
+    let full = scale > 0.9
+    let lunge = c.vitals.sprinting && full
+    let feet = w.name_at(c.pose.x.floor().to_i32(), c.pose.y.floor().to_i32(), c.pose.z.floor().to_i32())
+    let critical = full && c.vitals.fall > 0.0 && !c.vitals.ground && !climbs(feet) && !w.around(c.pose).water && !c.vitals.sprinting
+    let total = (if critical { base * 1.5 } else { base }) + magic
+    let limit = WALK_SPEED * (if c.vitals.sprinting { SPRINT_BOOST } else { 1.0 }) * 2.5
+    let sweeps = full && !critical && !lunge && c.vitals.ground && c.vitals.step < limit * limit
+        && !weapon.is_empty() && tagged(w.data, "item", "minecraft:swords", weapon.item)
+    let push = w.survival.level(weapon, "knockback").to_f64() / 2.0 + (if lunge { 0.5 } else { 0.0 })
+    c.blows.push(Blow { target, damage: total, magic, base, scale, critical, sweeps, push, sprinting: lunge, yaw: c.pose.yaw })
+}
+
+/// Vanilla's `LivingEntity.knockback` on a velocity: away from the direction `(x, z)`.
+pub fn knock(v: (f64, f64, f64), power: f64, x: f64, z: f64, ground: bool) -> (f64, f64, f64) {
+    let length = std.f64.sqrt(x * x + z * z)
+    if power <= 0.0 || length < 0.000001 { return v }
+    let y = if ground { std.num.min(0.4, v.1 / 2.0 + power) } else { v.1 }
+    (v.0 / 2.0 - x / length * power, y, v.2 / 2.0 - z / length * power)
+}
+
+fn resistance(c: Conn, w: World) -> f64 {
+    let total = 0.0f32
+    for slot in FIRST_ARMOR..inventory.OFFHAND {
+        let s = c.bag.menus[c.bag.top()].stacks[slot].dup()
+        if s.is_empty() { continue }
+        if w.survival.traits.get_view(s.item) is .Some(t) { total += t.knockback_resistance }
+    }
+    1.0 - std.f32.min(total, 1.0).to_f64()
+}
+
+/// Sends the victim flying: their client moves them.
+fn launch(mut c: Conn, v: (f64, f64, f64)) {
+    let body = std.bytes.Bytes.new()
+    let motion = vascular.EntityVelocity { entity_id: c.entity.to_i32(), velocity: vascular.Vec3 { x: v.0, y: v.1, z: v.2 } }
+    motion.encode_out_play_set_entity_motion(mut body)
+    send(mut c, body)
+}
+
+fn World.sound(mut w: World, name: str, x: f64, y: f64, z: f64) {
+    for i in 0..w.data.sounds.len() {
+        if w.data.sounds[i] != name { continue }
+        let body = std.bytes.Bytes.new()
+        let effect = vascular.SoundEffect {
+            sound: vascular.Sound { id: i.to_i64().to_i32(), name: "", range: .None }, category: PLAYER_SOUNDS,
+            x: (x * 8.0).to_i32(), y: (y * 8.0).to_i32(), z: (z * 8.0).to_i32(), volume: 1.0, pitch: 1.0, seed: 0,
+        }
+        effect.encode_out_play_sound(mut body)
+        w.tell_near(x, z, move body, -1)
+        return
+    }
+}
+
+fn animate(mut w: World, c: Conn, action: u8) {
+    let body = std.bytes.Bytes.new()
+    vascular.Animate { entity_id: c.entity.to_i32(), action }.encode_out_play_animate(mut body)
+    w.tell_near(c.pose.x, c.pose.z, move body, -1)
+}
+
+/// Whether the attacker's eyes are near enough to the victim's box.
+fn near_enough(a: Conn, t: Conn) -> bool {
+    let eye = a.pose.y + (if a.pose.sneaking { SNEAKING_EYES } else { EYES })
+    let height = if t.pose.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+    let dx = std.num.max(std.f64.abs(a.pose.x - t.pose.x) - HALF_WIDTH, 0.0)
+    let dy = std.num.max(std.num.max(t.pose.y - eye, eye - t.pose.y - height), 0.0)
+    let dz = std.num.max(std.f64.abs(a.pose.z - t.pose.z) - HALF_WIDTH, 0.0)
+    let range = (if a.vitals.mode == .Creative { CREATIVE_ATTACK_RANGE } else { ATTACK_RANGE }) + RANGE_ALLOWANCE
+    dx * dx + dy * dy + dz * dz < range * range
+}
+
+/// One attack on one player. `true` when it hurt them.
+pub fn strike(mut a: Conn, mut t: Conn, mut w: World, blow: Blow) -> bool {
+    if t.vitals.dead() || !near_enough(a, t) { return false }
+    let (x, y, z) = (a.pose.x, a.pose.y, a.pose.z)
+    if blow.sprinting { w.sound("entity.player.attack.knockback", x, y, z) }
+    let full = t.vitals.cooldown <= 10
+    let ground = t.vitals.ground
+    if !hurt_by(mut t, mut w, .Player, blow.damage, .Some(Killer { entity: a.entity, name: a.name.clone() })) {
+        w.sound("entity.player.attack.nodamage", x, y, z)
+        return false
+    }
+    // Fire aspect: 4 seconds a level.
+    let flames = 80 * w.survival.level(a.bag.held(0), "fire_aspect").to_i64().to_i32()
+    if flames > 0 { t.vitals.fire = std.num.max(t.vitals.fire, flames) }
+    let weight = resistance(t, w)
+    let still: (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let v = if full { knock(still, DEFAULT_KNOCKBACK * weight, a.pose.x - t.pose.x, a.pose.z - t.pose.z, ground) } else { still }
+    let angle = blow.yaw.to_f64() * TURN / 360.0
+    let (sin, cos) = (std.f64.sin(angle), std.f64.cos(angle))
+    if blow.push > 0.0 {
+        v = knock(v, blow.push * weight, sin, -cos, ground)
+        a.vitals.sprinting = false
+    }
+    if full || blow.push > 0.0 { launch(mut t, v) }
+    if blow.critical {
+        w.sound("entity.player.attack.crit", x, y, z)
+        animate(mut w, t, CRIT_ANIMATION)
+    }
+    if !blow.critical && !blow.sweeps {
+        w.sound(if blow.scale > 0.9 { "entity.player.attack.strong" } else { "entity.player.attack.weak" }, x, y, z)
+    }
+    if blow.magic > 0.0 { animate(mut w, t, MAGIC_CRIT_ANIMATION) }
+    let weapon = a.bag.held(0)
+    if !weapon.is_empty() && w.survival.traits.get_view(weapon.item) is .Some(traits) {
+        if traits.per_attack > 0 { wear(mut a, mut w, a.bag.selected(), traits.per_attack) }
+    }
+    a.vitals.exhaust(0.1)
+    true
+}
+
+/// A sword's sweep on another player near the one that was hit. The weapon was not worn yet.
+pub fn sweep(mut a: Conn, mut t: Conn, mut w: World, blow: Blow, around: Pose) {
+    let dx = std.f64.abs(t.pose.x - around.x)
+    let dz = std.f64.abs(t.pose.z - around.z)
+    let dy = t.pose.y - around.y
+    let from = (t.pose.x - a.pose.x, t.pose.y - a.pose.y, t.pose.z - a.pose.z)
+    // The box of the one hit, grown by 1 sideways and a quarter up and down.
+    if dx >= 1.0 + 2.0 * HALF_WIDTH || dz >= 1.0 + 2.0 * HALF_WIDTH || std.f64.abs(dy) >= HEIGHT_STANDING + 0.25 { return }
+    if from.0 * from.0 + from.1 * from.1 + from.2 * from.2 >= 9.0 { return }
+    let weapon = a.bag.held(0)
+    let level = w.survival.level(weapon, "sweeping_edge")
+    let ratio = level.to_f64().to_f32() / (level + 1).to_f64().to_f32()
+    let damage = (1.0 + ratio * blow.base + sharpness(w.survival.level(weapon, "sharpness"))) * blow.scale
+    let ground = t.vitals.ground
+    if !hurt_by(mut t, mut w, .Player, damage, .Some(Killer { entity: a.entity, name: a.name.clone() })) { return }
+    let angle = blow.yaw.to_f64() * TURN / 360.0
+    let still: (f64, f64, f64) = (0.0, 0.0, 0.0)
+    launch(mut t, knock(still, SWEEP_KNOCKBACK * resistance(t, w), std.f64.sin(angle), -std.f64.cos(angle), ground))
+}
+
+fn client_of(clients: Map<i32, Client>, entity: i32) -> Option<i32> {
+    for fd in clients.keys_view() {
+        if clients.get_view(fd) is .Some(one) {
+            if one.conn.state == .Play && !one.conn.closing && one.conn.entity == entity.to_i64() { return .Some(fd) }
+        }
+    }
+    .None
+}
+
+/// Applies the attacks of this tick, now that both sides are at hand.
+pub fn fight(mut clients: Map<i32, Client>, mut w: World) {
+    for fd in fds(clients) {
+        let .Some(attacker) = clients.remove(fd) else { continue }
+        for blow in std.mem.replace(mut attacker.conn.blows, []) {
+            let .Some(other) = client_of(clients, blow.target) else { continue }
+            let .Some(victim) = clients.remove(other) else { continue }
+            let at = victim.conn.pose.clone()
+            // The sweep comes before the weapon's wear in vanilla, so a breaking sword still sweeps.
+            let held = attacker.conn.bag.held(0)
+            let hit = strike(mut attacker.conn, mut victim.conn, mut w, blow)
+            clients.insert(other, move victim)
+            if !hit || !blow.sweeps { continue }
+            w.sound("entity.player.attack.sweep", attacker.conn.pose.x, attacker.conn.pose.y, attacker.conn.pose.z)
+            for near in fds(clients) {
+                if near == other { continue }
+                let .Some(one) = clients.remove(near) else { continue }
+                if one.conn.state == .Play && !held.is_empty() { sweep(mut attacker.conn, mut one.conn, mut w, blow, at) }
+                clients.insert(near, move one)
+            }
+        }
+        clients.insert(fd, move attacker)
+    }
+}
