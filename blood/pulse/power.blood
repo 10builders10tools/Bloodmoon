@@ -1,0 +1,104 @@
+/// Who gives power to what: vanilla's `SignalGetter` and each source's signals.
+namespace pulse
+
+// `dust` is false while a wire asks, which then hears no other wire this way.
+
+fn Engine.emits(e: Engine, state: u16, dir: u8) -> bool {
+    match e.what(state) {
+        .Wire | .Torch | .WallTorch | .RedstoneBlock | .Lever | .Button | .Plate | .WeightedPlate | .DetectorRail
+        | .Target | .Daylight | .Hook | .Sculk | .Comparator | .TrappedChest => true,
+        .Repeater => e.rules.facing(state) == dir || e.rules.facing(state) == placing.opposite(dir),
+        .Observer => e.rules.facing(state) == dir,
+        _ => false,
+    }
+}
+
+fn Engine.powered(e: Engine, state: u16) -> bool { e.rules.is(state, placing.P_POWERED) }
+
+fn Engine.power_of(e: Engine, state: u16) -> u8 {
+    let v = e.rules.get(state, placing.P_POWER)
+    if v == placing.MISSING { 0 } else { v }
+}
+
+/// Vanilla `getSignal` of the block itself; `dir` points from the asker to it, reversed.
+fn Engine.weak<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, dir: u8, dust: bool) -> u8 {
+    match e.what(state) {
+        .Wire => if dust { e.wire_signal(l, p, state, dir) } else { 0 },
+        .RedstoneBlock => 15,
+        .Repeater | .Observer => if e.powered(state) && e.rules.facing(state) == dir { 15 } else { 0 },
+        .Comparator => {
+            if e.powered(state) && e.rules.facing(state) == dir { e.compared.lookup(placing.key(p)) ?? 0 } else { 0 }
+        },
+        .Torch => if e.rules.is(state, placing.P_LIT) && dir != placing.UP { 15 } else { 0 },
+        .WallTorch => if e.rules.is(state, placing.P_LIT) && dir != e.rules.facing(state) { 15 } else { 0 },
+        .Lever | .Button | .Plate | .DetectorRail | .Hook => if e.powered(state) { 15 } else { 0 },
+        .WeightedPlate | .Target | .Daylight | .Sculk => e.power_of(state),
+        .TrappedChest => std.num.min(level_viewers<L>(l, p), 15u64).to_u8(),
+        _ => 0,
+    }
+}
+
+/// Vanilla `getDirectSignal`: what passes through a solid block.
+fn Engine.direct<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, dir: u8, dust: bool) -> u8 {
+    let through = match e.what(state) {
+        .Wire | .Repeater | .Comparator | .Observer => true,
+        .Torch | .WallTorch => dir == placing.DOWN,
+        .Lever | .Button => e.attach_dir(state) == dir,
+        .Plate | .WeightedPlate | .DetectorRail | .Sculk | .TrappedChest => dir == placing.UP,
+        .Hook => e.rules.facing(state) == dir,
+        _ => false,
+    }
+    if through { e.weak(l, p, state, dir, dust) } else { 0 }
+}
+
+fn level_viewers<L: Level>(level: L, p: placing.Pos) -> u64 {
+    level.viewers(p.x, p.y, p.z)
+}
+
+/// Which way a lever or button points away from what holds it.
+fn Engine.attach_dir(e: Engine, state: u16) -> u8 {
+    let face = e.rules.get(state, placing.P_FACE)
+    if face == placing.V_FLOOR {
+        placing.UP
+    } else if face == placing.V_CEILING {
+        placing.DOWN
+    } else {
+        e.rules.facing(state)
+    }
+}
+
+fn Engine.solid(e: Engine, state: u16) -> bool { e.rules.flag(state, bloodmoon_data.FLAG_SOLID_BLOCK) }
+
+fn Engine.direct_to<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, dust: bool) -> u8 {
+    let best: u8 = 0
+    for d in 0..6 {
+        let n = p.to(d.to_u8())
+        best = std.num.max(best, e.direct(l, n, e.get(l, n), d.to_u8(), dust))
+        if best >= 15 { break }
+    }
+    best
+}
+
+fn Engine.signal<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, dir: u8, dust: bool) -> u8 {
+    let state = e.get(l, p)
+    let weak = e.weak(l, p, state, dir, dust)
+    if e.solid(state) { std.num.max(weak, e.direct_to(l, p, dust)) } else { weak }
+}
+
+/// Vanilla `hasNeighborSignal`.
+fn Engine.receives<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    for d in 0..6 {
+        if e.signal(l, p.to(d.to_u8()), d.to_u8(), true) > 0 { return true }
+    }
+    false
+}
+
+/// Vanilla `getBestNeighborSignal`.
+fn Engine.best_signal<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, dust: bool) -> u8 {
+    let best: u8 = 0
+    for d in 0..6 {
+        best = std.num.max(best, e.signal(l, p.to(d.to_u8()), d.to_u8(), dust))
+        if best >= 15 { return 15 }
+    }
+    best
+}

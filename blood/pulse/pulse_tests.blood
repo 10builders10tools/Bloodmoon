@@ -1,0 +1,727 @@
+namespace pulse
+
+// Small worlds built by hand: stone at y 0, air above unless set.
+struct Bed {
+    game: bloodmoon_data.Game
+    engine: Engine
+    cells: Map<u64, u16>
+    filled: Map<u64, u8>
+    /// Chunks that are not loaded.
+    gone: Set<u64>
+    out: Vec<Out>
+    ground: u16
+}
+
+@derive(Copy)
+struct Flat {
+    cells: view Map<u64, u16>
+    filled: view Map<u64, u8>
+    gone: view Set<u64>
+    ground: u16
+}
+
+impl Level for Flat {
+    fn state(level: Flat, x: i32, y: i32, z: i32) -> Option<u16> {
+        if level.gone.contains(chunk_key(x, z)) { return .None }
+        .Some(level.cells.lookup(placing.key(placing.Pos { x, y, z })) ?? (if y == 0 { level.ground } else { 0 }))
+    }
+    fn contents(level: Flat, x: i32, y: i32, z: i32) -> u8 {
+        level.filled.lookup(placing.key(placing.Pos { x, y, z })) ?? 0
+    }
+    fn viewers(level: Flat, x: i32, y: i32, z: i32) -> u64 { 0 }
+}
+
+priv fn bed() -> Bed needs { std.sys.Fs } fails { bloodmoon_data.Bad, std.sys.IoError } {
+    let data = bloodmoon_data.generate("../assets")?
+    let engine = Engine.new(data)
+    let game = bloodmoon_data.decode(bloodmoon_data.encode(data))?
+    let ground = game.data.blocks[(game.block_id("stone") ?? 0).to_u64()].default_state
+    Bed { game, engine, cells: Map.new(), filled: Map.new(), gone: Set.new(), out: [], ground }
+}
+
+priv fn Bed.of(b: Bed, name: str) -> u16 {
+    b.game.data.blocks[(b.game.block_id(name) ?? 0).to_u64()].default_state
+}
+
+priv fn at(x: i32, y: i32, z: i32) -> placing.Pos { placing.Pos { x, y, z } }
+
+priv fn Bed.get(b: Bed, p: placing.Pos) -> u16 {
+    b.cells.lookup(placing.key(p)) ?? (if p.y == 0 { b.of("stone") } else { 0 })
+}
+
+priv fn Bed.is(b: Bed, p: placing.Pos, name: str) -> bool {
+    b.engine.rules.block(b.get(p)) == b.engine.rules.block(b.of(name))
+}
+
+priv fn Bed.on(b: Bed, p: placing.Pos, key: u64) -> bool { b.engine.rules.is(b.get(p), key) }
+
+priv fn Bed.power(b: Bed, p: placing.Pos) -> u8 { b.engine.power_of(b.get(p)) }
+
+priv fn Bed.apply(mut b: Bed) {
+    for w in b.engine.take_writes() {
+        b.cells.insert(placing.key(at(w.x, w.y, w.z)), w.state)
+    }
+    for o in std.mem.take(mut b.engine.out) { b.out.push(o) }
+}
+
+/// Puts a block and tells its neighbours.
+priv fn Bed.put(mut b: Bed, p: placing.Pos, state: u16) {
+    let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+    let _ = b.engine.set(flat, p, state, UPDATE_ALL)
+    b.apply()
+}
+
+priv fn Bed.lay(mut b: Bed, p: placing.Pos, name: str) {
+    b.put(p, b.of(name))
+}
+
+priv fn Bed.clear(mut b: Bed, p: placing.Pos) { b.put(p, 0) }
+
+priv fn Bed.facing(mut b: Bed, p: placing.Pos, name: str, dir: u8) {
+    b.put(p, b.engine.rules.face_to(b.of(name), dir))
+}
+
+priv fn Bed.run(mut b: Bed, ticks: u64) {
+    for _ in 0..ticks {
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.scheduled_ticks(flat)
+        b.apply()
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.block_events(flat)
+        b.apply()
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.move_tick(flat)
+        b.apply()
+    }
+}
+
+test "dust loses one level a block and goes out with its source" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        for x in 0..18 { b.lay(at(x.to_i32(), 1, 0), "redstone_wire") }
+        b.lay(at(-1, 1, 0), "redstone_block")
+        for x in 0..18 { assert b.power(at(x.to_i32(), 1, 0)) == (if x < 15 { (15 - x).to_u8() } else { 0 }) }
+        b.clear(at(-1, 1, 0))
+        for x in 0..18 { assert b.power(at(x.to_i32(), 1, 0)) == 0 }
+    }
+}
+
+test "dust crosses a chunk edge and stops at a chunk that is not loaded" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        for x in 12..20 { b.lay(at(x.to_i32(), 1, 0), "redstone_wire") }
+        b.lay(at(11, 1, 0), "redstone_block")
+        assert b.power(at(19, 1, 0)) == 8
+        let _ = b.gone.insert(chunk_key(16, 0))
+        b.clear(at(11, 1, 0))
+        assert b.power(at(15, 1, 0)) == 0
+        // nothing is written where nothing is loaded
+        assert b.power(at(19, 1, 0)) == 8
+    }
+}
+
+test "a repeater passes a signal after its delay" {
+    provide { std.sys.Host } {
+        for delay in 1..5 {
+            let b = bed()?
+            let p = at(0, 1, 0)
+            b.put(p, b.engine.rules.with(b.engine.rules.face_to(b.of("repeater"), placing.WEST), placing.P_DELAY, delay.to_u8()))
+            b.lay(at(1, 1, 0), "redstone_wire")
+            b.lay(at(-1, 1, 0), "redstone_block")
+            b.run(delay * 2 - 1)
+            assert b.power(at(1, 1, 0)) == 0
+            b.run(1)
+            assert b.on(p, placing.P_POWERED) && b.power(at(1, 1, 0)) == 15
+            b.clear(at(-1, 1, 0))
+            b.run(delay * 2 - 1)
+            assert b.on(p, placing.P_POWERED)
+            b.run(1)
+            assert !b.on(p, placing.P_POWERED) && b.power(at(1, 1, 0)) == 0
+        }
+    }
+}
+
+test "ticks of one game tick run by priority, then in the order asked for" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        let torch = b.engine.rules.block(b.of("redstone_torch"))
+        b.engine.schedule(at(1, 1, 0), torch, 1, NORMAL)
+        b.engine.schedule(at(2, 1, 0), torch, 1, HIGH)
+        b.engine.schedule(at(3, 1, 0), torch, 1, NORMAL)
+        b.engine.schedule(at(4, 1, 0), torch, 1, EXTREMELY_HIGH)
+        // a second request for the same block changes nothing
+        b.engine.schedule(at(1, 1, 0), torch, 5, EXTREMELY_HIGH)
+        let list = b.engine.ticks.lookup(1) ?? []
+        assert list.len() == 4 && b.engine.has_tick(at(1, 1, 0), torch)
+        // unlit torches light up as their ticks run, so the writes show the order
+        let unlit = b.engine.rules.with_bool(b.of("redstone_torch"), placing.P_LIT, false)
+        for x in 1..5 { b.cells.insert(placing.key(at(x.to_i32(), 1, 0)), unlit) }
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.scheduled_ticks(flat)
+        let order: Vec<i32> = []
+        for w in b.engine.take_writes() { order.push(w.x) }
+        assert order.len() == 4 && order[0] == 4 && order[1] == 2 && order[2] == 1 && order[3] == 3
+    }
+}
+
+test "a tick waits while its chunk is not loaded" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "redstone_torch")
+        b.lay(at(0, 0, 0), "redstone_block")
+        let _ = b.gone.insert(chunk_key(0, 0))
+        b.run(10)
+        assert b.on(at(0, 1, 0), placing.P_LIT)
+        let _ = b.gone.remove(chunk_key(0, 0))
+        b.run(1)
+        assert !b.on(at(0, 1, 0), placing.P_LIT)
+    }
+}
+
+test "a torch in a loop burns out" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(2, 2, 2), "stone")
+        b.lay(at(3, 3, 2), "stone")
+        b.lay(at(2, 3, 2), "redstone_wire")
+        let torch = at(3, 2, 2)
+        b.facing(torch, "redstone_wall_torch", placing.EAST)
+        b.run(45)
+        for _ in 0..12 {
+            assert !b.on(torch, placing.P_LIT)
+            b.run(1)
+        }
+    }
+}
+
+test "a comparator reads what a container holds" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        let p = at(1, 1, 0)
+        b.lay(at(0, 1, 0), "hopper")
+        b.filled.insert(placing.key(at(0, 1, 0)), 5)
+        b.facing(p, "comparator", placing.WEST)
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.output_changed(flat, at(0, 1, 0), 0)
+        b.apply()
+        b.run(2)
+        assert (b.engine.compared.lookup(placing.key(p)) ?? 0) == 5 && b.on(p, placing.P_POWERED)
+    }
+}
+
+priv fn Bed.use(mut b: Bed, p: placing.Pos) -> bool {
+    let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+    let used = b.engine.use_block(flat, p, 0.0)
+    b.apply()
+    used
+}
+
+priv fn Bed.place(mut b: Bed, name: str, x: i32, y: i32, z: i32) -> bool {
+    let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+    let block = b.game.block_id(name) ?? 0
+    let c = placing.Context { block, x, y, z, face: placing.UP, cursor_x: 0.5, cursor_y: 1.0, cursor_z: 0.5, yaw: 0.0, pitch: 45.0, sneaking: false }
+    let .Some(one) = b.engine.placement(flat, c) else { return false }
+    b.engine.place(flat, one)
+    b.apply()
+    true
+}
+
+priv fn Bed.stand(mut b: Bed, bodies: Vec<Body>) {
+    let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+    b.engine.entities(flat, bodies)
+    b.apply()
+}
+
+test "a lever works a lamp through dust, which stays on four ticks" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        assert b.place("lever", 0, 0, 0)
+        for x in 1..4 { b.lay(at(x.to_i32(), 1, 0), "redstone_wire") }
+        b.lay(at(4, 1, 0), "redstone_lamp")
+        assert b.use(at(0, 1, 0))
+        assert b.on(at(4, 1, 0), placing.P_LIT)
+        assert b.use(at(0, 1, 0))
+        b.run(3)
+        assert b.on(at(4, 1, 0), placing.P_LIT)
+        b.run(1)
+        assert !b.on(at(4, 1, 0), placing.P_LIT)
+    }
+}
+
+test "buttons come back out after their own time" {
+    provide { std.sys.Host } {
+        for (name, ticks) in [("stone_button", 20u64), ("oak_button", 30u64)] {
+            let b = bed()?
+            assert b.place(name, 0, 0, 0)
+            assert b.use(at(0, 1, 0))
+            b.run(ticks - 1)
+            assert b.on(at(0, 1, 0), placing.P_POWERED)
+            b.run(1)
+            assert !b.on(at(0, 1, 0), placing.P_POWERED)
+        }
+    }
+}
+
+test "a plate holds while a player stands on it" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        assert b.place("stone_pressure_plate", 0, 0, 0)
+        b.stand([Body { x: 0.5, y: 1.0, z: 0.5 }])
+        assert b.on(at(0, 1, 0), placing.P_POWERED)
+        b.run(50)
+        assert b.on(at(0, 1, 0), placing.P_POWERED)
+        b.stand([])
+        b.run(21)
+        assert !b.on(at(0, 1, 0), placing.P_POWERED)
+    }
+}
+
+test "both halves of a door follow power, a click and breaking" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        assert b.place("oak_door", 0, 0, 0)
+        assert b.is(at(0, 2, 0), "oak_door")
+        b.lay(at(1, 1, 0), "redstone_block")
+        assert b.on(at(0, 1, 0), placing.P_OPEN) && b.on(at(0, 2, 0), placing.P_OPEN) && b.on(at(0, 2, 0), placing.P_POWERED)
+        b.clear(at(1, 1, 0))
+        assert !b.on(at(0, 1, 0), placing.P_OPEN) && !b.on(at(0, 2, 0), placing.P_OPEN)
+        assert b.use(at(0, 2, 0)) && b.on(at(0, 1, 0), placing.P_OPEN)
+        assert b.place("iron_door", 5, 0, 0) && !b.use(at(5, 1, 0))
+        b.clear(at(0, 1, 0))
+        assert b.is(at(0, 2, 0), "air")
+    }
+}
+
+test "trapdoors and hoppers follow power, a dropper also from above" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "oak_trapdoor")
+        b.lay(at(4, 1, 0), "hopper")
+        b.lay(at(0, 1, 1), "redstone_block")
+        b.lay(at(4, 1, 1), "redstone_block")
+        assert b.on(at(0, 1, 0), placing.P_OPEN) && !b.on(at(4, 1, 0), placing.P_ENABLED)
+        b.clear(at(4, 1, 1))
+        assert b.on(at(4, 1, 0), placing.P_ENABLED)
+        b.lay(at(8, 1, 0), "dropper")
+        b.lay(at(9, 2, 0), "redstone_block")
+        assert !b.on(at(8, 1, 0), placing.P_TRIGGERED)
+        b.lay(at(8, 1, 1), "stone")
+        assert b.on(at(8, 1, 0), placing.P_TRIGGERED)
+    }
+}
+
+test "an observer pulses for two ticks after what it watches changes" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.facing(at(1, 1, 0), "observer", placing.WEST)
+        b.run(4)
+        b.lay(at(0, 1, 0), "stone")
+        b.run(1)
+        assert !b.on(at(1, 1, 0), placing.P_POWERED)
+        b.run(1)
+        assert b.on(at(1, 1, 0), placing.P_POWERED)
+        b.run(2)
+        assert !b.on(at(1, 1, 0), placing.P_POWERED)
+    }
+}
+
+test "a note block plays on a rising edge when air is above" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "note_block")
+        b.lay(at(1, 1, 0), "redstone_block")
+        b.run(1)
+        assert b.out.len() == 1
+        b.clear(at(1, 1, 0))
+        b.lay(at(0, 2, 0), "stone")
+        b.lay(at(1, 1, 0), "redstone_block")
+        b.run(1)
+        assert b.out.len() == 1
+    }
+}
+
+/// A piston at x 0 facing east with a row of gold in front, then powered from the side.
+priv fn Bed.row(mut b: Bed, name: str, length: i32) {
+    b.facing(at(0, 2, 0), name, placing.EAST)
+    for x in 1..length + 1 { b.lay(at(x, 2, 0), "gold_block") }
+    b.lay(at(0, 2, -1), "redstone_block")
+}
+
+test "a piston pushes twelve blocks and no more" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.row("piston", 12)
+        b.run(5)
+        assert b.is(at(1, 2, 0), "piston_head") && b.is(at(13, 2, 0), "gold_block")
+        let b = bed()?
+        b.row("piston", 13)
+        b.run(5)
+        assert b.is(at(1, 2, 0), "gold_block") && !b.on(at(0, 2, 0), placing.P_EXTENDED)
+    }
+}
+
+test "a moving block arrives on the third tick and a sticky piston takes it back" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.row("sticky_piston", 1)
+        b.run(1)
+        assert b.is(at(2, 2, 0), "moving_piston") && b.engine.moving.len() == 2
+        b.run(1)
+        assert b.is(at(2, 2, 0), "moving_piston")
+        b.run(1)
+        assert b.is(at(2, 2, 0), "gold_block") && b.is(at(1, 2, 0), "piston_head") && b.engine.moving.len() == 0
+        b.clear(at(0, 2, -1))
+        b.run(4)
+        assert b.is(at(1, 2, 0), "gold_block") && b.is(at(2, 2, 0), "air") && !b.on(at(0, 2, 0), placing.P_EXTENDED)
+    }
+}
+
+test "a piston does not move what cannot move or push into an unloaded chunk" {
+    provide { std.sys.Host } {
+        for block in ["obsidian", "anvil", "chest", "lodestone", "bedrock"] {
+            let b = bed()?
+            b.facing(at(0, 2, 0), "piston", placing.EAST)
+            b.lay(at(1, 2, 0), block)
+            b.lay(at(0, 2, -1), "redstone_block")
+            b.run(3)
+            assert b.is(at(1, 2, 0), block)
+        }
+        let b = bed()?
+        let _ = b.gone.insert(chunk_key(16, 0))
+        b.facing(at(14, 2, 0), "piston", placing.EAST)
+        b.lay(at(15, 2, 0), "gold_block")
+        b.lay(at(14, 2, -1), "redstone_block")
+        b.run(3)
+        assert b.is(at(15, 2, 0), "gold_block") && !b.on(at(14, 2, 0), placing.P_EXTENDED)
+    }
+}
+
+test "slime drags what sticks to it but not honey" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(1, 3, 0), "slime_block")
+        b.lay(at(1, 4, 0), "gold_block")
+        b.lay(at(1, 3, 1), "honey_block")
+        b.lay(at(2, 3, 0), "iron_block")
+        b.facing(at(0, 3, 0), "sticky_piston", placing.EAST)
+        b.lay(at(0, 3, -1), "redstone_block")
+        b.run(5)
+        assert b.is(at(2, 3, 0), "slime_block") && b.is(at(2, 4, 0), "gold_block")
+        assert b.is(at(3, 3, 0), "iron_block") && b.is(at(1, 3, 1), "honey_block")
+        b.clear(at(0, 3, -1))
+        b.run(5)
+        assert b.is(at(1, 3, 0), "slime_block") && b.is(at(1, 4, 0), "gold_block") && b.is(at(2, 3, 0), "iron_block")
+    }
+}
+
+test "a flying machine flies to the obsidian" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(10, 2, 2), "obsidian")
+        for p in [at(2, 2, 2), at(2, 2, 3), at(3, 2, 3), at(4, 2, 2)] { b.lay(p, "slime_block") }
+        b.facing(at(3, 2, 2), "sticky_piston", placing.EAST)
+        b.facing(at(2, 3, 2), "observer", placing.UP)
+        b.facing(at(4, 2, 3), "sticky_piston", placing.WEST)
+        b.facing(at(4, 3, 2), "observer", placing.UP)
+        b.lay(at(2, 4, 2), "stone")
+        b.run(75)
+        assert b.is(at(9, 2, 2), "slime_block") && b.is(at(2, 2, 2), "air")
+    }
+}
+
+test "a one tick pulse makes a sticky piston spit its block" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.facing(at(1, 2, 2), "observer", placing.WEST)
+        b.facing(at(2, 2, 2), "sticky_piston", placing.EAST)
+        b.lay(at(3, 2, 2), "gold_block")
+        b.run(8)
+        b.lay(at(0, 2, 2), "stone")
+        b.run(12)
+        assert b.is(at(3, 2, 2), "air") && b.is(at(4, 2, 2), "gold_block")
+        b.clear(at(0, 2, 2))
+        b.run(12)
+        assert b.is(at(3, 2, 2), "gold_block") && b.is(at(4, 2, 2), "air")
+    }
+}
+
+test "powered rails carry a signal eight rails past the source" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        let rail = b.engine.rules.with(b.of("powered_rail"), placing.P_SHAPE, placing.V_EAST_WEST)
+        for x in 0..12 { b.put(at(x.to_i32(), 1, 0), rail) }
+        b.lay(at(0, 1, 1), "redstone_block")
+        for x in 0..9 { assert b.on(at(x.to_i32(), 1, 0), placing.P_POWERED) }
+        assert !b.on(at(9, 1, 0), placing.P_POWERED)
+        b.clear(at(0, 1, 1))
+        for x in 0..12 { assert !b.on(at(x.to_i32(), 1, 0), placing.P_POWERED) }
+    }
+}
+
+test "rails curve toward their neighbors" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(1, 1, 0), "rail")
+        b.lay(at(1, 1, 1), "rail")
+        b.put(at(0, 1, 0), b.engine.rules.with(b.of("rail"), placing.P_SHAPE, placing.V_EAST_WEST))
+        assert b.engine.rules.get(b.get(at(1, 1, 0)), placing.P_SHAPE) == placing.V_SOUTH_WEST
+    }
+}
+
+test "a player on tripwire powers both hooks, and they let go after" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(-1, 1, 0), "stone")
+        b.lay(at(5, 1, 0), "stone")
+        for x in 1..4 { b.lay(at(x.to_i32(), 1, 0), "tripwire") }
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.place(flat, placing.Set { x: 0, y: 1, z: 0, state: b.engine.rules.face_to(b.of("tripwire_hook"), placing.EAST) })
+        b.apply()
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.place(flat, placing.Set { x: 4, y: 1, z: 0, state: b.engine.rules.face_to(b.of("tripwire_hook"), placing.WEST) })
+        b.apply()
+        assert b.on(at(0, 1, 0), placing.P_ATTACHED) && b.on(at(2, 1, 0), placing.P_ATTACHED)
+        b.stand([Body { x: 2.5, y: 1.0, z: 0.5 }])
+        assert b.on(at(0, 1, 0), placing.P_POWERED) && b.on(at(4, 1, 0), placing.P_POWERED)
+        b.stand([])
+        b.run(21)
+        assert !b.on(at(0, 1, 0), placing.P_POWERED)
+    }
+}
+
+test "clicks set a repeater's delay, a comparator's mode and a gate's swing" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        assert b.place("repeater", 0, 0, 0) && b.use(at(0, 1, 0))
+        assert b.engine.rules.get(b.get(at(0, 1, 0)), placing.P_DELAY) == 2
+        assert b.place("comparator", 2, 0, 0) && b.use(at(2, 1, 0))
+        assert b.engine.rules.get(b.get(at(2, 1, 0)), placing.P_MODE) == placing.V_SUBTRACT
+        assert b.place("oak_fence_gate", 4, 0, 0)
+        let facing = b.engine.rules.facing(b.get(at(4, 1, 0)))
+        // from the other side it swings away from the player
+        b.put(at(4, 1, 0), b.engine.rules.face_to(b.get(at(4, 1, 0)), placing.opposite(placing.horizontal_facing(0.0))))
+        assert b.use(at(4, 1, 0)) && b.engine.rules.facing(b.get(at(4, 1, 0))) == facing
+        assert !b.use(at(9, 0, 0))
+    }
+}
+
+test "a pending repeater survives saving and unloading" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        let p = at(0, 1, 0)
+        b.put(p, b.engine.rules.with(b.engine.rules.face_to(b.of("repeater"), placing.WEST), placing.P_DELAY, 2))
+        b.lay(at(-1, 1, 0), "redstone_block")
+        b.run(1)
+        let saved = b.engine.saved_ticks()
+        assert saved.len() == 1 && saved[0].delay == 3 && saved[0].priority == HIGH
+        let chunks: Set<(i32, i32)> = Set.new()
+        let _ = chunks.insert((0, 0))
+        b.engine.unload(chunks)
+        assert b.engine.saved_ticks().is_empty()
+        b.engine.restore_tick(saved[0])
+        b.run(2)
+        assert !b.on(p, placing.P_POWERED)
+        b.run(1)
+        assert b.on(p, placing.P_POWERED)
+    }
+}
+
+// Four builds of the older redstone port, in all rotations. Their states after every tick agreed with it,
+// except one wire whose connections follow vanilla's shape rules here.
+struct Harness {
+    b: Bed
+    sx: i32
+    sy: i32
+    sz: i32
+    turns: u32
+    text: str
+    recording: bool
+}
+
+priv fn harness(turns: u32, sx: i32, sy: i32, sz: i32) -> Harness needs { std.sys.Fs } fails { bloodmoon_data.Bad, std.sys.IoError } {
+    let b = bed()?
+    b.ground = 0
+    let h = Harness { b, sx, sy, sz, turns, text: "", recording: false }
+    for fx in 0..sx.to_u64() {
+        for fz in 0..sz.to_u64() { h.put(fx.to_i32(), 0, fz.to_i32(), "stone") }
+    }
+    h
+}
+priv fn Harness.at(h: Harness, x: i32, y: i32, z: i32) -> placing.Pos {
+    if h.turns == 1 { at(h.sz - 1 - z, y, x) }
+    else if h.turns == 2 { at(h.sx - 1 - x, y, h.sz - 1 - z) }
+    else if h.turns == 3 { at(z, y, h.sx - 1 - x) }
+    else { at(x, y, z) }
+}
+priv fn Harness.describe(h: Harness, state: u16) -> str {
+    let data = h.b.game.data
+    let block = data.blocks[data.states[state.to_u64()].block.to_u64()]
+    let names: Vec<str> = ["power", "powered", "facing", "lit", "delay", "locked", "mode", "face", "east", "north", "south", "west", "extended", "type",
+        "short", "triggered", "enabled", "open", "half", "hinge", "shape", "attached", "disarmed", "inverted", "note", "instrument",
+        "in_wall", "crafting", "phase", "waterlogged", "level", "bites", "orientation"]
+    let rest = (state - block.first_state).to_u64()
+    let parts: Vec<str> = []
+    for k in 0..block.properties.len() {
+        let p = data.properties[block.properties[block.properties.len() - 1 - k].to_u64()]
+        if names.contains(p.name) {
+            let v = p.values[rest % p.values.len()].clone()
+            parts.push("${p.name}=$v")
+        }
+        rest = rest / p.values.len()
+    }
+    parts.sort()
+    "${block.name} ${std.text.join(parts, ",")}"
+}
+priv fn Harness.set(mut h: Harness, x: i32, y: i32, z: i32, state: u16) {
+    let p = h.at(x, y, z)
+    let flat = Flat { cells: h.b.cells, filled: h.b.filled, gone: h.b.gone, ground: h.b.ground }
+    let _ = h.b.engine.set(flat, p, state, UPDATE_ALL)
+    h.b.apply()
+}
+priv fn Harness.put(mut h: Harness, x: i32, y: i32, z: i32, name: str) {
+    let state = h.b.of(name)
+    h.set(x, y, z, state)
+}
+priv fn Harness.wires(mut h: Harness, list: [(i32, i32, i32)]) {
+    for p in list { h.put(p.0, p.1, p.2, "redstone_wire") }
+}
+priv fn turned(dir: u8, turns: u32) -> u8 {
+    let d = dir
+    for _ in 0..turns.to_u64() {
+        d = if d == placing.NORTH { placing.EAST } else if d == placing.EAST { placing.SOUTH } else if d == placing.SOUTH { placing.WEST } else if d == placing.WEST { placing.NORTH } else { d }
+    }
+    d
+}
+priv fn Harness.facing(h: Harness, name: str, dir: u8) -> u16 { h.b.engine.rules.face_to(h.b.of(name), turned(dir, h.turns)) }
+priv fn Harness.repeater(h: Harness, dir: u8, delay: u8) -> u16 { h.b.engine.rules.with(h.facing("repeater", dir), placing.P_DELAY, delay) }
+priv fn Harness.idle(mut h: Harness, ticks: u64) {
+    for _ in 0..ticks {
+        h.b.run(1)
+        if !h.recording { continue }
+        h.text.push("tick\n")
+        let (ax, az) = if (h.turns & 1) == 0 { (h.sx, h.sz) } else { (h.sz, h.sx) }
+        for x in 0..ax.to_u64() {
+            for y in 0..h.sy.to_u64() {
+                for z in 0..az.to_u64() {
+                    let state = h.b.get(at(x.to_i32(), y.to_i32(), z.to_i32()))
+                    if state != 0 {
+                        let what = h.describe(state)
+                        h.text.push("$x,$y,$z $what\n")
+                    }
+                }
+            }
+        }
+    }
+}
+priv fn Harness.hash(h: Harness) -> u64 { std.hash.xxh64(std.bytes.of_str(h.text).view_of(), 0) }
+
+priv fn wire_network(turns: u32) -> Harness needs { std.sys.Fs } fails { bloodmoon_data.Bad, std.sys.IoError } {
+    let h = harness(turns, 20, 4, 9)?
+    h.put(11, 1, 4, "stone")
+    h.put(18, 1, 4, "stone")
+    h.put(13, 1, 2, "glowstone")
+    h.put(5, 1, 7, "redstone_lamp")
+    h.put(9, 1, 7, "redstone_lamp")
+    h.set(8, 1, 4, h.repeater(placing.WEST, 1))
+    h.set(15, 1, 5, h.repeater(placing.NORTH, 1))
+    h.set(9, 1, 5, h.facing("comparator", placing.NORTH))
+    h.set(19, 1, 4, h.facing("redstone_wall_torch", placing.EAST))
+    for i in 1..18 {
+        let x = i.to_i32()
+        if x != 8 { h.put(x, if x == 11 { 2 } else { 1 }, 4, "redstone_wire") }
+    }
+    h.wires([(3, 1, 3), (3, 1, 2), (2, 1, 2), (2, 1, 1), (2, 1, 0), (3, 1, 0), (4, 1, 0), (4, 1, 1),
+        (4, 1, 2), (5, 1, 5), (5, 1, 6), (9, 1, 6), (13, 1, 3), (13, 2, 2), (13, 1, 1),
+        (15, 1, 6), (16, 1, 6)])
+    h.idle(4)
+    h.recording = true
+    h.put(0, 1, 4, "redstone_block")
+    h.idle(12)
+    h.set(0, 1, 4, 0)
+    h.idle(12)
+    h.put(0, 1, 4, "redstone_block")
+    h.set(0, 1, 4, 0)
+    h.idle(12)
+    h
+}
+priv fn clock_wires(turns: u32) -> Harness needs { std.sys.Fs } fails { bloodmoon_data.Bad, std.sys.IoError } {
+    let h = harness(turns, 12, 3, 5)?
+    h.put(11, 1, 2, "redstone_lamp")
+    for x in 4..11 { h.put(x.to_i32(), 1, 2, "redstone_wire") }
+    h.wires([(3, 1, 1), (3, 1, 2), (3, 1, 3), (7, 1, 1), (7, 1, 3)])
+    h.set(1, 1, 1, h.facing("observer", placing.EAST))
+    h.set(1, 1, 3, h.facing("observer", placing.EAST))
+    h.idle(4)
+    h.recording = true
+    h.set(2, 1, 1, h.facing("observer", placing.WEST))
+    h.idle(1)
+    h.set(2, 1, 3, h.facing("observer", placing.WEST))
+    h.idle(23)
+    h
+}
+priv fn repeaters(turns: u32) -> Harness needs { std.sys.Fs } fails { bloodmoon_data.Bad, std.sys.IoError } {
+    let h = harness(turns, 10, 3, 12)?
+    h.put(5, 1, 5, "stone")
+    h.put(6, 1, 7, "stone")
+    h.put(5, 1, 11, "redstone_block")
+    let list: [(i32, i32, u8, u8); 8] = [(5, 1, placing.WEST, 1), (7, 1, placing.WEST, 2), (5, 3, placing.WEST, 4), (7, 3, placing.WEST, 3), (6, 5, placing.WEST, 1),
+        (7, 7, placing.WEST, 1), (5, 10, placing.SOUTH, 1), (5, 9, placing.WEST, 1)]
+    for r in list { h.set(r.0, 1, r.1, h.repeater(r.2, r.3)) }
+    h.set(7, 1, 4, h.facing("comparator", placing.SOUTH))
+    for x in 1..5 {
+        for z in 1..11 { h.put(x.to_i32(), 1, z.to_i32(), "redstone_wire") }
+    }
+    h.wires([(5, 2, 5), (5, 1, 7), (6, 1, 1), (8, 1, 1), (6, 1, 3), (8, 1, 3), (7, 1, 5), (8, 1, 7), (6, 1, 9)])
+    h.set(5, 1, 11, 0)
+    h.put(5, 1, 11, "redstone_block")
+    h.idle(4)
+    h.recording = true
+    h.put(0, 1, 5, "redstone_block")
+    h.idle(16)
+    h.set(5, 1, 11, 0)
+    h.idle(8)
+    h.put(5, 1, 11, "redstone_block")
+    h.idle(4)
+    h.set(0, 1, 5, 0)
+    h.idle(30)
+    h
+}
+priv fn zero_tick_pistons(turns: u32) -> Harness needs { std.sys.Fs } fails { bloodmoon_data.Bad, std.sys.IoError } {
+    let h = harness(turns, 8, 4, 8)?
+    h.set(2, 1, 2, h.repeater(placing.WEST, 1))
+    h.set(2, 1, 3, h.facing("comparator", placing.WEST))
+    h.put(3, 1, 2, "stone")
+    h.set(3, 1, 3, h.facing("piston", placing.NORTH))
+    h.set(4, 1, 2, h.facing("sticky_piston", placing.EAST))
+    h.put(5, 1, 2, "gold_block")
+    h.set(1, 1, 5, h.facing("sticky_piston", placing.EAST))
+    h.put(2, 1, 5, "redstone_block")
+    h.wires([(1, 1, 3), (1, 1, 4), (3, 1, 6), (4, 1, 6), (5, 1, 6), (6, 1, 0)])
+    h.set(6, 1, 1, h.facing("observer", placing.SOUTH))
+    h.idle(4)
+    h.recording = true
+    h.put(1, 1, 2, "redstone_block")
+    h.idle(12)
+    h.set(1, 1, 2, 0)
+    h.idle(12)
+    h
+}
+
+test "a wire network, a clock, repeaters and zero tick pistons keep their states tick by tick" {
+    provide { std.sys.Host } {
+        // wire, clock, repeaters, pistons; one row for each quarter turn
+        let golden: [[u64; 4]; 4] = [
+            [3183070330574883975, 92123209017728115, 16701260469318539021, 1488620618510865788],
+            [13061985151582065280, 12971356856095354943, 11488512601073256143, 5059256174183147642],
+            [17779829853345409677, 104007669263318085, 18237610106990979554, 15338214258374290352],
+            [7719787428394931529, 17114619110731832058, 2716721684463884201, 8141692621346058995],
+        ]
+        for t in 0..4 {
+            let turns = t.to_u32()
+            assert wire_network(turns)?.hash() == golden[t][0]
+            assert clock_wires(turns)?.hash() == golden[t][1]
+            assert repeaters(turns)?.hash() == golden[t][2]
+            assert zero_tick_pistons(turns)?.hash() == golden[t][3]
+        }
+    }
+}

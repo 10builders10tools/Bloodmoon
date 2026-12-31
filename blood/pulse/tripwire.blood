@@ -1,0 +1,142 @@
+/// Tripwire and its hooks.
+namespace pulse
+
+const WIRE_REACH: u64 = 42
+const TRIPWIRE_TICKS: u64 = 10
+
+fn Engine.connects_wire(e: Engine, state: u16, dir: u8) -> bool {
+    match e.what(state) {
+        .Hook => e.rules.facing(state) == placing.opposite(dir),
+        .Tripwire => true,
+        _ => false,
+    }
+}
+
+// The side flags are booleans under the keys of the dust sides.
+fn Engine.tripwire_shape(e: Engine, state: u16, dir: u8, neighbor: u16) -> u16 {
+    if placing.axis(dir) == 0 { return state }
+    e.rules.with_bool(state, dir.to_u64(), e.connects_wire(neighbor, dir))
+}
+
+fn along(p: placing.Pos, dir: u8, steps: u64) -> placing.Pos {
+    let q = p
+    for _ in 0..steps { q = q.to(dir) }
+    q
+}
+
+/// Tells the hooks at the ends of the line through `p`, which now holds `state`.
+fn Engine.tripwire_source<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    for dir in [placing.SOUTH, placing.WEST] {
+        let q = p
+        for i in 1..WIRE_REACH {
+            q = q.to(dir)
+            let found = e.get(l, q)
+            let what = e.what(found)
+            if what == .Hook {
+                if e.rules.facing(found) == placing.opposite(dir) { e.hook_update(l, q, found, false, true, i, state) }
+                break
+            }
+            if what != .Tripwire { break }
+        }
+    }
+}
+
+fn Engine.hook_notify<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, facing: u8) {
+    let block = e.hook
+    e.update_neighbors(l, p, block)
+    e.update_neighbors(l, p.to(placing.opposite(facing)), block)
+}
+
+/// Vanilla `calculateState`. `source` is the distance to a wire that holds `source_state`; 0 is none.
+fn Engine.hook_update<L: Level + Copy>(mut e: Engine, l: L, start: placing.Pos, state: u16, broken: bool, notify: bool, source: u64, source_state: u16) {
+    let facing = e.rules.facing(state)
+    let attached = !broken
+    let powered = false
+    let end: u64 = 0
+    let wires: Vec<Option<u16>> = [.None]
+    let q = start
+    for k in 1..WIRE_REACH {
+        q = q.to(facing)
+        let found = e.get(l, q)
+        let what = e.what(found)
+        if what == .Hook {
+            if e.rules.facing(found) == placing.opposite(facing) { end = k }
+            break
+        }
+        if what != .Tripwire && k != source {
+            wires.push(.None)
+            attached = false
+            continue
+        }
+        let wire = if k == source { source_state } else { found }
+        let armed = !e.rules.is(wire, placing.P_DISARMED)
+        powered = powered || (armed && e.powered(wire))
+        wires.push(.Some(wire))
+        if k == source {
+            e.schedule(start, e.rules.block(state), TRIPWIRE_TICKS, NORMAL)
+            attached = attached && armed
+        }
+    }
+    attached = attached && end > 1
+    powered = powered && attached
+    let hook = e.rules.with_bool(e.rules.with_bool(e.rules.default_state(e.hook), placing.P_ATTACHED, attached), placing.P_POWERED, powered)
+    if end > 0 {
+        let far = along(start, facing, end)
+        let back = placing.opposite(facing)
+        let _ = e.set(l, far, e.rules.face_to(hook, back), UPDATE_ALL)
+        e.hook_notify(l, far, back)
+        if e.what(e.get(l, start)) != .Hook {
+            e.hook_removed(l, start, hook)
+            return
+        }
+    }
+    // shortcut: no click sounds.
+    if !broken {
+        let _ = e.set(l, start, e.rules.face_to(hook, facing), UPDATE_ALL)
+        if notify { e.hook_notify(l, start, facing) }
+    }
+    if e.rules.is(state, placing.P_ATTACHED) != attached {
+        for i in 1..end {
+            if i >= wires.len() { break }
+            if wires[i] is .Some(wire) {
+                let at = along(start, facing, i)
+                let what = e.what(e.get(l, at))
+                if what == .Tripwire || what == .Hook { let _ = e.set(l, at, e.rules.with_bool(wire, placing.P_ATTACHED, attached), UPDATE_ALL) }
+            }
+        }
+    }
+}
+
+fn Engine.hook_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: u16) {
+    let powered = e.powered(old)
+    if powered || e.rules.is(old, placing.P_ATTACHED) { e.hook_update(l, p, old, true, false, 0, AIR) }
+    if powered { e.hook_notify(l, p, e.rules.facing(old)) }
+}
+
+/// Whether a body is in the thin box of the wire.
+fn Engine.tripped(e: Engine, p: placing.Pos, state: u16) -> bool {
+    let attached = e.rules.is(state, placing.P_ATTACHED)
+    let low = if attached { 0.0625 } else { 0.0 }
+    let high = if attached { 0.15625 } else { 0.5 }
+    let y = p.y.to_f64()
+    for b in e.bodies {
+        if b.overlaps(p, 0.0, 1.0) && b.y < y + high && b.y + BODY_HEIGHT > y + low { return true }
+    }
+    false
+}
+
+fn Engine.tripwire_check<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let was = e.powered(state)
+    let pressed = e.tripped(p, state)
+    let block = e.rules.block(state)
+    if pressed != was {
+        let next = e.rules.with_bool(state, placing.P_POWERED, pressed)
+        let _ = e.set(l, p, next, UPDATE_ALL)
+        e.tripwire_source(l, p, next)
+    }
+    if pressed {
+        e.schedule(p, block, TRIPWIRE_TICKS, NORMAL)
+    } else if was {
+        e.schedule(p, block, 1, NORMAL)
+    }
+}

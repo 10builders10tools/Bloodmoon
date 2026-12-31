@@ -334,7 +334,7 @@ fn serve(
             next = if now > next + MAX_BEHIND { now + TICK } else { next + TICK }
             ticks += 1
             world.load(made, now)
-            world.advance()
+            world.advance(poses(clients))
             world.tick_items(centers(clients))
             loop {
                 let .Ok(verdict) = verdicts.try_recv() else { break }

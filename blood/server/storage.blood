@@ -21,9 +21,11 @@ pub struct SavedChunk {
     at: (i64, i64),
     /// In y, z, x order.
     blocks: Vec<u16>,
+    /// Block entities.
     boxes: Vec<marrow.Tag>,
     /// Items on the ground.
     ground: Vec<marrow.Tag>,
+    ticks: Vec<marrow.Tag>,
 }
 
 /// `data` is uncompressed NBT.
@@ -124,6 +126,7 @@ fn StateNames.encode(s: StateNames, chunk: SavedChunk) -> Vec<u8> fails { marrow
         marrow.Field { name: "Status", tag: .Str("minecraft:full") },
         marrow.Field { name: "block_entities", tag: .List(chunk.boxes.clone()) },
         marrow.Field { name: GROUND, tag: .List(chunk.ground.clone()) },
+        marrow.Field { name: "block_ticks", tag: .List(chunk.ticks.clone()) },
     ]
     marrow.encode_chunk(marrow.Chunk { root, sections })?
 }
@@ -145,7 +148,7 @@ fn StateNames.decode(s: StateNames, at: (i64, i64), data: Vec<u8>) -> SavedChunk
         seen += 1
     }
     if seen != SECTIONS { fail Bad { why: "it is not complete" } }
-    SavedChunk { at, blocks, boxes: chunk.list("block_entities"), ground: chunk.list(GROUND) }
+    SavedChunk { at, blocks, boxes: chunk.list("block_entities"), ticks: chunk.list("block_ticks"), ground: chunk.list(GROUND) }
 }
 
 pub struct Store {
@@ -181,7 +184,7 @@ fn Store.read(mut s: Store, at: (i64, i64), names: StateNames) -> Option<SavedCh
 /// The saved chunk, `.None` when it is as the generator makes it. A chunk that cannot be read is
 /// made anew, after its region file was copied aside.
 pub fn Store.load(mut s: Store, at: (i64, i64), names: StateNames) -> Option<SavedChunk> needs { std.sys.Fs, std.sys.Stdio } {
-    if s.chunks.get_view(chunk_key(at)) is .Some(c) { return .Some(SavedChunk { at, blocks: c.blocks.clone(), boxes: c.boxes.clone(), ground: c.ground.clone() }) }
+    if s.chunks.get_view(chunk_key(at)) is .Some(c) { return .Some(SavedChunk { at, blocks: c.blocks.clone(), boxes: c.boxes.clone(), ticks: c.ticks.clone(), ground: c.ground.clone() }) }
     let why = try { return s.read(at, names)? } catch {
         std.sys.IoError { path, kind } => "$path: $kind",
         Bad { why } => why,

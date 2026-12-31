@@ -1,0 +1,109 @@
+/// Which redstone behaviour a block has.
+namespace pulse
+
+@derive(Copy, Eq)
+pub enum What {
+    Other, Wire, Repeater, Comparator, Torch, WallTorch, RedstoneBlock, Lever, Button, Plate, WeightedPlate,
+    DetectorRail, Rail, PoweredRail, Tripwire, Hook, Piston, PistonHead, MovingPiston, Observer, Lamp,
+    CopperBulb, Door, Trapdoor, Gate, Hopper, Dispenser, Crafter, NoteBlock, Target, Daylight, Sculk,
+    TrappedChest,
+}
+
+/// Everything about a block that redstone asks, looked up once.
+@derive(Copy)
+struct Info {
+    what: What
+    /// Vanilla push reaction: 0 normal, 1 destroy, 2 block, 3 ignore, 4 push only.
+    reaction: u8
+    unbreakable: bool
+    entity: bool
+    /// What a note block next to it plays, as an index into the property values.
+    instrument: u16
+    /// A mob head: its sound is read from above the note block.
+    head: bool
+}
+
+fn what_of(name: str) -> What {
+    match name {
+        "redstone_wire" => .Wire,
+        "repeater" => .Repeater,
+        "comparator" => .Comparator,
+        "redstone_torch" => .Torch,
+        "redstone_wall_torch" => .WallTorch,
+        "redstone_block" => .RedstoneBlock,
+        "lever" => .Lever,
+        "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate" => .WeightedPlate,
+        "detector_rail" => .DetectorRail,
+        "rail" => .Rail,
+        "powered_rail" | "activator_rail" => .PoweredRail,
+        "tripwire" => .Tripwire,
+        "tripwire_hook" => .Hook,
+        "piston" | "sticky_piston" => .Piston,
+        "piston_head" => .PistonHead,
+        "moving_piston" => .MovingPiston,
+        "observer" => .Observer,
+        "redstone_lamp" => .Lamp,
+        "hopper" => .Hopper,
+        "dispenser" | "dropper" => .Dispenser,
+        "crafter" => .Crafter,
+        "note_block" => .NoteBlock,
+        "target" => .Target,
+        "daylight_detector" => .Daylight,
+        "sculk_sensor" | "calibrated_sculk_sensor" => .Sculk,
+        "trapped_chest" => .TrappedChest,
+        _ => {
+            if name.ends_with("copper_bulb") {
+                .CopperBulb
+            } else if name.ends_with("_button") {
+                .Button
+            } else if name.ends_with("_pressure_plate") {
+                .Plate
+            } else if name.ends_with("_trapdoor") {
+                .Trapdoor
+            } else if name.ends_with("_door") {
+                .Door
+            } else if name.ends_with("_fence_gate") {
+                .Gate
+            } else {
+                .Other
+            }
+        }
+    }
+}
+
+fn is_head(instrument: str) -> bool {
+    match instrument {
+        "zombie" | "skeleton" | "creeper" | "dragon" | "wither_skeleton" | "piglin" | "custom_head" => true,
+        _ => false,
+    }
+}
+
+fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
+    let instruments: Vec<str> = []
+    for p in data.properties {
+        if p.name == "instrument" { instruments = p.values.clone() }
+    }
+    let out: Vec<Info> = []
+    for block in data.blocks {
+        let instrument: u16 = 0
+        for i in 0..instruments.len() {
+            if instruments[i] == block.instrument { instrument = i.to_u16() }
+        }
+        out.push(Info {
+            what: what_of(block.name),
+            reaction: block.piston,
+            unbreakable: block.hardness < 0.0,
+            entity: block.block_entity_type != bloodmoon_data.NONE,
+            instrument,
+            head: is_head(block.instrument),
+        })
+    }
+    out
+}
+
+fn block_named(data: bloodmoon_data.Data, name: str) -> u64 {
+    for i in 0..data.blocks.len() {
+        if data.blocks[i].name == name { return i }
+    }
+    0
+}

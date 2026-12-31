@@ -55,10 +55,11 @@ pub struct Made {
     /// The packet's block part of each section, and its biome part.
     parts: Vec<std.bytes.Bytes>,
     climate: Vec<std.bytes.Bytes>,
-    /// The containers of a chunk that was saved.
+    /// The block entities and ticks of a chunk that was saved.
     boxes: Vec<marrow.Tag>,
     /// The items that lay in it.
     ground: Vec<marrow.Tag>,
+    ticks: Vec<marrow.Tag>,
 }
 
 pub fn chunk_key(at: (i64, i64)) -> u64 {
@@ -216,7 +217,7 @@ pub fn section_part(values: [u16], kinds: Vec<u8>) -> std.bytes.Bytes {
 
 /// Everything in a chunk packet between its coordinates and its light. `parts` holds the block
 /// part of each section and `climate` the biome part.
-pub fn put_column(mut out: std.bytes.Bytes, blocks: [u16], parts: Vec<std.bytes.Bytes>, climate: Vec<std.bytes.Bytes>, kinds: Vec<u8>) {
+pub fn put_column(mut out: std.bytes.Bytes, blocks: [u16], parts: Vec<std.bytes.Bytes>, climate: Vec<std.bytes.Bytes>, kinds: Vec<u8>, entities: Vec<std.bytes.Bytes>) {
     put_varint(mut out, 3)
     put_heightmap(mut out, 1, heights(blocks, kinds, KIND_AIR, true))
     put_heightmap(mut out, 4, heights(blocks, kinds, KIND_MOTION, false))
@@ -229,8 +230,9 @@ pub fn put_column(mut out: std.bytes.Bytes, blocks: [u16], parts: Vec<std.bytes.
         out.push_bytes(parts[i].view_of())
         out.push_bytes(climate[i].view_of())
     }
-    // No block entities.
-    put_varint(mut out, 0)
+    // Only blocks a piston is moving; containers are sent when opened.
+    put_varint(mut out, entities.len())
+    for one in entities { out.push_bytes(one.view_of()) }
 }
 
 fn cells<V: Clone>(m: Map<u64, Vec<V>>, at: (i64, i64)) -> Vec<Vec<V>> {
@@ -277,8 +279,10 @@ fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view
     for id in g.surface.block_biomes(cells(known.climates, at), at.0.to_i32(), at.1.to_i32()) { biomes.push(g.biome_ids[id.to_u64()]) }
     let boxes: Vec<marrow.Tag> = []
     let ground: Vec<marrow.Tag> = []
+    let ticks: Vec<marrow.Tag> = []
     let blocks = if saved is .Some(s) {
         boxes = s.boxes.clone()
+        ticks = s.ticks.clone()
         ground = s.ground.clone()
         s.blocks.clone()
     } else {
@@ -294,7 +298,7 @@ fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view
         put_values(mut part, biomes.view_of()[from..from + 4096], 1, 8)
         climate.push(move part)
     }
-    Made { at, blocks, parts, climate, boxes, ground }
+    Made { at, blocks, parts, climate, boxes, ticks, ground }
 }
 
 /// Every chunk within `ring` of one in `around` that `have` lacks, each once.

@@ -1,0 +1,157 @@
+/// Which blocks a piston moves or breaks: vanilla's `PistonStructureResolver`.
+namespace pulse
+
+const MAX_MOVABLE: u64 = 12
+const REACTION_DESTROY: u8 = 1
+const REACTION_BLOCK: u8 = 2
+const REACTION_IGNORE: u8 = 3
+const REACTION_PUSH_ONLY: u8 = 4
+
+struct Plan {
+    from: placing.Pos
+    /// Where the piston points.
+    dir: u8
+    /// Where the blocks go.
+    motion: u8
+    extending: bool
+    moved: Vec<placing.Pos>
+    broken: Vec<placing.Pos>
+}
+
+fn same(a: placing.Pos, b: placing.Pos) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+fn Plan.index(plan: Plan, p: placing.Pos) -> Option<u64> {
+    for i in 0..plan.moved.len() {
+        if same(plan.moved[i], p) { return .Some(i) }
+    }
+    .None
+}
+
+fn Engine.sticky(e: Engine, state: u16) -> bool {
+    let block = e.rules.block(state)
+    block == e.slime || block == e.honey
+}
+
+fn Engine.sticks(e: Engine, a: u16, b: u16) -> bool {
+    let x = e.rules.block(a)
+    let y = e.rules.block(b)
+    if (x == e.slime && y == e.honey) || (x == e.honey && y == e.slime) { return false }
+    e.sticky(a) || e.sticky(b)
+}
+
+/// Vanilla `isPushable`. `motion` is where it would go, `connection` the side it is taken from.
+fn Engine.pushable<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, motion: u8, can_break: bool, connection: u8) -> bool {
+    // an unloaded block stays where it is
+    if !e.loaded(l, p) { return false }
+    if e.rules.is_air(state) { return true }
+    if (motion == placing.DOWN && p.y == e.rules.min_y) || (motion == placing.UP && p.y == e.rules.max_y) { return false }
+    let info = e.info[e.rules.block(state)]
+    if info.what == .Piston { return !e.rules.is(state, placing.P_EXTENDED) }
+    if info.unbreakable { return false }
+    if info.reaction == REACTION_BLOCK || info.reaction == REACTION_IGNORE { return false }
+    if info.reaction == REACTION_DESTROY { return can_break }
+    if info.reaction == REACTION_PUSH_ONLY { return motion == connection }
+    !info.entity
+}
+
+/// `.None` when the piston cannot move.
+fn Engine.plan_push<L: Level + Copy>(e: Engine, l: L, from: placing.Pos, dir: u8, extending: bool) -> Option<Plan> {
+    let motion = if extending { dir } else { placing.opposite(dir) }
+    let plan = Plan { from, dir, motion, extending, moved: [], broken: [] }
+    let start = if extending { from.to(dir) } else { from.to(dir).to(dir) }
+    if !e.loaded(l, start) { return .None }
+    let state = e.get(l, start)
+    if !e.pushable(l, start, state, motion, false, dir) {
+        if extending && e.info[e.rules.block(state)].reaction == REACTION_DESTROY {
+            plan.broken.push(start)
+            return .Some(move plan)
+        }
+        return .None
+    }
+    if !e.plan_line(l, mut plan, start, motion) { return .None }
+    let i: u64 = 0
+    while i < plan.moved.len() {
+        let p = plan.moved[i]
+        if e.sticky(e.get(l, p)) && !e.plan_branches(l, mut plan, p) { return .None }
+        i += 1
+    }
+    .Some(move plan)
+}
+
+fn Engine.plan_line<L: Level + Copy>(e: Engine, l: L, mut plan: Plan, start: placing.Pos, line: u8) -> bool {
+    let state = e.get(l, start)
+    if e.rules.is_air(state) || !e.pushable(l, start, state, plan.motion, false, line) { return true }
+    if same(start, plan.from) || plan.index(start) is .Some(_) { return true }
+    let count: u64 = 1
+    if count + plan.moved.len() > MAX_MOVABLE { return false }
+    let back = placing.opposite(plan.motion)
+    let behind = start
+    while e.sticky(state) {
+        behind = behind.to(back)
+        let next = e.get(l, behind)
+        if e.rules.is_air(next) || !e.sticks(state, next) || !e.pushable(l, behind, next, plan.motion, false, back)
+            || same(behind, plan.from) {
+            break
+        }
+        state = next
+        count += 1
+        if count + plan.moved.len() > MAX_MOVABLE { return false }
+    }
+    // rearmost first
+    let row: Vec<placing.Pos> = []
+    let q = start
+    for _ in 0..count {
+        row.push(q)
+        q = q.to(back)
+    }
+    let k = row.len()
+    while k > 0 {
+        k -= 1
+        plan.moved.push(row[k])
+    }
+    let added = count
+    let ahead = start
+    loop {
+        ahead = ahead.to(plan.motion)
+        if plan.index(ahead) is .Some(at) {
+            plan.reorder(added, at)
+            for m in 0..at + added + 1 {
+                let p = plan.moved[m]
+                if e.sticky(e.get(l, p)) && !e.plan_branches(l, mut plan, p) { return false }
+            }
+            return true
+        }
+        if !e.loaded(l, ahead) { return false }
+        let next = e.get(l, ahead)
+        if e.rules.is_air(next) { return true }
+        if !e.pushable(l, ahead, next, plan.motion, true, plan.motion) || same(ahead, plan.from) { return false }
+        if e.info[e.rules.block(next)].reaction == REACTION_DESTROY {
+            plan.broken.push(ahead)
+            return true
+        }
+        if plan.moved.len() >= MAX_MOVABLE { return false }
+        plan.moved.push(ahead)
+        added += 1
+    }
+}
+
+/// Moves the last `added` entries in front of index `at`.
+fn Plan.reorder(mut plan: Plan, added: u64, at: u64) {
+    let n = plan.moved.len()
+    let next: Vec<placing.Pos> = []
+    for i in 0..at { next.push(plan.moved[i]) }
+    for i in n - added..n { next.push(plan.moved[i]) }
+    for i in at..n - added { next.push(plan.moved[i]) }
+    plan.moved = move next
+}
+
+fn Engine.plan_branches<L: Level + Copy>(e: Engine, l: L, mut plan: Plan, p: placing.Pos) -> bool {
+    let state = e.get(l, p)
+    for d in 0..6 {
+        let dir = d.to_u8()
+        if placing.axis(dir) == placing.axis(plan.motion) { continue }
+        let side = p.to(dir)
+        if e.sticks(e.get(l, side), state) && !e.plan_line(l, mut plan, side, dir) { return false }
+    }
+    true
+}

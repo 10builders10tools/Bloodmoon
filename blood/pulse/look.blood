@@ -1,0 +1,24 @@
+/// The world with this tick's writes, as the placing rules read it.
+namespace pulse
+
+@derive(Copy)
+struct Look<L> {
+    over: view Map<u64, u64>
+    writes: view Vec<Write>
+    level: L
+}
+
+impl<L: Level + Copy> placing.Blocks for Look<L> {
+    fn state(world: Look<L>, x: i32, y: i32, z: i32) -> u16 {
+        if world.over.lookup(placing.key(placing.Pos { x, y, z })) is .Some(i) {
+            return world.writes[i].state
+        }
+        level_state<L>(world.level, placing.Pos { x, y, z }) ?? AIR
+    }
+}
+
+fn Engine.look<L: Level + Copy>(e: Engine, l: L) -> Look<L> {
+    let over: view Map<u64, u64> = e.over
+    let writes: view Vec<Write> = e.writes
+    Look { over, writes, level: l }
+}

@@ -1,0 +1,140 @@
+/// What each block does on each kind of call. Fluids, falling blocks and crops join here.
+namespace pulse
+
+/// Something next to `p` changed, told by a block of kind `source`.
+fn Engine.on_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, source: u64) {
+    match e.what(state) {
+        .Wire => e.wire_neighbor(l, p, state),
+        .Repeater => if e.gate_supported(l, p) { e.repeater_neighbor(l, p, state) } else { e.gate_dropped(l, p, state) },
+        .Comparator => if e.gate_supported(l, p) { e.comparator_neighbor(l, p, state) } else { e.gate_dropped(l, p, state) },
+        .Torch | .WallTorch => e.torch_neighbor(l, p, state),
+        .Lamp => e.lamp_neighbor(l, p, state),
+        .CopperBulb => e.bulb_check(l, p, state),
+        .Door => e.door_neighbor(l, p, state, source),
+        .Trapdoor | .Gate => e.flap_neighbor(l, p, state),
+        .Hopper => e.hopper_check(l, p, state),
+        .Dispenser => e.dispenser_neighbor(l, p, state),
+        .Crafter => e.crafter_neighbor(l, p, state),
+        .NoteBlock => e.note_neighbor(l, p, state),
+        .Piston => e.piston_check(l, p, state),
+        .PistonHead => e.head_neighbor(l, p, state, source),
+        .Rail | .PoweredRail | .DetectorRail => e.rail_neighbor(l, p, state, source),
+        _ => {},
+    }
+}
+
+/// Vanilla `updateShape`: what the block becomes after its neighbour in `dir` became `neighbor`.
+fn Engine.shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, dir: u8, neighbor: u16) -> u16 {
+    match e.what(state) {
+        // rails follow their neighbours in neighbour updates, not shape updates
+        .Rail | .PoweredRail | .DetectorRail => state,
+        .Repeater => e.repeater_shape(l, p, state, dir),
+        .Tripwire => e.tripwire_shape(state, dir, neighbor),
+        .Comparator => if dir == placing.DOWN && !e.gate_supported(l, p) { AIR } else { state },
+        .Observer => e.observer_shape(p, state, dir),
+        .PistonHead => if placing.opposite(dir) == e.rules.facing(state) && !e.head_fits(l, p, state) { AIR } else { state },
+        .NoteBlock => if placing.axis(dir) == 0 { e.note_instrument(l, p, state) } else { state },
+        _ => e.rules.shape(e.look(l), p, state, dir, neighbor),
+    }
+}
+
+fn Engine.on_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, old: u16, moved: bool) {
+    match e.what(state) {
+        .Wire => e.wire_placed(l, p, state, old),
+        .Repeater | .Comparator => e.gate_front(l, p, state),
+        .Torch | .WallTorch => e.torch_updates(l, p, e.rules.block(state)),
+        .Observer => e.observer_placed(l, p, state, old),
+        .Rail | .PoweredRail | .DetectorRail => e.rail_placed(l, p, state, old),
+        .Tripwire => if e.rules.block(old) != e.rules.block(state) { e.tripwire_source(l, p, state) },
+        .Piston => {
+            if e.rules.block(old) != e.rules.block(state) && !e.moving.contains(placing.key(p)) { e.piston_check(l, p, state) }
+        },
+        .Hopper => if e.rules.block(old) != e.rules.block(state) { e.hopper_check(l, p, state) },
+        .CopperBulb => if e.rules.block(old) != e.rules.block(state) { e.bulb_check(l, p, state) },
+        _ => {},
+    }
+}
+
+/// Vanilla `affectNeighborsAfterRemoval`, which also runs when a block only changes its state.
+fn Engine.on_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: u16, moved: bool) {
+    // an observer sends its last pulse and a head takes its base even when a piston moves them
+    if e.what(old) == .Observer {
+        e.observer_removed(l, p, old)
+        return
+    }
+    if e.what(old) == .PistonHead {
+        e.head_removed(l, p, old)
+        return
+    }
+    if moved { return }
+    match e.what(old) {
+        .Wire => if e.rules.block(e.get(l, p)) != e.wire { e.wire_removed(l, p, old) },
+        .Repeater | .Comparator => e.gate_front(l, p, old),
+        .Torch | .WallTorch => e.torch_updates(l, p, e.rules.block(old)),
+        .Lever | .Button => if e.powered(old) { e.switch_updates(l, p, old) },
+        .Plate | .WeightedPlate => if e.plate_output(old) > 0 { e.plate_updates(l, p, e.rules.block(old)) },
+        .Rail | .PoweredRail | .DetectorRail => e.rail_removed(l, p, old),
+        // a wire that is gone counts as tripped
+        .Tripwire => e.tripwire_source(l, p, e.rules.with_bool(old, placing.P_POWERED, true)),
+        .Hook => e.hook_removed(l, p, old),
+        _ => {},
+    }
+}
+
+fn Engine.on_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    match e.what(state) {
+        .Repeater => e.repeater_tick(l, p, state),
+        .Comparator => e.comparator_refresh(l, p, state),
+        .Torch | .WallTorch => e.torch_tick(l, p, state),
+        .Lamp => e.lamp_tick(l, p, state),
+        .Button => e.button_tick(l, p, state),
+        .Plate | .WeightedPlate => if e.plate_output(state) > 0 { e.plate_check(l, p, state) },
+        .Target => e.target_tick(l, p, state),
+        .Observer => e.observer_tick(l, p, state),
+        .Tripwire => if e.powered(state) { e.tripwire_check(l, p, state) },
+        .Hook => e.hook_update(l, p, state, false, true, 0, AIR),
+        _ => {},
+    }
+}
+
+/// A body reaches into the block at `p`.
+fn Engine.entity_inside<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    if !e.loaded(l, p) { return }
+    let state = e.get(l, p)
+    match e.what(state) {
+        .Plate | .WeightedPlate => if e.plate_output(state) == 0 { e.plate_check(l, p, state) },
+        .Tripwire => {
+            if !e.powered(state) && !e.has_tick(p, e.rules.block(state)) && e.tripped(p, state) { e.tripwire_check(l, p, state) }
+        },
+        _ => {},
+    }
+}
+
+fn Engine.on_event<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, action: u8, param: u8) -> bool {
+    match e.what(state) {
+        .Piston => e.piston_event(l, p, state, action, param),
+        .NoteBlock => true,
+        _ => false,
+    }
+}
+
+fn Engine.indirect_shapes<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, flags: u16, limit: u16) {
+    if e.what(state) == .Wire { e.wire_indirect(l, p, state, flags, limit) }
+}
+
+fn Engine.is_rail(e: Engine, state: u16) -> bool {
+    let what = e.what(state)
+    what == .Rail || what == .PoweredRail || what == .DetectorRail
+}
+
+/// The block entity at `p` goes with its block.
+fn Engine.forget_entity(mut e: Engine, p: placing.Pos, old: u16) {
+    if e.what(old) == .MovingPiston {
+        let _ = e.moving.remove(placing.key(p))
+        e.touch(p)
+    }
+    if e.what(old) == .Comparator {
+        let _ = e.compared.remove(placing.key(p))
+        e.touch(p)
+    }
+}

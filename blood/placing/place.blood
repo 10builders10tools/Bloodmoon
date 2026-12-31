@@ -47,8 +47,23 @@ fn finite(v: f32) -> f32 {
     if v >= -10000000.0 && v <= 10000000.0 { v } else { 0.0 }
 }
 
+// shortcut: only placing's tests call this and `break_block` now that pulse chains the updates,
+// move those tests to pulse and delete both once the two chains are one.
 /// The places a block can go: the states to write, empty when it cannot be placed.
 pub fn Rules.place<W: Blocks>(rules: Rules, world: W, context: Context) -> Vec<Set> {
+    let .Some(one) = rules.placed_state(world, context) else {
+        return []
+    }
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    run.set(Pos { x: one.x, y: one.y, z: one.z }, one.state, UPDATE_LIMIT)
+    run.settle()
+    run.sets.clone()
+}
+
+/// Only the clicked block, before anything around it answers.
+pub fn Rules.placed_state<W: Blocks>(rules: Rules, world: W, context: Context) -> Option<Set> {
     let c = context
     c.cursor_x = finite(c.cursor_x)
     c.cursor_y = finite(c.cursor_y)
@@ -57,33 +72,31 @@ pub fn Rules.place<W: Blocks>(rules: Rules, world: W, context: Context) -> Vec<S
     c.pitch = finite(c.pitch)
     let clicked = Pos { x: c.x, y: c.y, z: c.z }
     if c.face > EAST || c.block.to_u64() >= rules.blocks.len() || !rules.usable(clicked) {
-        return []
+        return .None
     }
     let rv: view Rules = rules
     let wv: view W = world
     let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
     let block = c.block.to_u64()
     if rules.is_air(rules.default_state(block)) {
-        return []
+        return .None
     }
     let .Some(target) = run.target(c, block) else {
-        return []
+        return .None
     }
     if !run.can_place(c, target, block) {
-        return []
+        return .None
     }
     let state = run.placement_state(c, target, block)
     if rules.is_air(state) || state == target.old {
-        return []
+        return .None
     }
     // doors and tall plants need room above
     let kind = rules.kind(state)
     if (kind == .Door || kind == .TallPlant) && !rules.inside(target.at.to(UP)) {
-        return []
+        return .None
     }
-    run.set(target.at, state, UPDATE_LIMIT)
-    run.settle()
-    run.sets.clone()
+    .Some(Set { x: target.at.x, y: target.at.y, z: target.at.z, state })
 }
 
 fn Run.can_replace<W: Blocks>(run: Run<W>, state: u16) -> bool {
@@ -202,7 +215,7 @@ fn Run.can_place<W: Blocks>(run: Run<W>, c: Context, t: Target, block: u64) -> b
 }
 
 /// The floor direction the player looks at: south at yaw 0.
-fn horizontal_facing(yaw: f32) -> u8 {
+pub fn horizontal_facing(yaw: f32) -> u8 {
     let quarter = std.f32.floor(yaw / 90.0 + 0.5).to_i64() & 3
     if quarter == 0 { SOUTH } else if quarter == 1 { WEST } else if quarter == 2 { NORTH } else { EAST }
 }

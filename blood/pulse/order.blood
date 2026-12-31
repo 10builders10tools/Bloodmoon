@@ -1,0 +1,18 @@
+/// Vanilla walks some sets of positions in Java's `HashMap` order, which changes what happens.
+namespace pulse
+
+fn java_bucket(p: placing.Pos) -> u64 {
+    let hash = ((p.y.to_i64() + p.z.to_i64() * 31) * 31 + p.x.to_i64()).to_u64() & 0xFFFFFFFF
+    (hash ^ (hash >> 16)) & 15
+}
+
+/// The order of a set of up to twelve distinct positions, added in the order given.
+fn java_order(list: Vec<placing.Pos>) -> Vec<placing.Pos> {
+    let out: Vec<placing.Pos> = []
+    for bucket in 0..16 {
+        for p in list {
+            if java_bucket(p) == bucket { out.push(p) }
+        }
+    }
+    out
+}

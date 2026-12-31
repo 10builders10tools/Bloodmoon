@@ -1,0 +1,7 @@
+Package {
+    name: "pulse"
+    deps: [
+        Dep { name: "bloodmoon_data", caps: [.Env, .Fs, .Stdio] },
+        Dep { name: "placing", caps: [.Env, .Fs, .Stdio] },
+    ]
+}

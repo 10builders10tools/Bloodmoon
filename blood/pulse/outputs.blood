@@ -1,0 +1,120 @@
+/// Blocks that power works on: lamps, bulbs, observers, hoppers, droppers, crafters and note blocks.
+namespace pulse
+
+const LAMP_DELAY: u64 = 4
+const TRIGGER_DELAY: u64 = 4
+const OBSERVER_DELAY: u64 = 2
+const NOTES: u8 = 25
+
+fn Engine.lamp_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let lit = e.rules.is(state, placing.P_LIT)
+    if lit == e.receives(l, p) { return }
+    if lit {
+        e.schedule(p, e.rules.block(state), LAMP_DELAY, NORMAL)
+    } else {
+        let _ = e.set(l, p, e.rules.with_bool(state, placing.P_LIT, true), UPDATE_CLIENTS)
+    }
+}
+
+fn Engine.lamp_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if e.rules.is(state, placing.P_LIT) && !e.receives(l, p) {
+        let _ = e.set(l, p, e.rules.with_bool(state, placing.P_LIT, false), UPDATE_CLIENTS)
+    }
+}
+
+fn Engine.bulb_check<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let signal = e.receives(l, p)
+    if signal == e.powered(state) { return }
+    let next = state
+    if signal { next = e.rules.with_bool(next, placing.P_LIT, !e.rules.is(state, placing.P_LIT)) }
+    let _ = e.set(l, p, e.rules.with_bool(next, placing.P_POWERED, signal), UPDATE_ALL)
+}
+
+fn Engine.observer_start(mut e: Engine, p: placing.Pos, block: u64) {
+    if !e.has_tick(p, block) { e.schedule(p, block, OBSERVER_DELAY, NORMAL) }
+}
+
+fn Engine.observer_shape(mut e: Engine, p: placing.Pos, state: u16, dir: u8) -> u16 {
+    if e.rules.facing(state) == dir && !e.powered(state) { e.observer_start(p, e.rules.block(state)) }
+    state
+}
+
+fn Engine.observer_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let on = e.powered(state)
+    let _ = e.set(l, p, e.rules.with_bool(state, placing.P_POWERED, !on), UPDATE_CLIENTS)
+    if !on { e.schedule(p, e.rules.block(state), OBSERVER_DELAY, NORMAL) }
+    e.gate_front(l, p, state)
+}
+
+fn Engine.observer_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, old: u16) {
+    let block = e.rules.block(state)
+    if e.rules.block(old) == block || !e.powered(state) || e.has_tick(p, block) { return }
+    let off = e.rules.with_bool(state, placing.P_POWERED, false)
+    let _ = e.set(l, p, off, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE)
+    e.gate_front(l, p, off)
+}
+
+fn Engine.observer_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: u16) {
+    if e.powered(old) && e.has_tick(p, e.rules.block(old)) {
+        e.gate_front(l, p, e.rules.with_bool(old, placing.P_POWERED, false))
+    }
+}
+
+fn Engine.hopper_check<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let enabled = !e.receives(l, p)
+    if enabled != e.rules.is(state, placing.P_ENABLED) {
+        let _ = e.set(l, p, e.rules.with_bool(state, placing.P_ENABLED, enabled), UPDATE_CLIENTS)
+    }
+}
+
+// shortcut: no items move yet, so the scheduled tick of a dropper or crafter does nothing.
+fn Engine.dispenser_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let signal = e.receives(l, p) || e.receives(l, p.to(placing.UP))
+    if signal == e.rules.is(state, placing.P_TRIGGERED) { return }
+    if signal { e.schedule(p, e.rules.block(state), TRIGGER_DELAY, NORMAL) }
+    let _ = e.set(l, p, e.rules.with_bool(state, placing.P_TRIGGERED, signal), UPDATE_CLIENTS)
+}
+
+fn Engine.crafter_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let signal = e.receives(l, p)
+    if signal == e.rules.is(state, placing.P_TRIGGERED) { return }
+    let next = e.rules.with_bool(state, placing.P_TRIGGERED, signal)
+    if signal {
+        e.schedule(p, e.rules.block(state), TRIGGER_DELAY, NORMAL)
+    } else {
+        next = e.rules.with_bool(next, placing.P_CRAFTING, false)
+    }
+    let _ = e.set(l, p, next, UPDATE_CLIENTS)
+}
+
+fn Engine.note_instrument<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> u16 {
+    let above = e.info[e.rules.block(e.get(l, p.to(placing.UP)))]
+    let below = e.info[e.rules.block(e.get(l, p.to(placing.DOWN)))]
+    // heads are heard from above, anything else from below
+    let index = if above.head { above.instrument } else if !below.head { below.instrument } else { 0 }
+    e.rules.with_index(state, placing.P_INSTRUMENT, index)
+}
+
+fn Engine.note_play<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let above = e.get(l, p.to(placing.UP))
+    let index = e.rules.index(state, placing.P_INSTRUMENT)
+    let head = false
+    for info in e.info {
+        if info.head && info.instrument == index { head = true }
+    }
+    if head || e.rules.is_air(above) { e.block_event(p, e.rules.block(state), 0, 0) }
+}
+
+fn Engine.note_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let signal = e.receives(l, p)
+    if signal == e.powered(state) { return }
+    if signal { e.note_play(l, p, state) }
+    let _ = e.set(l, p, e.rules.with_bool(state, placing.P_POWERED, signal), UPDATE_ALL)
+}
+
+fn Engine.note_use<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let note = (e.rules.get(state, placing.P_NOTE) + 1) % NOTES
+    let next = e.rules.with(state, placing.P_NOTE, note)
+    let _ = e.set(l, p, next, UPDATE_ALL)
+    e.note_play(l, p, next)
+}

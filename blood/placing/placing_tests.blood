@@ -83,10 +83,6 @@ priv fn Kit.dig(mut k: Kit, x: i32, y: i32, z: i32) -> u64 {
     k.apply(k.rules.break_block(k.world, x, y, z))
 }
 
-priv fn Kit.tap(mut k: Kit, x: i32, y: i32, z: i32) -> u64 {
-    k.apply(k.rules.use_block(k.world, x, y, z, 0.0))
-}
-
 test "cubes, logs, water and refused input" {
     provide { std.sys.Host } {
         let k = kit()?
@@ -177,7 +173,6 @@ test "doors, beds and tall plants are two blocks" {
         assert k.prop(0, 0, 0, "half") == "lower" && k.prop(0, 1, 0, "half") == "upper"
         assert k.prop(0, 0, 0, "hinge") == "left" && k.prop(0, 1, 0, "facing") == "south"
         assert k.stand("oak_door", -1, 0, 0.0) == 2 && k.prop(-1, 0, 0, "hinge") == "right"
-        assert k.tap(0, 1, 0) == 2 && k.prop(0, 0, 0, "open") == "true" && k.prop(0, 1, 0, "open") == "true"
         assert k.dig(0, 1, 0) == 2 && k.name(0, 0, 0) == "air" && k.name(0, 1, 0) == "air"
         // without the floor the door goes
         assert k.dig(-1, -1, 0) == 3 && k.name(-1, 1, 0) == "air"
@@ -217,8 +212,6 @@ test "things that hang on walls, floors and ceilings" {
 
         assert k.stand("oak_trapdoor", 12, 0, 0.0) == 1
         assert k.prop(12, 0, 0, "facing") == "north" && k.prop(12, 0, 0, "half") == "bottom"
-        assert k.tap(12, 0, 0) == 1 && k.prop(12, 0, 0, "open") == "true"
-        assert k.stand("iron_trapdoor", 13, 0, 0.0) == 1 && k.tap(13, 0, 0) == 0
 
         assert k.stand("furnace", 14, 0, 0.0) == 1 && k.prop(14, 0, 0, "facing") == "north"
         let down = click(k, "piston", 15, -1, 0, UP)
@@ -286,28 +279,6 @@ test "plants, layers, stacks and chains of breaking" {
         assert k.click(click(k, "stone", 0, -1, 12, UP)) == 1
         k.fill(0, -1, 13, "farmland")
         assert k.stand("stone", 0, 13, 0.0) == 2 && k.name(0, -1, 13) == "dirt"
-    }
-}
-
-test "levers, buttons and dials" {
-    provide { std.sys.Host } {
-        let k = kit()?
-        assert k.stand("lever", 0, 0, 0.0) == 1 && k.prop(0, 0, 0, "face") == "floor"
-        assert k.tap(0, 0, 0) == 1 && k.prop(0, 0, 0, "powered") == "true"
-        assert k.tap(0, 0, 0) == 1 && k.prop(0, 0, 0, "powered") == "false"
-        assert k.stand("stone_button", 2, 0, 0.0) == 1 && k.tap(2, 0, 0) == 1
-        assert k.rules.button_delay(k.world.state(2, 0, 0)) == 20 && k.rules.button_delay(k.of("oak_button")) == 30
-        assert k.rules.button_delay(k.of("lever")) == 0
-        assert k.tap(2, 0, 0) == 1 && k.prop(2, 0, 0, "powered") == "true"
-        assert k.apply(k.rules.release_button(k.world, 2, 0, 0)) == 1 && k.prop(2, 0, 0, "powered") == "false"
-        assert k.stand("repeater", 4, 0, 0.0) == 1 && k.prop(4, 0, 0, "facing") == "north"
-        assert k.tap(4, 0, 0) == 1 && k.prop(4, 0, 0, "delay") == "2"
-        assert k.stand("comparator", 5, 0, 0.0) == 1 && k.tap(5, 0, 0) == 1 && k.prop(5, 0, 0, "mode") == "subtract"
-        assert k.stand("daylight_detector", 6, 0, 0.0) == 1 && k.tap(6, 0, 0) == 1 && k.prop(6, 0, 0, "inverted") == "true"
-        assert k.stand("oak_fence_gate", 8, 0, 180.0) == 1 && k.tap(8, 0, 0) == 1
-        // opened from the far side it swings away
-        assert k.prop(8, 0, 0, "open") == "true" && k.prop(8, 0, 0, "facing") == "south"
-        assert k.tap(0, -1, 0) == 0
     }
 }
 

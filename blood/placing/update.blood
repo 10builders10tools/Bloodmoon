@@ -223,31 +223,45 @@ fn Run.vine_update<W: Blocks>(run: Run<W>, at: Pos, state: u16, d: u8) -> u16 {
     if vine_faces(rules, out) == 0 { rules.air } else { out }
 }
 
-/// The second half of doors, beds and tall plants, and what else follows a new block.
-fn Run.placed<W: Blocks>(mut run: Run<W>, at: Pos, state: u16, limit: u16) {
+/// The other block a placed one brings: the second half of a door, bed or tall plant, or the
+/// chest it joins.
+fn Run.partner<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> Option<Set> {
     let rules = run.rules
-    match rules.kind(state) {
+    let (p, other): (Pos, u16) = match rules.kind(state) {
         .Door | .TallPlant => {
-            if rules.get(state, P_HALF) == V_LOWER {
-                run.set(at.to(UP), rules.with(state, P_HALF, V_UPPER), limit)
+            if rules.get(state, P_HALF) != V_LOWER {
+                return .None
             }
+            (at.to(UP), rules.with(state, P_HALF, V_UPPER))
         }
         .Bed => {
-            if rules.get(state, P_PART) == V_FOOT {
-                run.set(at.to(rules.facing(state)), rules.with(state, P_PART, V_HEAD), limit)
+            if rules.get(state, P_PART) != V_FOOT {
+                return .None
             }
+            (at.to(rules.facing(state)), rules.with(state, P_PART, V_HEAD))
         }
         .Chest => {
             let kind = rules.get(state, P_TYPE)
-            if kind == V_LEFT || kind == V_RIGHT {
-                let facing = rules.facing(state)
-                let side = chest_side(facing, kind)
-                if run.chest_beside(state, at, facing, side, V_SINGLE) is .Some(other) {
-                    run.set(at.to(side), rules.with(other, P_TYPE, other_chest_type(kind)), limit)
-                }
+            if kind != V_LEFT && kind != V_RIGHT {
+                return .None
             }
+            let facing = rules.facing(state)
+            let side = chest_side(facing, kind)
+            let .Some(found) = run.chest_beside(state, at, facing, side, V_SINGLE) else {
+                return .None
+            }
+            (at.to(side), rules.with(found, P_TYPE, other_chest_type(kind)))
         }
-        .Rail => run.flank_rails(at, state, limit),
-        _ => {}
+        _ => return .None,
+    }
+    .Some(Set { x: p.x, y: p.y, z: p.z, state: other })
+}
+
+/// The second half of doors, beds and tall plants, and what else follows a new block.
+fn Run.placed<W: Blocks>(mut run: Run<W>, at: Pos, state: u16, limit: u16) {
+    if run.partner(at, state) is .Some(s) {
+        run.set(Pos { x: s.x, y: s.y, z: s.z }, s.state, limit)
+    } else if run.rules.kind(state) == .Rail {
+        run.flank_rails(at, state, limit)
     }
 }

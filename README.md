@@ -21,10 +21,11 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Saving the world and its players in `world/`
 - Protection against seed crackers: every world has its own secret, so the same seed gives other land than in the official game. Keep `world/level.dat` private.
 - A render distance of 8 chunks
+- Redstone as in the official game: dust, torches, repeaters, comparators, pistons, rails, tripwire, doors and the other parts, saved with the world
 - Chat, and messages when players join and leave
 - Online mode: Mojang accounts are checked, traffic is encrypted and players have their skins
 
-Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Redstone, flowing water, blocks that drop as items, mobs, survival, commands and the other dimensions are not in this version.
+Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Flowing water, blocks that drop as items, mobs, survival, commands and the other dimensions are not in this version. Hoppers, droppers, dispensers and crafters take power but move no items, and pistons do not push players or items.
 
 ## Build and start
 

@@ -237,6 +237,7 @@ pub fn gen_blocks(assets: str, sounds: Map<str, u16>) -> Blocks needs { std.sys.
             spread_chance: 0,
             burn_chance: 0,
             offset_type: 0,
+            instrument: text(b, "instrument", at)?,
             max_horizontal_offset: 0.0,
             max_vertical_offset: 0.0,
             properties: block_properties,

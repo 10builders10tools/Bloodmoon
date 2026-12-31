@@ -13,6 +13,7 @@ const LOAD_TIME: u64 = 15000000
 const MIN_Y: i32 = -64
 const MAX_Y: i32 = 319
 const BREAK_EVENT: i32 = 2001
+const BURNOUT_EVENT: i32 = 1502
 
 struct Column {
     at: (i64, i64),
@@ -39,10 +40,14 @@ pub struct World {
     light: solar.Solar,
     kinds: Vec<u8>,
     data: bloodmoon_data.Data,
-    rules: placing.Rules,
-    /// Pressed buttons and the tick they come back out.
-    pressed: Vec<(u64, (i32, i32, i32))>,
-    ticks: u64,
+    /// Redstone, and the block update rules everything goes through.
+    pulse: pulse.Engine,
+    /// How block states are written to disk.
+    names: StateNames,
+    /// Block ids by name, for saved ticks.
+    block_ids: Map<str, u16>,
+    /// Chunks whose packet shows blocks no player was told of.
+    stale: Vec<(i64, i64)>,
     columns: Map<u64, Column>,
     /// Asked for and not back from the generator yet.
     asked: Set<u64>,
@@ -70,9 +75,12 @@ pub struct World {
 pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodmoon_data.Data, move items: ItemRules, move dir: str) -> World {
     let opens = opening_blocks(data)
     let boxes = Boxes { items: Map.new(), viewers: Map.new(), changed: Set.new() }
-    let rules = placing.Rules.new(data)
+    let pulse = pulse.Engine.new(data)
+    let names = state_names(data)
+    let block_ids: Map<str, u16> = Map.new()
+    for i in 0..data.blocks.len() { block_ids.insert(data.blocks[i].name.clone(), i.to_u16()) }
     World {
-        rules, pressed: [], ticks: 0, light, kinds, data, items, boxes, ground: Ground.new(), talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -102,34 +110,69 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
     let _ = w.light.set_blocks(real.view_of())
 }
 
-impl placing.Blocks for World {
-    fn state(world: World, x: i32, y: i32, z: i32) -> u16 { world.block(x, y, z) ?? 0 }
+/// The loaded world as redstone reads it.
+@derive(Copy)
+struct Seen {
+    light: view solar.Solar
+    boxes: view Boxes
+    items: view ItemRules
+    opens: view Vec<Opens>
+    data: view bloodmoon_data.Data
 }
 
-fn World.apply(mut w: World, sets: Vec<placing.Set>) {
+impl pulse.Level for Seen {
+    fn state(level: Seen, x: i32, y: i32, z: i32) -> Option<u16> { level.light.block(x, y, z) }
+    fn contents(level: Seen, x: i32, y: i32, z: i32) -> u8 { container_signal(level, (x, y, z)) }
+    fn viewers(level: Seen, x: i32, y: i32, z: i32) -> u64 { level.boxes.viewers.lookup(box_key((x, y, z))) ?? 0 }
+}
+
+/// Writes what redstone changed to the world, and sends what else it did.
+fn World.settle(mut w: World) {
+    let writes = w.pulse.take_writes()
     let changes: Vec<solar.Change> = []
-    for s in sets { changes.push(solar.Change { x: s.x, y: s.y, z: s.z, state: s.state }) }
+    for one in writes { changes.push(solar.Change { x: one.x, y: one.y, z: one.z, state: one.state }) }
+    let first = w.changed.len()
     w.set(changes)
+    // `set` listed every change for the players, but some are theirs to work out from a piston's event.
+    let listed = w.changed.slice(first, w.changed.len())
+    w.changed = w.changed.slice(0, first)
+    for one in writes {
+        if one.told { w.changed.push(solar.Change { x: one.x, y: one.y, z: one.z, state: one.state }) }
+    }
+    for c in listed { w.stale.push(chunk_at(c.x, c.z)) }
+    for o in std.mem.take(mut w.pulse.out) {
+        match o {
+            .Event { x, y, z, action, param, block } => {
+                let event = vascular.BlockEvent { position: pack_position(x, y, z), action, parameter: param, block: block.to_i32() }
+                let body = std.bytes.Bytes.new()
+                event.encode_out_play_block_event(mut body)
+                w.news.push(News { at: chunk_at(x, z), body, edge: false, except: -1 })
+            },
+            .Broke { x, y, z, state } => w.show_break(x, y, z, state, -1),
+            .Burnout { x, y, z } => w.level_event(x, y, z, BURNOUT_EVENT, 0, -1),
+        }
+    }
 }
 
-/// Counts a tick and lets the buttons out that are due.
-pub fn World.advance(mut w: World) {
-    w.ticks += 1
-    let later: Vec<(u64, (i32, i32, i32))> = []
-    let due: Vec<(i32, i32, i32)> = []
-    for one in w.pressed {
-        if one.0 <= w.ticks { due.push(one.1) } else { later.push(one) }
-    }
-    w.pressed = move later
-    for at in due {
-        let sets = w.rules.release_button(w, at.0, at.1, at.2)
-        w.apply(sets)
-    }
+/// One game tick of redstone, in vanilla's order. `players` press plates and tripwire.
+pub fn World.advance(mut w: World, players: Vec<Pose>) {
+    w.pulse.scheduled_ticks(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
+    w.settle()
+    // block changes go out before the events that move them
+    w.flush_blocks()
+    w.pulse.block_events(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
+    w.settle()
+    let bodies: Vec<pulse.Body> = []
+    for p in players { bodies.push(pulse.Body { x: p.x, y: p.y, z: p.z }) }
+    w.pulse.entities(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, bodies)
+    w.settle()
+    w.pulse.move_tick(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
+    w.settle()
 }
 
 /// Takes in a generated chunk.
 pub fn World.insert(mut w: World, move one: Made) {
-    let Made { at, blocks, parts, climate, boxes, ground } = move one
+    let Made { at, blocks, parts, climate, boxes, ticks, ground } = move one
     let key = chunk_key(at)
     let _ = w.asked.remove(key)
     if w.columns.contains(key) { return }
@@ -137,6 +180,7 @@ pub fn World.insert(mut w: World, move one: Made) {
         w.columns.insert(key, Column { at, parts, climate, dirty: 0, edited: false })
         w.fill_boxes(at, boxes)
         w.fill_ground(at, ground)
+        w.fill_ticks(at, ticks)
     }
 }
 
@@ -187,7 +231,7 @@ fn World.frame(w: World, at: (i64, i64)) -> Ready {
     put_i32(mut packet, at.1)
     if w.columns.get_view(chunk_key(at)) is .Some(column) {
         if w.light.blocks(at.0.to_i32(), at.1.to_i32()) is .Some(blocks) {
-            put_column(mut packet, blocks.view_of(), column.parts, column.climate, w.kinds)
+            put_column(mut packet, blocks.view_of(), column.parts, column.climate, w.kinds, w.moving_entities(at))
         }
     }
     let _ = w.light.encode_light(at.0.to_i32(), at.1.to_i32(), mut packet)
@@ -230,6 +274,7 @@ fn far(at: (i64, i64), centers: Vec<(i64, i64)>) -> bool {
 /// Drops chunks no player is near. Those with unsaved changes stay until the next save.
 pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
     w.mark_boxes()
+    w.mark_ticks()
     let drop: Vec<(i64, i64)> = []
     for key in w.columns.keys_view() {
         if w.columns.get_view(key) is .Some(column) {
@@ -254,6 +299,9 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
             if w.columns.contains(chunk_key((chunk_of(one.x), chunk_of(one.z)))) { left.push(move one) }
         }
         w.ground.items = move left
+        let unloaded: Set<(i32, i32)> = Set.new()
+        for at in drop { let _ = unloaded.insert((at.0.to_i32(), at.1.to_i32())) }
+        w.pulse.unload(unloaded)
     }
     let kept: Vec<(i64, i64)> = []
     for at in w.waiting {
@@ -282,20 +330,22 @@ pub fn block_update(x: i32, y: i32, z: i32, state: u16) -> std.bytes.Bytes {
 
 /// Breaking particles and sound, for everyone but the player who did it.
 pub fn World.show_break(mut w: World, x: i32, y: i32, z: i32, state: u16, by: i64) {
-    let body = std.bytes.Bytes.new()
-    vascular.put_var(mut body, vascular.ID_OUT_PLAY_LEVEL_EVENT)
-    vascular.put_i32(mut body, BREAK_EVENT)
-    vascular.put_i64(mut body, pack_position(x, y, z))
-    vascular.put_i32(mut body, state.to_i32())
-    vascular.put_bool(mut body, false)
-    w.news.push(News { at: chunk_at(x, z), body, edge: false, except: by })
+    w.level_event(x, y, z, BREAK_EVENT, state.to_i32(), by)
 }
 
-/// Everything that changed since the last call, as packets. One packet per section, with the
-/// last state of each block.
-pub fn World.take_news(mut w: World, mut v: View) -> Vec<News> {
-    let out = std.mem.take(mut w.news)
-    if w.changed.is_empty() { return out }
+fn World.level_event(mut w: World, x: i32, y: i32, z: i32, event: i32, data: i32, except: i64) {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_LEVEL_EVENT)
+    vascular.put_i32(mut body, event)
+    vascular.put_i64(mut body, pack_position(x, y, z))
+    vascular.put_i32(mut body, data)
+    vascular.put_bool(mut body, false)
+    w.news.push(News { at: chunk_at(x, z), body, edge: false, except })
+}
+
+/// Turns the changed blocks into packets, one per section, with the last state of each block.
+fn World.flush_blocks(mut w: World) {
+    if w.changed.is_empty() { return }
     let sections: Map<u64, Map<u64, solar.Change>> = Map.new()
     for c in std.mem.take(mut w.changed) {
         // 24 sections, so five bits, and no chunk is that far out.
@@ -310,9 +360,8 @@ pub fn World.take_news(mut w: World, mut v: View) -> Vec<News> {
         let cell_ids = cells.keys_view()
         let .Some(first) = cells.lookup(cell_ids[0]) else { continue }
         let at = chunk_at(first.x, first.z)
-        v.forget(at)
         if cell_ids.len() == 1 {
-            out.push(News { at, body: block_update(first.x, first.y, first.z, first.state), edge: false, except: -1 })
+            w.news.push(News { at, body: block_update(first.x, first.y, first.z, first.state), edge: false, except: -1 })
             continue
         }
         let body = std.bytes.Bytes.new()
@@ -324,8 +373,16 @@ pub fn World.take_news(mut w: World, mut v: View) -> Vec<News> {
         for cell in cell_ids {
             if cells.lookup(cell) is .Some(c) { vascular.put_varlong(mut body, ((c.state.to_u64() << 12) | cell).to_i64()) }
         }
-        out.push(News { at, body, edge: false, except: -1 })
+        w.news.push(News { at, body, edge: false, except: -1 })
     }
+}
+
+/// Everything that changed since the last call, as packets.
+pub fn World.take_news(mut w: World, mut v: View) -> Vec<News> {
+    w.flush_blocks()
+    let out = std.mem.take(mut w.news)
+    for one in out { v.forget(one.at) }
+    for at in std.mem.take(mut w.stale) { v.forget(at) }
     for (cx, cz) in w.light.take_changed() {
         let at = (cx.to_i64(), cz.to_i64())
         v.forget(at)

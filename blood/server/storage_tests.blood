@@ -4,7 +4,8 @@ fn some_chunk(at: (i64, i64)) -> SavedChunk {
     let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
     for i in 0..5000u64 { blocks[i * 7] = 1 }
     let chest: Vec<marrow.Field> = [field("id", .Str("minecraft:chest")), field("x", .Int(3))]
-    SavedChunk { at, blocks, boxes: [.Compound(chest)], ground: [] }
+    let tick = marrow.Tick { x: 3, y: 1, z: 2, delay: 3, priority: -1, id: "minecraft:repeater" }
+    SavedChunk { at, blocks, boxes: [.Compound(chest)], ticks: [tick.to_tag()], ground: [] }
 }
 
 test "a chunk comes back from its region file as it was saved" {
@@ -21,11 +22,11 @@ test "a chunk comes back from its region file as it was saved" {
             store.save(move batch, names)
             assert store.chunks.is_empty()
             let fresh = Store.new(dir)
-            let back = fresh.load(at, names) ?? SavedChunk { at, blocks: [], boxes: [], ground: [] }
+            let back = fresh.load(at, names) ?? SavedChunk { at, blocks: [], boxes: [], ticks: [], ground: [] }
             let want = some_chunk(at)
             assert back.blocks.len() == COLUMN_CELLS
             for i in 0..COLUMN_CELLS { assert back.blocks[i] == want.blocks[i] }
-            assert back.boxes.len() == 1
+            assert back.boxes.len() == 1 && back.ticks.len() == 1
             assert fresh.load((at.0 + 1, at.1), names) is .None
             // A block this version does not know must not lose the file.
             assert fresh.load(at, StateNames { names: [], ids: Map.new() }) is .None

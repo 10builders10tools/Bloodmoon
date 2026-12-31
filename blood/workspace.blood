@@ -1,5 +1,5 @@
 Workspace {
-    members: ["data", "inventory", "marrow", "placing", "server", "solar", "vascular", "worldgen"]
+    members: ["data", "inventory", "marrow", "placing", "pulse", "server", "solar", "vascular", "worldgen"]
     // What the HTTPS client behind the session server check may reach.
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

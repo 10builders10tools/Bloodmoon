@@ -76,7 +76,7 @@ fn rail_ascending(d: u8) -> u8 {
 }
 
 /// The shape a rail takes from its neighbours; plain rails can also curve.
-fn Run.rail_shape<W: Blocks>(run: Run<W>, at: Pos, flat: u8, curves: bool) -> u8 {
+fn Run.rail_shape<W: Blocks>(run: Run<W>, at: Pos, flat: u8, curves: bool, powered: bool) -> u8 {
     let north = run.open_rail(at, NORTH)
     let south = run.open_rail(at, SOUTH)
     let west = run.open_rail(at, WEST)
@@ -101,8 +101,21 @@ fn Run.rail_shape<W: Blocks>(run: Run<W>, at: Pos, flat: u8, curves: bool) -> u8
         if n && e && !s && !w {
             shape = V_NORTH_EAST
         }
-        // three or more neighbours, without power
-        if ns && we && ((n && s) || (w && e)) {
+        // three or more neighbours: power turns them the other way round
+        if powered && ns && we && ((n && s) || (w && e)) {
+            if s && e {
+                shape = V_SOUTH_EAST
+            }
+            if s && w {
+                shape = V_SOUTH_WEST
+            }
+            if n && e {
+                shape = V_NORTH_EAST
+            }
+            if n && w {
+                shape = V_NORTH_WEST
+            }
+        } else if ns && we && ((n && s) || (w && e)) {
             if n && w {
                 shape = V_NORTH_WEST
             }
@@ -142,16 +155,22 @@ fn Run.curves<W: Blocks>(run: Run<W>, state: u16) -> bool {
 
 fn Run.rail_placed<W: Blocks>(run: Run<W>, at: Pos, state: u16, look: u8) -> u16 {
     let flat = if axis(look) == axis(NORTH) { V_NORTH_SOUTH } else { V_EAST_WEST }
-    run.rules.with(state, P_SHAPE, run.rail_shape(at, flat, run.curves(state)))
+    run.rules.with(state, P_SHAPE, run.rail_shape(at, flat, run.curves(state), false))
+}
+
+/// The rail beside `at` on side `d` turned towards it, when there is one.
+fn Run.flanking<W: Blocks>(run: Run<W>, at: Pos, d: u8) -> Option<Set> {
+    let rail = run.rail_at(at.to(d))?
+    let state = run.rules.with(rail.state, P_SHAPE, run.flanked_shape(rail, opposite(d)))
+    .Some(Set { x: rail.at.x, y: rail.at.y, z: rail.at.z, state })
 }
 
 /// Turns the neighbouring rails towards a new one.
 fn Run.flank_rails<W: Blocks>(mut run: Run<W>, at: Pos, state: u16, limit: u16) {
     let ends = rail_ends(run.rules.get(state, P_SHAPE))
     for d in [ends.0, ends.1] {
-        if run.rail_at(at.to(d)) is .Some(rail) {
-            let shape = run.flanked_shape(rail, opposite(d))
-            run.set(rail.at, run.rules.with(rail.state, P_SHAPE, shape), limit)
+        if run.flanking(at, d) is .Some(s) {
+            run.set(Pos { x: s.x, y: s.y, z: s.z }, s.state, limit)
         }
     }
 }
@@ -236,7 +255,7 @@ fn Run.rail_update<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> u16 {
         }
     }
     if neighbors == 3 && run.curves(state) {
-        return rules.with(state, P_SHAPE, run.rail_shape(at, shape, true))
+        return rules.with(state, P_SHAPE, run.rail_shape(at, shape, true, false))
     }
     state
 }

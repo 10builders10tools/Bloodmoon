@@ -1,0 +1,108 @@
+/// What a player does: clicks, placing and breaking.
+namespace pulse
+
+/// A click on the block at `p`. False when the block has no use for it.
+pub fn Engine.use_block<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, yaw: f32) -> bool {
+    let state = e.get(l, p)
+    match e.what(state) {
+        .Lever => e.lever_pull(l, p, state),
+        .Button => e.button_press(l, p, state),
+        .Door | .Trapdoor => {
+            // iron ones need power
+            if e.rules.block(state) == e.iron_door || e.rules.block(state) == e.iron_trapdoor { return false }
+            let _ = e.set(l, p, e.rules.with_bool(state, placing.P_OPEN, !e.rules.is(state, placing.P_OPEN)), UPDATE_CLIENTS)
+        },
+        .Gate => e.gate_use(l, p, state, placing.horizontal_facing(if yaw.is_finite() { yaw } else { 0.0 })),
+        .Repeater => {
+            let delay = e.rules.get(state, placing.P_DELAY)
+            let _ = e.set(l, p, e.rules.with(state, placing.P_DELAY, if delay >= 4 { 1 } else { delay + 1 }), UPDATE_ALL)
+        },
+        .Comparator => {
+            let compare = e.rules.get(state, placing.P_MODE) == placing.V_COMPARE
+            let next = e.rules.with(state, placing.P_MODE, if compare { placing.V_SUBTRACT } else { placing.V_COMPARE })
+            let _ = e.set(l, p, next, UPDATE_CLIENTS)
+            e.comparator_refresh(l, p, next)
+        },
+        .Wire => return e.wire_use(l, p, state),
+        .NoteBlock => e.note_use(l, p, state),
+        // shortcut: there is no time of day, so a daylight detector only switches its mode.
+        .Daylight => {
+            let _ = e.set(l, p, e.rules.with_bool(state, placing.P_INVERTED, !e.rules.is(state, placing.P_INVERTED)), UPDATE_CLIENTS)
+        },
+        // one that lost what it carries is cleared away
+        .MovingPiston => {
+            if e.moving.contains(placing.key(p)) { return false }
+            e.remove(l, p, false)
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// The block a player places, with what vanilla decides from power at once.
+pub fn Engine.placement<L: Level + Copy>(e: Engine, l: L, context: placing.Context) -> Option<placing.Set> {
+    let .Some(one) = e.rules.placed_state(e.look(l), context) else { return .None }
+    let p = placing.Pos { x: one.x, y: one.y, z: one.z }
+    if !e.loaded(l, p) { return .None }
+    let state = one.state
+    let state = match e.what(state) {
+        .Repeater => e.rules.with_bool(state, placing.P_LOCKED, e.locked(l, p, state)),
+        .Lamp => e.rules.with_bool(state, placing.P_LIT, e.receives(l, p)),
+        .Door | .Trapdoor | .Gate => {
+            let signal = if e.what(state) == .Door { e.door_powered(l, p, state) } else { e.receives(l, p) }
+            if signal { e.rules.with_bool(e.rules.with_bool(state, placing.P_POWERED, true), placing.P_OPEN, true) } else { state }
+        },
+        .Crafter => e.rules.with_bool(state, placing.P_TRIGGERED, e.receives(l, p)),
+        .NoteBlock => e.note_instrument(l, p, state),
+        .Tripwire => {
+            let next = state
+            for d in [placing.NORTH, placing.SOUTH, placing.WEST, placing.EAST] { next = e.tripwire_shape(next, d, e.get(l, p.to(d))) }
+            next
+        },
+        _ => state,
+    }
+    .Some(placing.Set { x: p.x, y: p.y, z: p.z, state })
+}
+
+/// Puts down a block from `placement`, with its other half.
+pub fn Engine.place<L: Level + Copy>(mut e: Engine, l: L, one: placing.Set) {
+    let p = placing.Pos { x: one.x, y: one.y, z: one.z }
+    if !e.set(l, p, one.state, UPDATE_ALL) { return }
+    let state = e.get(l, p)
+    if e.rules.block(state) != e.rules.block(one.state) { return }
+    if e.rules.partner_of(e.look(l), p, state) is .Some(other) {
+        let _ = e.set(l, placing.Pos { x: other.x, y: other.y, z: other.z }, other.state, UPDATE_ALL)
+    }
+    e.placed_by(l, p, state)
+}
+
+fn Engine.placed_by<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let block = e.rules.block(state)
+    match e.what(state) {
+        .Repeater => if e.input_signal(l, p, state) > 0 { e.schedule(p, block, 1, NORMAL) },
+        .Comparator => if e.comparator_on(l, p, state) { e.schedule(p, block, 1, NORMAL) },
+        .Piston => e.piston_check(l, p, state),
+        .Hook => e.hook_update(l, p, state, false, false, 0, AIR),
+        .Crafter => if e.rules.is(state, placing.P_TRIGGERED) { e.schedule(p, block, TRIGGER_DELAY, NORMAL) },
+        _ => {},
+    }
+}
+
+/// A player breaks the block at `p`. False when there is nothing to break.
+pub fn Engine.break_block<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) -> bool {
+    if !e.loaded(l, p) { return false }
+    let old = e.get(l, p)
+    if e.rules.is_air(old) || e.rules.flag(old, bloodmoon_data.FLAG_LIQUID) { return false }
+    let partner = e.rules.chest_after(e.look(l), p, old)
+    e.remove(l, p, false)
+    if e.what(old) == .MovingPiston {
+        // breaking a moving head takes the extended base behind it
+        let base = p.to(placing.opposite(e.rules.facing(old)))
+        let state = e.get(l, base)
+        if e.what(state) == .Piston && e.rules.is(state, placing.P_EXTENDED) { e.remove(l, base, false) }
+    }
+    if partner is .Some(other) {
+        let _ = e.set(l, placing.Pos { x: other.x, y: other.y, z: other.z }, other.state, UPDATE_ALL)
+    }
+    true
+}

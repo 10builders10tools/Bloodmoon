@@ -63,20 +63,20 @@ fn World.opens(w: World, at: (i32, i32, i32)) -> Opens {
 }
 
 /// Copper chests of any age join.
-fn World.copper_chest(w: World, state: u16) -> bool { w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.ends_with("copper_chest") }
+fn copper_chest(data: bloodmoon_data.Data, state: u16) -> bool { data.blocks[data.states[state.to_u64()].block.to_u64()].name.ends_with("copper_chest") }
 
 /// Blocks of a chest, the half that fills the top rows first.
-fn World.chest_parts(w: World, at: (i32, i32, i32)) -> Vec<(i32, i32, i32)> {
-    let state = w.block(at.0, at.1, at.2) ?? 0
-    let half = property(w.data, state, "type")
+fn chest_parts(light: solar.Solar, data: bloodmoon_data.Data, at: (i32, i32, i32)) -> Vec<(i32, i32, i32)> {
+    let state = light.block(at.0, at.1, at.2) ?? 0
+    let half = property(data, state, "type")
     if half != "left" && half != "right" { return [at] }
-    let facing = property(w.data, state, "facing")
+    let facing = property(data, state, "facing")
     let (dx, dz): (i32, i32) = if facing == "north" { (1, 0) } else if facing == "south" { (-1, 0) } else if facing == "east" { (0, 1) } else { (0, -1) }
     let other = if half == "left" { (at.0 + dx, at.1, at.2 + dz) } else { (at.0 - dx, at.1, at.2 - dz) }
-    let there = w.block(other.0, other.1, other.2) ?? 0
-    let fits = (w.data.states[there.to_u64()].block == w.data.states[state.to_u64()].block || (w.copper_chest(there) && w.copper_chest(state)))
-        && property(w.data, there, "facing") == facing
-        && property(w.data, there, "type") == (if half == "left" { "right" } else { "left" })
+    let there = light.block(other.0, other.1, other.2) ?? 0
+    let fits = (data.states[there.to_u64()].block == data.states[state.to_u64()].block || (copper_chest(data, there) && copper_chest(data, state)))
+        && property(data, there, "facing") == facing
+        && property(data, there, "type") == (if half == "left" { "right" } else { "left" })
     if !fits { return [at] }
     if half == "right" { [at, other] } else { [other, at] }
 }
@@ -87,6 +87,9 @@ fn World.watch(mut w: World, parts: Vec<(i32, i32, i32)>, opened: bool) {
         let before = w.boxes.viewers.remove(key) ?? 0
         let now = if opened { before + 1 } else { before.saturating_sub(1) }
         if now > 0 { w.boxes.viewers.insert(key, now) }
+        let p = placing.Pos { x: at.0, y: at.1, z: at.2 }
+        w.pulse.viewers_changed(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p)
+        w.settle()
         if w.opens(at) != .Chest { continue }
         let state = w.block(at.0, at.1, at.2) ?? 0
         let lid = vascular.BlockEvent {
@@ -103,7 +106,7 @@ fn World.watch(mut w: World, parts: Vec<(i32, i32, i32)>, opened: bool) {
 fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
     let kind = w.opens(at)
     if kind == .Nothing { return false }
-    let parts: Vec<(i32, i32, i32)> = if kind == .Chest { w.chest_parts(at) } else if kind == .Table { [] } else { [at] }
+    let parts: Vec<(i32, i32, i32)> = if kind == .Chest { chest_parts(w.light, w.data, at) } else if kind == .Table { [] } else { [at] }
     if kind == .Chest {
         // A full block on top keeps the lid shut.
         for p in parts {
@@ -156,4 +159,38 @@ fn check_window(mut c: Conn, mut w: World) {
     let gone = w.opens(at) == .Nothing
     for p in c.bag.parts { gone = gone || !w.boxes.items.contains(box_key(p)) }
     if gone || dx * dx + dy * dy + dz * dz > WINDOW_REACH * WINDOW_REACH { close_window(mut c, mut w, true) }
+}
+
+/// Comparators beside containers whose items may have changed look again.
+fn World.contents_changed(mut w: World, parts: Vec<(i32, i32, i32)>) {
+    for at in parts {
+        let .Some(state) = w.block(at.0, at.1, at.2) else { continue }
+        let p = placing.Pos { x: at.0, y: at.1, z: at.2 }
+        let block = w.data.states[state.to_u64()].block.to_u64()
+        w.pulse.output_changed(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p, block)
+    }
+    w.settle()
+}
+
+/// What a comparator reads from a container: how full it is, from 0 to 15.
+fn container_signal(level: Seen, at: (i32, i32, i32)) -> u8 {
+    let .Some(state) = level.light.block(at.0, at.1, at.2) else { return 0 }
+    let kind = level.opens[level.data.states[state.to_u64()].block.to_u64()]
+    if kind.size() == 0 { return 0 }
+    let parts: Vec<(i32, i32, i32)> = if kind == .Chest { chest_parts(level.light, level.data, at) } else { [at] }
+    let full: f64 = 0.0
+    for p in parts {
+        // a full block on top keeps a chest shut, which also hides it from comparators
+        if kind == .Chest && level.light.block(p.0, p.1 + 1, p.2) is .Some(above)
+            && (level.data.states[above.to_u64()].flags & bloodmoon_data.FLAG_SOLID_BLOCK) != 0 {
+            return 0
+        }
+        let .Some(stacks) = level.boxes.items.get_view(box_key(p)) else { continue }
+        for s in stacks {
+            if s.is_empty() { continue }
+            full += s.count.to_f64() / level.items.menus.items.list[s.item].max.to_f64()
+        }
+    }
+    if full <= 0.0 { return 0 }
+    (full / (kind.size() * parts.len()).to_f64() * 14.0).floor().to_u64().to_u8() + 1
 }
