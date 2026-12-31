@@ -130,3 +130,66 @@ test "decorating is deterministic, stays in reach and only replaces what it may"
         assert others > 100
     }
 }
+
+// Nine chunks of stone up to a grass floor at y 63, all of one biome.
+fn flat(p: Palette, biome: u8) -> (Vec<Vec<u16>>, Vec<Vec<u8>>) fails { DataError } {
+    let stone = p.state("stone")?
+    let grass = p.state("grass_block")?
+    let blocks: Vec<Vec<u16>> = []
+    let biomes: Vec<Vec<u8>> = []
+    for _ in 0..9u64 {
+        let chunk = Vec.filled<u16>(98304, p.air)
+        for column in 0..256u64 {
+            for y in 0..127u64 {
+                chunk[y + column * 384] = stone
+            }
+            chunk[127 + column * 384] = grass
+        }
+        blocks.push(move chunk)
+        biomes.push(Vec.filled<u8>(1536, biome))
+    }
+    (blocks, biomes)
+}
+
+test "trees grow on the ground, with leaves near their logs" {
+    provide { std.sys.Host } {
+        let tree = overworld_tree()?
+        let f = load_features(tree, 3)?
+        let p = f.palette
+        for name in ["forest", "birch_forest", "taiga", "savanna", "dark_forest", "swamp"] {
+            let biome: u64 = 0
+            while biome < tree.names.len() && tree.names[biome] != name {
+                biome += 1
+            }
+            let input = flat(p, biome.to_u8())?
+            let logs: u64 = 0
+            let leaves: u64 = 0
+            for chunk in [0i32, 1, 2, 3] {
+                let area = Area.new(p, chunk, 0, input.0)?
+                for write in f.decorate(chunk, 0, input.0, input.1)? {
+                    area.set(p, write.x, write.y, write.z, write.state)
+                }
+                for x in (chunk * 16 - 16)..(chunk * 16 + 32) {
+                    for z in -16..32i32 {
+                        for y in 64..100i32 {
+                            let state = area.get(p, x, y, z)
+                            if f.tagged(state, "logs") {
+                                logs += 1
+                                let below = area.get(p, x, 63, z)
+                                if y == 64 {
+                                    assert p.is(below, "dirt") || p.is(below, "grass_block")
+                                }
+                            }
+                            if p.value(state, "persistent") == "false" {
+                                leaves += 1
+                                assert p.value(state, "distance") != ""
+                            }
+                        }
+                    }
+                }
+            }
+            dbg("$name: $logs logs, $leaves leaves")
+            assert logs > 20 && leaves > 100
+        }
+    }
+}

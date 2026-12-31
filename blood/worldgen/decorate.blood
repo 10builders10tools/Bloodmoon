@@ -1,6 +1,7 @@
 namespace worldgen
 
-// Decorating one chunk: placement, predicates, state providers and feature dispatch.
+// Decorating one chunk: placement, predicates, state providers and the features other than
+// trees.
 
 const MAX_POSITIONS: u64 = 4096
 
@@ -348,6 +349,8 @@ fn Features.run_feature(f: Features, mut d: Deco, at: u64, top: u64, depth: u64,
         f.simple_block(mut d, config, x, y, z)
     } else if kind == F_COLUMN {
         f.column(mut d, config, x, y, z)
+    } else if kind == F_TREE {
+        f.tree(mut d, config, x, y, z)
     } else if kind == F_SEQUENCE && depth < MAX_FEATURE_DEPTH {
         // Stops at the first part that places nothing.
         for i in 0..f.selectors[config].options.len() {
