@@ -67,7 +67,7 @@ fn Engine.hopper_check<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, sta
     }
 }
 
-// shortcut: no items move yet, so the scheduled tick of a dropper or crafter does nothing.
+// shortcut: a crafter takes power but crafts nothing yet.
 fn Engine.dispenser_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
     let signal = e.receives(l, p) || e.receives(l, p.to(placing.UP))
     if signal == e.rules.is(state, placing.P_TRIGGERED) { return }

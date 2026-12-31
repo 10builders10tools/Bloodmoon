@@ -1,0 +1,443 @@
+/// Vanilla's random ticks: growing, spreading, decaying and melting.
+namespace pulse
+
+const NOTHING: u8 = 0
+const CROP: u8 = 1
+const BEETROOT: u8 = 2
+const STEM: u8 = 3
+const ATTACHED_STEM: u8 = 4
+const WART: u8 = 5
+const COCOA: u8 = 6
+const BERRIES: u8 = 7
+const FARMLAND: u8 = 8
+const GRASS: u8 = 9
+const CANE: u8 = 10
+const CACTUS: u8 = 11
+const BAMBOO: u8 = 12
+const BAMBOO_SHOOT: u8 = 13
+const VINE: u8 = 14
+const LEAVES: u8 = 15
+const ICE: u8 = 16
+const SNOW: u8 = 17
+const HANGING_PLANT: u8 = 18
+const RISING_PLANT: u8 = 19
+const KELP: u8 = 20
+
+/// Light a crop or a plant needs to grow.
+const GROW_LIGHT: u8 = 9
+const NO_DECAY: u16 = 7
+const BOTTOM_Y: i32 = -64
+
+fn grows_of(name: str) -> u8 {
+    match name {
+        "wheat" | "carrots" | "potatoes" => CROP,
+        "beetroots" => BEETROOT,
+        "melon_stem" | "pumpkin_stem" => STEM,
+        "attached_melon_stem" | "attached_pumpkin_stem" => ATTACHED_STEM,
+        "nether_wart" => WART,
+        "cocoa" => COCOA,
+        "sweet_berry_bush" => BERRIES,
+        "farmland" => FARMLAND,
+        "grass_block" | "mycelium" => GRASS,
+        "sugar_cane" => CANE,
+        "cactus" => CACTUS,
+        "bamboo" => BAMBOO,
+        "bamboo_sapling" => BAMBOO_SHOOT,
+        "vine" => VINE,
+        "ice" => ICE,
+        "snow" => SNOW,
+        "weeping_vines" | "cave_vines" => HANGING_PLANT,
+        "twisting_vines" => RISING_PLANT,
+        "kelp" => KELP,
+        _ => if name.ends_with("_leaves") { LEAVES } else { NOTHING },
+    }
+}
+
+/// How far the sky's light is turned down at this time of day.
+fn sky_darken(time: u64) -> u8 {
+    let t = (time % 24000).to_f64()
+    if t < 133.0 { t += 24000.0 }
+    let night: f64 = 0.26666668
+    let level: f64 = if t <= 11867.0 { 1.0 }
+        else if t < 13670.0 { 1.0 - (1.0 - night) * (t - 11867.0) / 1803.0 }
+        else if t <= 22330.0 { night }
+        else { night + (1.0 - night) * (t - 22330.0) / 1803.0 }
+    (15.0f32 - (15.0 * level).to_f32()).to_f64().to_i64().to_u64().to_u8()
+}
+
+/// Vanilla `getRawBrightness`: the block's light or the sky's, whichever is stronger.
+fn Engine.brightness<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, darken: u8) -> u8 {
+    let light = level_light<L>(l, p)
+    std.num.max(light.0, if light.1 > darken { light.1 - darken } else { 0 })
+}
+
+fn Engine.chance(mut e: Engine, one_in: u64) -> bool { e.next_random() % one_in == 0 }
+
+fn Engine.roll(mut e: Engine) -> f64 { (e.next_random() >> 11).to_f64() / 9007199254740992.0 }
+
+fn Engine.age(e: Engine, state: u16) -> u16 { e.rules.index(state, placing.P_AGE) }
+
+fn Engine.aged(e: Engine, state: u16, age: u16) -> u16 { e.rules.set_index(state, placing.P_AGE, age) }
+
+fn Engine.empty<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool { e.rules.is_air(e.get(l, p)) }
+
+/// Whether random ticks do anything to a block of this state.
+pub fn Engine.grows(e: Engine, state: u16) -> bool {
+    e.rules.flag(state, bloodmoon_data.FLAG_RANDOM_TICKS) && e.info[e.rules.block(state)].grows != NOTHING
+}
+
+pub fn Engine.random_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    let state = e.get(l, p)
+    if !e.grows(state) { return }
+    e.handling = true
+    let kind = e.info[e.rules.block(state)].grows
+    if kind == CROP { e.crop_tick(l, p, state, 7) }
+    else if kind == BEETROOT { if !e.chance(3) { e.crop_tick(l, p, state, 3) } }
+    else if kind == STEM { e.stem_tick(l, p, state) }
+    else if kind == WART { if e.age(state) < 3 && e.chance(10) { e.grow(l, p, state) } }
+    else if kind == COCOA { if e.chance(5) && e.age(state) < 2 { e.grow(l, p, state) } }
+    else if kind == BERRIES {
+        if e.age(state) < 3 && e.chance(5) && e.brightness(l, p.to(placing.UP), 0) >= GROW_LIGHT { e.grow(l, p, state) }
+    }
+    else if kind == FARMLAND { e.farmland_tick(l, p, state) }
+    else if kind == GRASS { e.grass_tick(l, p, state) }
+    else if kind == CANE { e.cane_tick(l, p, state) }
+    else if kind == CACTUS { e.cactus_tick(l, p, state) }
+    else if kind == BAMBOO { e.bamboo_tick(l, p, state) }
+    else if kind == BAMBOO_SHOOT {
+        let up = p.to(placing.UP)
+        if e.chance(3) && e.empty(l, up) && e.brightness(l, up, 0) >= GROW_LIGHT {
+            let _ = e.set(l, up, e.rules.set_index(e.rules.default_state(e.bamboo), placing.P_LEAVES, 1), UPDATE_ALL)
+        }
+    }
+    else if kind == VINE { e.vine_tick(l, p, state) }
+    else if kind == LEAVES { e.decay(l, p, state) }
+    else if kind == ICE {
+        if level_light<L>(l, p).0 > 11 - std.num.min(e.opacity[state.to_u64()], 11) {
+            let _ = e.set(l, p, e.water, UPDATE_ALL)
+        }
+    }
+    else if kind == SNOW {
+        if level_light<L>(l, p).0 > 11 { e.come_off(l, p) }
+    }
+    else { e.plant_tick(l, p, state, kind) }
+    e.handling = false
+}
+
+/// One more step of age, told to the players but not to the neighbours.
+fn Engine.grow<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let _ = e.set(l, p, e.aged(state, e.age(state) + 1), UPDATE_CLIENTS)
+}
+
+/// Vanilla `getGrowthSpeed`: farmland around helps, crowding the same crop halves it.
+fn Engine.growth_speed<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, block: u64) -> f32 {
+    let speed: f32 = 1.0
+    for dx in -1i32..2 {
+        for dz in -1i32..2 {
+            let soil = e.get(l, placing.Pos { x: p.x + dx, y: p.y - 1, z: p.z + dz })
+            let gain: f32 = 0.0
+            if e.info[e.rules.block(soil)].grows == FARMLAND {
+                gain = if e.rules.index(soil, placing.P_MOISTURE) > 0 { 3.0 } else { 1.0 }
+            }
+            speed += if dx == 0 && dz == 0 { gain } else { gain / 4.0 }
+        }
+    }
+    let beside = (e.same(l, p.to(placing.WEST), block) || e.same(l, p.to(placing.EAST), block))
+        && (e.same(l, p.to(placing.NORTH), block) || e.same(l, p.to(placing.SOUTH), block))
+    let corner = e.same(l, p.to(placing.WEST).to(placing.NORTH), block) || e.same(l, p.to(placing.EAST).to(placing.NORTH), block)
+        || e.same(l, p.to(placing.EAST).to(placing.SOUTH), block) || e.same(l, p.to(placing.WEST).to(placing.SOUTH), block)
+    if beside || corner { speed / 2.0 } else { speed }
+}
+
+fn Engine.same<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, block: u64) -> bool {
+    e.rules.block(e.get(l, p)) == block
+}
+
+fn Engine.speeds_up<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
+    if e.brightness(l, p, 0) < GROW_LIGHT { return false }
+    let speed = e.growth_speed(l, p, e.rules.block(state))
+    e.chance((25.0f32 / speed).to_f64().to_i64().to_u64() + 1)
+}
+
+fn Engine.crop_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, ripe: u16) {
+    if e.age(state) < ripe && e.speeds_up(l, p, state) { e.grow(l, p, state) }
+}
+
+fn Engine.stem_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if !e.speeds_up(l, p, state) { return }
+    if e.age(state) < 7 {
+        e.grow(l, p, state)
+        return
+    }
+    let dir = AROUND[e.next_random() % 4]
+    let beside = p.to(dir)
+    let soil = e.get(l, beside.to(placing.DOWN))
+    let fruit_soil = e.info[e.rules.block(soil)].fruit_soil
+    if !e.empty(l, beside) || !fruit_soil { return }
+    let melon = e.rules.block(state) == e.melon_stem
+    let _ = e.set(l, beside, e.rules.default_state(if melon { e.melon } else { e.pumpkin }), UPDATE_ALL)
+    let attached = e.rules.default_state(if melon { e.attached_melon } else { e.attached_pumpkin })
+    let _ = e.set(l, p, e.rules.face_to(attached, dir), UPDATE_ALL)
+}
+
+/// An attached stem whose fruit is gone stands up again.
+fn Engine.stem_shape(e: Engine, state: u16, dir: u8, neighbor: u16) -> u16 {
+    if dir != e.rules.facing(state) { return state }
+    let melon = e.rules.block(state) == e.attached_melon
+    if e.rules.block(neighbor) == (if melon { e.melon } else { e.pumpkin }) { return state }
+    e.aged(e.rules.default_state(if melon { e.melon_stem } else { e.pumpkin_stem }), 7)
+}
+
+fn Engine.farmland_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let moisture = e.rules.index(state, placing.P_MOISTURE)
+    if e.near_water(l, p) {
+        if moisture < 7 { let _ = e.set(l, p, e.rules.set_index(state, placing.P_MOISTURE, 7), UPDATE_CLIENTS) }
+    } else if moisture > 0 {
+        let _ = e.set(l, p, e.rules.set_index(state, placing.P_MOISTURE, moisture - 1), UPDATE_CLIENTS)
+    } else if !e.info[e.rules.block(e.get(l, p.to(placing.UP)))].keeps_farmland {
+        let _ = e.set(l, p, e.dirt, UPDATE_ALL)
+    }
+}
+
+fn Engine.near_water<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    for dy in 0i32..2 {
+        for dx in -4i32..5 {
+            for dz in -4i32..5 {
+                if e.fluid(e.get(l, placing.Pos { x: p.x + dx, y: p.y + dy, z: p.z + dz })).is(WATER) { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Whether grass at `p` gets enough light through the block above it.
+fn Engine.grass_lives<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    let above = e.get(l, p.to(placing.UP))
+    if e.rules.block(above) == e.snow && e.rules.index(above, placing.P_LAYERS) == 0 { return true }
+    if e.fluid(above).amount == 8 { return false }
+    let shaped = bloodmoon_data.FLAG_CAN_OCCLUDE | bloodmoon_data.FLAG_SHAPE_LIGHT_OCCLUSION
+    let covers = e.rules.flag(above, bloodmoon_data.FLAG_CAN_OCCLUDE) && e.rules.flag(above, bloodmoon_data.FLAG_SHAPE_LIGHT_OCCLUSION)
+        && (e.sides[above.to_u64()] & 1) != 0
+    !covers && e.opacity[above.to_u64()] < 15
+}
+
+fn Engine.grass_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if !e.grass_lives(l, p) {
+        let _ = e.set(l, p, e.dirt, UPDATE_ALL)
+        return
+    }
+    if e.brightness(l, p.to(placing.UP), sky_darken(e.time)) < GROW_LIGHT { return }
+    let grass = e.rules.default_state(e.rules.block(state))
+    for _ in 0..4u64 {
+        let q = placing.Pos {
+            x: p.x + (e.next_random() % 3).to_i64().to_i32() - 1,
+            y: p.y + (e.next_random() % 5).to_i64().to_i32() - 3,
+            z: p.z + (e.next_random() % 3).to_i64().to_i32() - 1,
+        }
+        if e.get(l, q) != e.dirt { continue }
+        let above = e.get(l, q.to(placing.UP))
+        if e.grass_lives(l, q) && !e.fluid(above).is(WATER) {
+            let snowy = e.info[e.rules.block(above)].snowy
+            let _ = e.set(l, q, e.rules.with_bool(grass, placing.P_SNOWY, snowy), UPDATE_ALL)
+        }
+    }
+}
+
+/// How many blocks of the same kind stand under `p`, up to `most`.
+fn Engine.below<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, block: u64, most: i32) -> i32 {
+    let n: i32 = 0
+    while n < most && e.same(l, placing.Pos { x: p.x, y: p.y - n - 1, z: p.z }, block) { n += 1 }
+    n
+}
+
+fn Engine.cane_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let up = p.to(placing.UP)
+    if !e.empty(l, up) || e.below(l, p, e.rules.block(state), 3) + 1 >= 3 { return }
+    let age = e.age(state)
+    if age == 15 {
+        let _ = e.set(l, up, e.rules.default_state(e.rules.block(state)), UPDATE_ALL)
+        let _ = e.set(l, p, e.aged(state, 0), UPDATE_INVISIBLE | UPDATE_SKIP_SIDE_EFFECTS)
+    } else {
+        let _ = e.set(l, p, e.aged(state, age + 1), UPDATE_INVISIBLE | UPDATE_SKIP_SIDE_EFFECTS)
+    }
+}
+
+fn Engine.cactus_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let up = p.to(placing.UP)
+    if !e.empty(l, up) { return }
+    let age = e.age(state)
+    let height = 1 + e.below(l, p, e.rules.block(state), 16)
+    if age == 15 && height >= 3 { return }
+    if age == 8 && e.cactus_fits(l, up) {
+        if e.roll() <= (if height >= 3 { 0.25 } else { 0.1 }) {
+            let _ = e.set(l, up, e.rules.default_state(e.cactus_flower), UPDATE_ALL)
+        }
+    } else if age == 15 && height < 3 {
+        let _ = e.set(l, up, e.rules.default_state(e.rules.block(state)), UPDATE_ALL)
+        let _ = e.set(l, p, e.aged(state, 0), UPDATE_INVISIBLE | UPDATE_SKIP_SIDE_EFFECTS)
+    }
+    if age < 15 { let _ = e.set(l, p, e.aged(state, age + 1), UPDATE_INVISIBLE | UPDATE_SKIP_SIDE_EFFECTS) }
+}
+
+/// Nothing solid and no lava beside, so a cactus could stand there.
+fn Engine.cactus_fits<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    for d in AROUND {
+        let near = e.get(l, p.to(d))
+        if e.solid_ground(near) || e.fluid(near).is(LAVA) { return false }
+    }
+    true
+}
+
+fn Engine.bamboo_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let up = p.to(placing.UP)
+    if e.rules.index(state, placing.P_STAGE) != 0 || !e.chance(3) || !e.empty(l, up) || e.brightness(l, up, 0) < GROW_LIGHT { return }
+    let bamboo = e.rules.block(state)
+    let height = e.below(l, p, bamboo, 16) + 2
+    if height > 16 { return }
+    let under = e.get(l, p.to(placing.DOWN))
+    let deeper = e.get(l, placing.Pos { x: p.x, y: p.y - 2, z: p.z })
+    let leaves: u16 = 1
+    if e.rules.block(under) == bamboo && e.rules.index(under, placing.P_LEAVES) != 0 {
+        leaves = 2
+        if e.rules.block(deeper) == bamboo {
+            let _ = e.set(l, p.to(placing.DOWN), e.rules.set_index(under, placing.P_LEAVES, 1), UPDATE_ALL)
+            let _ = e.set(l, placing.Pos { x: p.x, y: p.y - 2, z: p.z }, e.rules.set_index(deeper, placing.P_LEAVES, 0), UPDATE_ALL)
+        }
+    }
+    let thick: u16 = if e.age(state) != 1 && e.rules.block(deeper) != bamboo { 0 } else { 1 }
+    let stage: u16 = if (height >= 11 && e.roll() < 0.25) || height == 15 { 1 } else { 0 }
+    let next = e.rules.set_index(e.rules.set_index(e.aged(e.rules.default_state(bamboo), thick), placing.P_LEAVES, leaves), placing.P_STAGE, stage)
+    let _ = e.set(l, up, next, UPDATE_ALL)
+}
+
+/// Kelp and the hanging and rising vines: the head moves on and leaves a stalk behind.
+fn Engine.plant_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, kind: u8) {
+    let age = e.age(state)
+    let cave = e.rules.block(state) == e.cave_vines
+    let chance: f64 = if kind == KELP { 0.14 } else { 0.1 }
+    if age >= 25 || e.roll() >= chance { return }
+    let dir = if kind == HANGING_PLANT { placing.DOWN } else { placing.UP }
+    let next = p.to(dir)
+    let there = e.get(l, next)
+    let room = if kind == KELP { e.is_liquid(there) && e.fluid(there).is(WATER) && e.fluid(there).source } else { e.rules.is_air(there) }
+    if !room { return }
+    let head = e.aged(state, age + 1)
+    if cave { head = e.rules.with_bool(head, placing.P_BERRIES, e.roll() < 0.11) }
+    let _ = e.set(l, next, head, UPDATE_ALL)
+    let stalk = e.info[e.rules.block(state)].stalk
+    if stalk != 0 && e.rules.block(e.get(l, p)) == e.rules.block(state) {
+        let body = e.rules.default_state(stalk)
+        if cave { body = e.rules.with_bool(body, placing.P_BERRIES, e.rules.is(state, placing.P_BERRIES)) }
+        let _ = e.set(l, p, body, UPDATE_ALL)
+    }
+}
+
+/// A leaf's steps from a log, 7 when it has none.
+fn Engine.leaf_distance(e: Engine, state: u16) -> u16 {
+    let block = e.rules.block(state)
+    if e.info[block].holds_leaves { return 0 }
+    if e.info[block].grows == LEAVES { e.rules.index(state, placing.P_DISTANCE) + 1 } else { NO_DECAY }
+}
+
+fn Engine.leaf_shape(mut e: Engine, p: placing.Pos, state: u16, neighbor: u16) {
+    let distance = e.leaf_distance(neighbor) + 1
+    if distance != 1 || e.leaf_distance(state) != distance { e.schedule(p, e.rules.block(state), 1, NORMAL) }
+}
+
+fn Engine.leaf_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let distance = NO_DECAY
+    let all: [u8; 6] = [0, 1, 2, 3, 4, 5]
+    for d in all { distance = std.num.min(distance, e.leaf_distance(e.get(l, p.to(d))) + 1) }
+    let next = e.rules.set_index(state, placing.P_DISTANCE, distance - 1)
+    if next != state { let _ = e.set(l, p, next, UPDATE_ALL) }
+}
+
+fn Engine.decay<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if !e.rules.is(state, placing.P_PERSISTENT) && e.leaf_distance(state) == NO_DECAY { e.come_off(l, p) }
+}
+
+/// Whether a vine holds on to the block on that side.
+fn Engine.holds_vine<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, dir: u8) -> bool {
+    (e.sides[e.get(l, p.to(dir)).to_u64()] & (1u8 << placing.opposite(dir).to_u32().to_u8())) != 0
+}
+
+fn Engine.face(e: Engine, state: u16, dir: u8) -> bool { e.rules.is(state, dir.to_u64()) }
+
+fn Engine.vine_at(e: Engine, dir: u8) -> u16 {
+    let none = e.rules.default_state(e.vine)
+    e.rules.with_bool(none, dir.to_u64(), true)
+}
+
+fn Engine.has_sides(e: Engine, state: u16) -> bool {
+    e.face(state, placing.NORTH) || e.face(state, placing.EAST) || e.face(state, placing.SOUTH) || e.face(state, placing.WEST)
+}
+
+/// Vanilla stops vines where five or more are close.
+fn Engine.vine_room<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    let n: u64 = 0
+    for dx in -4i32..5 {
+        for dy in -1i32..2 {
+            for dz in -4i32..5 {
+                if e.same(l, placing.Pos { x: p.x + dx, y: p.y + dy, z: p.z + dz }, e.vine) { n += 1 }
+            }
+        }
+    }
+    n <= 4
+}
+
+/// Vanilla `VineBlock.randomTick`.
+fn Engine.vine_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if !e.chance(4) { return }
+    let dir = (e.next_random() % 6).to_u8()
+    let up = p.to(placing.UP)
+    if dir >= 2 && !e.face(state, dir) {
+        if !e.vine_room(l, p) { return }
+        let side = p.to(dir)
+        if !e.empty(l, side) {
+            if e.holds_vine(l, p, dir) { let _ = e.set(l, p, e.rules.with_bool(state, dir.to_u64(), true), UPDATE_CLIENTS) }
+            return
+        }
+        let cw = placing.clockwise(dir)
+        let ccw = placing.opposite(cw)
+        if e.face(state, cw) && e.holds_vine(l, side, cw) {
+            let _ = e.set(l, side, e.vine_at(cw), UPDATE_CLIENTS)
+        } else if e.face(state, ccw) && e.holds_vine(l, side, ccw) {
+            let _ = e.set(l, side, e.vine_at(ccw), UPDATE_CLIENTS)
+        } else {
+            let back = placing.opposite(dir)
+            if e.face(state, cw) && e.empty(l, side.to(cw)) && e.holds_vine(l, p.to(cw), back) {
+                let _ = e.set(l, side.to(cw), e.vine_at(back), UPDATE_CLIENTS)
+            } else if e.face(state, ccw) && e.empty(l, side.to(ccw)) && e.holds_vine(l, p.to(ccw), back) {
+                let _ = e.set(l, side.to(ccw), e.vine_at(back), UPDATE_CLIENTS)
+            } else if e.roll() < 0.05 && e.holds_vine(l, side, placing.UP) {
+                let _ = e.set(l, side, e.vine_at(placing.UP), UPDATE_CLIENTS)
+            }
+        }
+        return
+    }
+    if dir == placing.UP && p.y < placing.MAX_Y {
+        if e.holds_vine(l, p, dir) {
+            let _ = e.set(l, p, e.rules.with_bool(state, placing.P_UP, true), UPDATE_CLIENTS)
+            return
+        }
+        if e.empty(l, up) {
+            if !e.vine_room(l, p) { return }
+            let above = state
+            for d in AROUND {
+                if e.next_random() % 2 == 0 || !e.holds_vine(l, up, d) { above = e.rules.with_bool(above, d.to_u64(), false) }
+            }
+            if e.has_sides(above) { let _ = e.set(l, up, above, UPDATE_CLIENTS) }
+            return
+        }
+    }
+    if p.y <= BOTTOM_Y { return }
+    let below = p.to(placing.DOWN)
+    let under = e.get(l, below)
+    if !e.rules.is_air(under) && e.rules.block(under) != e.vine { return }
+    let before = if e.rules.is_air(under) { e.rules.default_state(e.vine) } else { under }
+    let after = before
+    for d in AROUND {
+        if e.next_random() % 2 == 0 && e.face(state, d) { after = e.rules.with_bool(after, d.to_u64(), true) }
+    }
+    if before != after && e.has_sides(after) { let _ = e.set(l, below, after, UPDATE_CLIENTS) }
+}

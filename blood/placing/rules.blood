@@ -107,8 +107,14 @@ pub const P_INSTRUMENT: u64 = 44
 pub const P_CRAFTING: u64 = 45
 pub const P_LEVEL: u64 = 46
 pub const P_BITES: u64 = 47
-const NKEYS: u64 = 48
-const LATE_KEYS: [str; 16] = ["signal_fire", "bottom", "flower_amount", "segment_amount", "power", "locked", "extended", "short", "triggered", "enabled", "disarmed", "note", "instrument", "crafting", "level", "bites"]
+pub const P_AGE: u64 = 48
+pub const P_MOISTURE: u64 = 49
+pub const P_DISTANCE: u64 = 50
+pub const P_STAGE: u64 = 51
+pub const P_LEAVES: u64 = 52
+pub const P_BERRIES: u64 = 53
+const NKEYS: u64 = 54
+const LATE_KEYS: [str; 22] = ["signal_fire", "bottom", "flower_amount", "segment_amount", "power", "locked", "extended", "short", "triggered", "enabled", "disarmed", "note", "instrument", "crafting", "level", "bites", "age", "moisture", "distance", "stage", "leaves", "berries"]
 
 // Block tag bits, in `TAGS` order.
 const TAGS: [str; 30] = ["slabs", "stairs", "logs", "fences", "wooden_fences", "fence_gates", "walls", "doors", "trapdoors", "leaves", "c:glass_panes", "bars", "copper_chests", "standing_signs", "wall_signs", "ceiling_hanging_signs", "wall_hanging_signs", "rails", "snow", "wall_post_override", "wall_side_shape_override", "unstable_bottom_center", "cannot_support_snow_layer", "support_override_snow_layer", "supports_sugar_cane", "supports_sugar_cane_adjacently", "supports_cactus", "support_override_cactus_flower", "buttons", "stone_buttons"]
@@ -597,6 +603,14 @@ pub fn Rules.with_index(r: Rules, s: u16, key: u64, index: u16) -> u16 {
 }
 
 /// The `facing` property as a direction.
+/// `s` with property `key` at place `i` of its values; unchanged when the block has no such property.
+pub fn Rules.set_index(r: Rules, s: u16, key: u64, i: u16) -> u16 {
+    let b = r.block(s)
+    let slot = r.slots[b * NKEYS + key]
+    if i >= slot.count { return s }
+    s - r.index(s, key) * slot.stride + i * slot.stride
+}
+
 pub fn Rules.facing(r: Rules, s: u16) -> u8 {
     let c = r.get(s, P_FACING)
     if c >= V_DOWN && c < V_DOWN + 6 { c - V_DOWN } else { NORTH }

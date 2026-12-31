@@ -221,13 +221,16 @@ fn World.box_tag(w: World, at: (i32, i32, i32), stacks: Vec<inventory.Stack>) ->
     let any = false
     for s in stacks { any = any || !s.is_empty() }
     let .Some(state) = w.block(at.0, at.1, at.2) else { return .None }
-    if !any { return .None }
+    // an empty hopper is still saved, so it is known again and runs
+    let hopper = w.opens(at) == .Hopper
+    if !any && !hopper { return .None }
     let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
     let id = if name.ends_with("copper_chest") { "chest" } else { name }
     let fields: Vec<marrow.Field> = [
         field("id", .Str("$NAMESPACE$id")), field("x", .Int(at.0)), field("y", .Int(at.1)), field("z", .Int(at.2)),
         field("Items", w.items.item_list(stacks)),
     ]
+    if hopper && w.hoppers.index.lookup(box_key(at)) is .Some(i) { fields.push(field("TransferCooldown", .Int(w.hoppers.list[i].cooldown))) }
     .Some(.Compound(fields))
 }
 
@@ -244,6 +247,7 @@ fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         let stacks = Vec.filled(size, inventory.Stack.empty())
         if marrow.find_field(fields, "Items") is .Some(i) { w.items.read_list(fields[i].tag, mut stacks, size, false) ?? () }
         w.boxes.items.insert(box_key((x, y, z)), move stacks)
+        if w.opens((x, y, z)) == .Hopper { w.add_hopper((x, y, z), marrow.int_field(fields, "TransferCooldown") ?? 0) }
     }
 }
 
@@ -251,6 +255,9 @@ fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
 fn World.mark_boxes(mut w: World) {
     let lying: Set<u64> = Set.new()
     for one in w.ground.items {
+        if !one.kept { let _ = lying.insert(chunk_key((chunk_of(one.x), chunk_of(one.z)))) }
+    }
+    for one in w.ground.falling {
         if !one.kept { let _ = lying.insert(chunk_key((chunk_of(one.x), chunk_of(one.z)))) }
     }
     for key in lying.items_view() {
@@ -299,6 +306,15 @@ pub fn World.take_changes(mut w: World) -> Batch {
         list.push(w.item_tag(w.ground.items[i]))
         ground.insert(chunk, move list)
         w.ground.items[i].kept = true
+    }
+    for i in 0..w.ground.falling.len() {
+        let chunk = chunk_key((chunk_of(w.ground.falling[i].x), chunk_of(w.ground.falling[i].z)))
+        let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
+        if !edited { continue }
+        let list = ground.remove(chunk) ?? []
+        list.push(w.falling_tag(w.ground.falling[i]))
+        ground.insert(chunk, move list)
+        w.ground.falling[i].kept = true
     }
     let out = std.mem.replace(mut w.leaving, Batch.new())
     out.time = w.pulse.time

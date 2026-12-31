@@ -6,7 +6,7 @@ pub enum What {
     Other, Wire, Repeater, Comparator, Torch, WallTorch, RedstoneBlock, Lever, Button, Plate, WeightedPlate,
     DetectorRail, Rail, PoweredRail, Tripwire, Hook, Piston, PistonHead, MovingPiston, Observer, Lamp,
     CopperBulb, Door, Trapdoor, Gate, Hopper, Dispenser, Crafter, NoteBlock, Target, Daylight, Sculk,
-    TrappedChest,
+    TrappedChest, Falling,
 }
 
 /// Everything about a block that redstone asks, looked up once.
@@ -21,6 +21,23 @@ struct Info {
     instrument: u16
     /// A mob head: its sound is read from above the note block.
     head: bool
+    /// What a fluid does here, one of the `HOLDS` kinds.
+    holds: u8
+    /// Keeps a fluid from looking past it for the way it runs.
+    stops: bool
+    /// The concrete block a powder turns into in water, 0 for every other block.
+    hardens: u64
+    /// What random ticks do, one of the `growth` kinds.
+    grows: u8
+    /// The block a growing head leaves behind it, 0 for none.
+    stalk: u64
+    keeps_farmland: bool
+    fruit_soil: bool
+    holds_leaves: bool
+    /// Makes the grass under it snowy.
+    snowy: bool
+    /// A stone plate, which items do not press.
+    living_only: bool
 }
 
 fn what_of(name: str) -> What {
@@ -51,6 +68,7 @@ fn what_of(name: str) -> What {
         "daylight_detector" => .Daylight,
         "sculk_sensor" | "calibrated_sculk_sensor" => .Sculk,
         "trapped_chest" => .TrappedChest,
+        "sand" | "red_sand" | "gravel" | "dragon_egg" | "anvil" | "chipped_anvil" | "damaged_anvil" => .Falling,
         _ => {
             if name.ends_with("copper_bulb") {
                 .CopperBulb
@@ -64,6 +82,8 @@ fn what_of(name: str) -> What {
                 .Door
             } else if name.ends_with("_fence_gate") {
                 .Gate
+            } else if name.ends_with("_concrete_powder") {
+                .Falling
             } else {
                 .Other
             }
@@ -83,13 +103,35 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
     for p in data.properties {
         if p.name == "instrument" { instruments = p.values.clone() }
     }
+    let washed = tagged(data, "minecraft:washed_away_by_fluids")
+    let stops = tagged(data, "minecraft:blocks_fluid_flow")
+    let farm = tagged(data, "minecraft:maintains_farmland")
+    let soil = tagged(data, "minecraft:supports_stem_fruit")
+    let logs = tagged(data, "minecraft:prevents_nearby_leaf_decay")
+    let snow = tagged(data, "minecraft:snow")
     let out: Vec<Info> = []
     for block in data.blocks {
         let instrument: u16 = 0
         for i in 0..instruments.len() {
             if instruments[i] == block.instrument { instrument = i.to_u16() }
         }
+        let holds = match block.name {
+            "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass" => WATER_PLANT,
+            "bubble_column" => BUBBLES,
+            _ => {
+                if waterloggable(data, block) { WATERLOGGABLE }
+                else if washed.contains(block.name) { WASHED_AWAY }
+                else { HOLDS_NOTHING }
+            },
+        }
         out.push(Info {
+            holds, stops: stops.contains(block.name),
+            hardens: if block.name.ends_with("_concrete_powder") { block_named(data, block.name.replace("_powder", "")) } else { 0 },
+            grows: grows_of(block.name),
+            stalk: if block.name == "kelp" || block.name.ends_with("_vines") { block_named(data, "${block.name}_plant") } else { 0 },
+            keeps_farmland: farm.contains(block.name), fruit_soil: soil.contains(block.name),
+            holds_leaves: logs.contains(block.name), snowy: snow.contains(block.name),
+            living_only: block.name == "stone_pressure_plate" || block.name == "polished_blackstone_pressure_plate",
             what: what_of(block.name),
             reaction: block.piston,
             unbreakable: block.hardness < 0.0,
@@ -101,9 +143,34 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
     out
 }
 
+/// Like `block_named`, but a small test world that lacks it must not take air for it.
+fn maybe_named(data: bloodmoon_data.Data, name: str) -> u64 {
+    let found = block_named(data, name)
+    if found == 0 { std.u64.MAX } else { found }
+}
+
 fn block_named(data: bloodmoon_data.Data, name: str) -> u64 {
     for i in 0..data.blocks.len() {
         if data.blocks[i].name == name { return i }
     }
     0
+}
+
+/// The blocks of a block tag, by name.
+fn tagged(data: bloodmoon_data.Data, tag: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for t in data.tags {
+        if t.registry != "block" || t.name != tag { continue }
+        for id in t.ids {
+            if id.to_u64() < data.blocks.len() { let _ = out.insert(data.blocks[id.to_u64()].name.clone()) }
+        }
+    }
+    out
+}
+
+fn waterloggable(data: bloodmoon_data.Data, block: view bloodmoon_data.Block) -> bool {
+    for p in block.properties {
+        if data.properties[p.to_u64()].name == "waterlogged" { return true }
+    }
+    false
 }

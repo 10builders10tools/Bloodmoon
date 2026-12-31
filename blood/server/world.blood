@@ -14,6 +14,7 @@ const MIN_Y: i32 = -64
 const MAX_Y: i32 = 319
 const BREAK_EVENT: i32 = 2001
 const BURNOUT_EVENT: i32 = 1502
+const FIZZ_EVENT: i32 = 1501
 
 struct Column {
     at: (i64, i64),
@@ -56,6 +57,11 @@ pub struct World {
     items: ItemRules,
     boxes: Boxes,
     ground: Ground,
+    hoppers: Hoppers,
+    /// Where the next random tick falls, vanilla's `randValue`.
+    random_at: u32,
+    /// The entity type of a falling block.
+    falling_kind: i32,
     survival: SurvivalData,
     /// A block whose other half goes without a drop, while its player breaks it.
     withheld: Option<u16>,
@@ -82,8 +88,12 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     let names = state_names(data)
     let block_ids: Map<str, u16> = Map.new()
     for i in 0..data.blocks.len() { block_ids.insert(data.blocks[i].name.clone(), i.to_u16()) }
+    let falling_kind: i32 = 0
+    for i in 0..data.entities.len() {
+        if data.entities[i].name == "falling_block" { falling_kind = i.to_u32().to_i32() }
+    }
     World {
-        pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -111,6 +121,9 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         w.changed.push(c)
     }
     let _ = w.light.set_blocks(real.view_of())
+    for c in real {
+        if w.opens((c.x, c.y, c.z)) == .Hopper { w.add_hopper((c.x, c.y, c.z), 0) }
+    }
 }
 
 /// The loaded world as redstone reads it.
@@ -127,6 +140,10 @@ impl pulse.Level for Seen {
     fn state(level: Seen, x: i32, y: i32, z: i32) -> Option<u16> { level.light.block(x, y, z) }
     fn contents(level: Seen, x: i32, y: i32, z: i32) -> u8 { container_signal(level, (x, y, z)) }
     fn viewers(level: Seen, x: i32, y: i32, z: i32) -> u64 { level.boxes.viewers.lookup(box_key((x, y, z))) ?? 0 }
+    // over the top of the world the sky is all there is
+    fn light(level: Seen, x: i32, y: i32, z: i32) -> (u8, u8) {
+        (level.light.light(solar.BLOCK, x, y, z) ?? 0, level.light.light(solar.SKY, x, y, z) ?? 15)
+    }
 }
 
 /// Writes what redstone changed to the world, and sends what else it did.
@@ -143,6 +160,7 @@ fn World.settle(mut w: World) {
         if one.told { w.changed.push(solar.Change { x: one.x, y: one.y, z: one.z, state: one.state }) }
     }
     for c in listed { w.stale.push(chunk_at(c.x, c.z)) }
+    let dispensing: Vec<(i32, i32, i32)> = []
     for o in std.mem.take(mut w.pulse.out) {
         match o {
             .Event { x, y, z, action, param, block } => {
@@ -157,20 +175,27 @@ fn World.settle(mut w: World) {
             },
             .Dropped { x, y, z, state } => w.drop_broken((x, y, z), state),
             .Burnout { x, y, z } => w.level_event(x, y, z, BURNOUT_EVENT, 0, -1),
+            .Fizz { x, y, z } => w.level_event(x, y, z, FIZZ_EVENT, 0, -1),
+            .Fall { x, y, z, state } => w.fall((x, y, z), state),
+            .Dispense { x, y, z } => dispensing.push((x, y, z)),
         }
     }
+    // after the list: what they drop and change is redstone's business again
+    for at in dispensing { w.dispense(at) }
 }
 
-/// One game tick of redstone, in vanilla's order. `players` press plates and tripwire.
+/// One game tick of redstone and fluids, in vanilla's order. `players` press plates and tripwire.
 pub fn World.advance(mut w: World, players: Vec<Pose>) {
     w.pulse.scheduled_ticks(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
     w.settle()
+    w.random_ticks(players)
     // block changes go out before the events that move them
     w.flush_blocks()
     w.pulse.block_events(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
     w.settle()
     let bodies: Vec<pulse.Body> = []
-    for p in players { bodies.push(pulse.Body { x: p.x, y: p.y, z: p.z }) }
+    for p in players { bodies.push(pulse.Body { x: p.x, y: p.y, z: p.z, item: false }) }
+    for one in w.ground.items { bodies.push(pulse.Body { x: one.x, y: one.y, z: one.z, item: true }) }
     w.pulse.entities(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, bodies)
     w.settle()
     w.pulse.move_tick(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
@@ -306,6 +331,12 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
             if w.columns.contains(chunk_key((chunk_of(one.x), chunk_of(one.z)))) { left.push(move one) }
         }
         w.ground.items = move left
+        let still: Vec<Falling> = []
+        let falling = std.mem.replace(mut w.ground.falling, [])
+        for one in move falling {
+            if w.columns.contains(chunk_key((chunk_of(one.x), chunk_of(one.z)))) { still.push(move one) }
+        }
+        w.ground.falling = move still
         let unloaded: Set<(i32, i32)> = Set.new()
         for at in drop { let _ = unloaded.insert((at.0.to_i32(), at.1.to_i32())) }
         w.pulse.unload(unloaded)

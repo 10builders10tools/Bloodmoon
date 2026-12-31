@@ -4,13 +4,15 @@ namespace pulse
 /// Goes on counting from a saved time, before anything is scheduled.
 pub fn Engine.start_at(mut e: Engine, time: u64) {
     e.time = time
-    e.ran = time
+    e.blocks.ran = time
+    e.fluids.ran = time
 }
 
 @derive(Copy)
 pub struct SavedTick {
     pub pos: placing.Pos
-    /// Block id.
+    pub fluid: bool
+    /// Block id, or 0 for water and 1 for lava.
     pub block: u64
     /// Game ticks still to wait.
     pub delay: i32
@@ -37,16 +39,21 @@ pub fn Engine.take_touched(mut e: Engine) -> Vec<(i32, i32)> {
 
 /// Every tick still to run, in the order they would run.
 pub fn Engine.saved_ticks(e: Engine) -> Vec<SavedTick> {
-    let times: Vec<u64> = []
-    for at in e.ticks.keys_view() { times.push(at) }
-    times.sort()
     let out: Vec<SavedTick> = []
+    e.blocks.list(e.time, false, mut out)
+    e.fluids.list(e.time, true, mut out)
+    out
+}
+
+fn Queue.list(q: Queue, time: u64, fluid: bool, mut out: Vec<SavedTick>) {
+    let times: Vec<u64> = []
+    for at in q.ticks.keys_view() { times.push(at) }
+    times.sort()
     for at in times {
-        for t in e.ticks.get_view(at) ?? continue {
-            out.push(SavedTick { pos: t.pos, block: t.block, delay: (at - e.time).to_i64().to_i32(), priority: t.priority })
+        for t in q.ticks.get_view(at) ?? continue {
+            out.push(SavedTick { pos: t.pos, fluid, block: t.block, delay: (at - time).to_i64().to_i32(), priority: t.priority })
         }
     }
-    out
 }
 
 /// What each comparator last read.
@@ -58,7 +65,13 @@ pub fn Engine.comparators(e: Engine) -> Vec<(placing.Pos, u8)> {
 
 pub fn Engine.restore_tick(mut e: Engine, t: SavedTick) {
     // one that is overdue runs with the next tick
-    e.schedule(t.pos, t.block, std.num.max(t.delay, 1).to_i64().to_u64(), std.num.clamp(t.priority, -3, 3))
+    let delay = std.num.max(t.delay, 1).to_i64().to_u64()
+    let priority = std.num.clamp(t.priority, -3, 3)
+    if t.fluid {
+        if t.block <= LAVA && e.fluids.add(t.pos, t.block, e.time + delay, priority) { e.touch(t.pos) }
+    } else {
+        e.schedule(t.pos, t.block, delay, priority)
+    }
 }
 
 pub fn Engine.restore_comparator(mut e: Engine, p: placing.Pos, output: u8) {
@@ -77,19 +90,8 @@ pub fn Engine.restore_moving(mut e: Engine, p: placing.Pos, state: u16, dir: u8,
 
 /// Forgets what belongs to chunks that are dropped; they were saved first.
 pub fn Engine.unload(mut e: Engine, chunks: Set<(i32, i32)>) {
-    let times: Vec<u64> = []
-    for at in e.ticks.keys_view() { times.push(at) }
-    for at in times {
-        let kept: Vec<Tick> = []
-        for t in e.ticks.remove(at) ?? [] {
-            if chunks.contains(chunk_of(t.pos)) {
-                let _ = e.scheduled.remove((placing.key(t.pos), t.block))
-            } else {
-                kept.push(t)
-            }
-        }
-        if !kept.is_empty() { e.ticks.insert(at, move kept) }
-    }
+    e.blocks.forget(chunks)
+    e.fluids.forget(chunks)
     let gone: Vec<u64> = []
     for key in e.moving.keys_view() {
         if chunks.contains(chunk_of(position_of(key))) { gone.push(key) }
@@ -109,4 +111,20 @@ pub fn Engine.unload(mut e: Engine, chunks: Set<(i32, i32)>) {
         }
     }
     e.events = move waiting
+}
+
+fn Queue.forget(mut q: Queue, chunks: Set<(i32, i32)>) {
+    let times: Vec<u64> = []
+    for at in q.ticks.keys_view() { times.push(at) }
+    for at in times {
+        let kept: Vec<Tick> = []
+        for t in q.ticks.remove(at) ?? [] {
+            if chunks.contains(chunk_of(t.pos)) {
+                let _ = q.scheduled.remove((placing.key(t.pos), t.block))
+            } else {
+                kept.push(t)
+            }
+        }
+        if !kept.is_empty() { q.ticks.insert(at, move kept) }
+    }
 }
