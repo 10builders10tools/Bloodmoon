@@ -114,7 +114,7 @@ fn yields(mut w: World, state: u16, above: u16, tool: str, silk: u64, fortune: u
     let high = 0u64
     let tool_id = w.items.menus.items.find(tool) ?? 0
     for _ in 0..200 {
-        let scene = Scene { state, above, below: 0, tool: tool.clone(), tool_id, silk, fortune }
+        let scene = Scene.block(state, above, 0, tool.clone(), tool_id, silk, fortune)
         let got = 0u64
         for (what, count) in w.survival.drops(w.data, move scene, mut w.ground.random) {
             if what == "minecraft:$name" { got += count }

@@ -176,6 +176,7 @@ fn use_block(c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
 fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i32, cursor: [f32; 3], players: Vec<Pose>) {
     if face < 0 || face > 5 || !reaches(c.pose, clicked, c.vitals.mode) { return }
     let next = beside(clicked, face)
+    if use_egg(mut c, mut w, hand, clicked, next) { return }
     let item = c.bag.held(hand).item
     // Sneaking with something in a hand places it instead of using the block.
     let busy = c.pose.sneaking && !(c.bag.held(0).is_empty() && c.bag.held(1).is_empty())
@@ -192,6 +193,7 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
         if w.pulse.placement(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, context) is .Some(one) {
             let blocked = false
             for p in players { blocked = blocked || w.hits(one.state, (one.x, one.y, one.z), p) }
+            blocked = blocked || w.mob_in_way(one.state, (one.x, one.y, one.z))
             if !blocked {
                 w.pulse.place(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, one)
                 w.settle()

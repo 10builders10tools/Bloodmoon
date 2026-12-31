@@ -1,0 +1,27 @@
+/// What a mob wants to do.
+namespace server
+
+/// A player as mobs see them.
+@derive(Copy)
+pub struct Prey {
+    entity: i64,
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+pub struct Brain {
+    /// Who hurt it last, -1 for the land.
+    hurt_by: i64,
+}
+
+pub fn Brain.new() -> Brain { Brain { hurt_by: -1 } }
+
+pub fn Brain.attacker(mut b: Brain, entity: i64) { b.hurt_by = entity }
+
+/// How hard the mob walks and whether it jumps.
+pub fn World.think(mut w: World, mut m: Mob, players: Vec<Prey>) -> (f64, bool) {
+    let wet = w.fluid(m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32()) != 0
+    // Vanilla's float goal: keeps swimming up.
+    (0.0, wet && w.herd.chance() < 0.8)
+}

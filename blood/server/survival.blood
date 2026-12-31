@@ -51,6 +51,9 @@ pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, In
 pub struct Killer {
     entity: i64,
     name: str,
+    /// Of the weapon, for the drops of a mob.
+    looting: u64,
+    smelts: bool,
 }
 
 /// What a player asks for that only survival cares about.
@@ -560,15 +563,12 @@ pub fn hurt(mut c: Conn, mut w: World, cause: Cause, amount: f32) {
 /// Vanilla's `hurtServer`. `false` when nothing came of it.
 pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<Killer>) -> bool {
     if c.vitals.mode != .Survival || c.vitals.dead() || !ready(c, w) || amount <= 0.0 { return false }
-    let full = c.vitals.cooldown <= 10
-    let taken = amount
-    if !full {
-        if amount <= c.vitals.last_hurt { return false }
-        taken = amount - c.vitals.last_hurt
-    } else {
-        c.vitals.cooldown = 20
-    }
-    c.vitals.last_hurt = amount
+    let cooldown = c.vitals.cooldown
+    let last = c.vitals.last_hurt
+    let .Some((part, full)) = soak(mut cooldown, mut last, amount) else { return false }
+    c.vitals.cooldown = cooldown
+    c.vitals.last_hurt = last
+    let taken = part
     taken = absorb(mut c, mut w, cause, taken)
     let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player { 0.1 } else { 0.0 }
     if taken > 0.0 {
@@ -670,6 +670,7 @@ fn respawn(mut c: Conn, mut w: World) {
     c.center = .None
     c.chunks.clear()
     c.items_shown = Set.new()
+    c.mobs_shown = Set.new()
     c.shown = Set.new()
     for k in 0..c.bag.seen.len() { c.bag.seen[k] = .None }
     c.bag.seen_cursor = .None
@@ -974,11 +975,11 @@ fn World.pop(mut w: World, at: (i32, i32, i32), stack: inventory.Stack) {
 
 /// The drops of the block that is at `at` as `state`, broken with `tool`.
 fn World.drop_loot(mut w: World, at: (i32, i32, i32), state: u16, tool: inventory.Stack) {
-    let scene = Scene {
-        state, above: w.block(at.0, at.1 + 1, at.2) ?? 0, below: w.block(at.0, at.1 - 1, at.2) ?? 0,
-        tool: if tool.is_empty() { "" } else { w.items.menus.items.list[tool.item].name.clone() },
-        tool_id: tool.item, silk: w.survival.level(tool, "silk_touch"), fortune: w.survival.level(tool, "fortune"),
-    }
+    let scene = Scene.block(
+        state, w.block(at.0, at.1 + 1, at.2) ?? 0, w.block(at.0, at.1 - 1, at.2) ?? 0,
+        if tool.is_empty() { "" } else { w.items.menus.items.list[tool.item].name.clone() }, tool.item,
+        w.survival.level(tool, "silk_touch"), w.survival.level(tool, "fortune"),
+    )
     for (name, count) in w.survival.drops(w.data, move scene, mut w.ground.random) {
         let .Some(item) = w.items.menus.items.find(name) else { continue }
         let stack = inventory.Stack.of(item, count)

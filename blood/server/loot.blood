@@ -153,6 +153,10 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
         let path = "$datapack/loot_table/blocks/${block.name}.json"
         if std.sys.Fs.exists(path)? { out.loot.insert(block.name.clone(), read_file(path)?) }
     }
+    for mob in ["pig", "cow", "sheep", "chicken", "zombie"] {
+        out.loot.insert("entities/$mob", read_file("$datapack/loot_table/entities/$mob.json")?)
+    }
+    for color in WOOL { out.loot.insert("entities/sheep/$color", read_file("$datapack/loot_table/entities/sheep/$color.json")?) }
     // Registry ids follow the sorted names, as sent to the client.
     out.enchantments = json_names("$datapack/enchantment", false)?
     let kinds = json_names("$datapack/damage_type", false)?
@@ -223,6 +227,53 @@ pub struct Scene {
     tool_id: u64,
     silk: u64,
     fortune: u64,
+    /// The mob that died, empty for a block.
+    mob: str,
+    on_fire: bool,
+    by_player: bool,
+    looting: u64,
+    smelts: bool,
+    color: str,
+}
+
+pub fn Scene.block(state: u16, above: u16, below: u16, move tool: str, tool_id: u64, silk: u64, fortune: u64) -> Scene {
+    Scene { state, above, below, tool, tool_id, silk, fortune, mob: "", on_fire: false, by_player: false, looting: 0, smelts: false, color: "" }
+}
+
+pub fn Scene.mob(move mob: str, on_fire: bool, by_player: bool, looting: u64, smelts: bool, move color: str) -> Scene {
+    Scene { state: 0, above: 0, below: 0, tool: "", tool_id: 0, silk: 0, fortune: 0, mob, on_fire, by_player, looting, smelts, color }
+}
+
+/// What `furnace_smelt` makes of what mobs drop.
+fn smelted(name: str) -> str {
+    if name == "minecraft:porkchop" { "minecraft:cooked_porkchop" } else if name == "minecraft:beef" { "minecraft:cooked_beef" }
+    else if name == "minecraft:mutton" { "minecraft:cooked_mutton" } else if name == "minecraft:chicken" { "minecraft:cooked_chicken" }
+    else if name == "minecraft:potato" { "minecraft:baked_potato" } else { name.clone() }
+}
+
+/// Whether the mob, or the one who killed it, is as a predicate says. What it does not know fails.
+fn Rolls.is_so(r: Rolls, node: std.json.DocNode) -> bool {
+    let .Some(predicate) = node.get("predicate") else { return true }
+    if predicate.len() == 0 { return true }
+    let who = text_at(node, "entity")
+    let fields = predicate.fields()
+    while fields.next(predicate) is .Some(f) {
+        if who == "direct_attacker" {
+            // Only asked for a weapon that smelts.
+            if f.key_str() != "minecraft:equipment" || !r.scene.smelts { return false }
+        } else if who == "this" && f.key_str() == "minecraft:flags" {
+            if f.value.get("is_on_fire") is .Some(b) { if (b.as_bool() ?? true) != r.scene.on_fire { return false } }
+            if f.value.get("is_baby") is .Some(b) { if b.as_bool() ?? true { return false } }
+        } else if who == "this" && f.key_str() == "minecraft:components" {
+            if text_at(f.value, "minecraft:sheep/color") != r.scene.color { return false }
+        } else if who == "this" && f.key_str() == "minecraft:type_specific/sheep" {
+            // None are shorn yet.
+            if f.value.get("sheared") is .Some(b) { if b.as_bool() ?? true { return false } }
+        } else {
+            return false
+        }
+    }
+    true
 }
 
 struct Rolls {
@@ -273,9 +324,15 @@ fn Rolls.passes(mut r: Rolls, data: bloodmoon_data.Data, node: std.json.DocNode)
     let kind = text_at(node, "type")
     // Nothing explodes yet, and there is always a player.
     if kind == "minecraft:survives_explosion" { return true }
-    if kind == "minecraft:entity_properties" {
-        let .Some(p) = node.get("predicate") else { return true }
-        return p.len() == 0
+    if kind == "minecraft:entity_properties" { return r.is_so(node) }
+    if kind == "minecraft:killed_by_player" { return r.scene.by_player }
+    if kind == "minecraft:random_chance_with_enchanted_bonus" {
+        let chance = float_at(node, "unenchanted_chance", 0.0).to_f64()
+        if r.scene.looting > 0 {
+            let .Some(more) = node.get("enchanted_chance") else { return false }
+            chance = (float_at(more, "base", 0.0) + float_at(more, "per_level_above_first", 0.0) * (r.scene.looting - 1).to_f64().to_f32()).to_f64()
+        }
+        return r.chance() < chance
     }
     if kind == "minecraft:inverted" {
         let .Some(term) = node.get("term") else { return false }
@@ -384,6 +441,10 @@ fn Rolls.modify(mut r: Rolls, data: bloodmoon_data.Data, node: std.json.DocNode,
             return out
         }
     }
+    if kind == "minecraft:enchanted_count_increase" {
+        // The tables ask for 0 to 1 more a level.
+        return count + (r.chance() * r.scene.looting.to_f64() + 0.5).to_u64()
+    }
     // Explosion decay without an explosion, and the components nothing here keeps.
     count
 }
@@ -407,12 +468,33 @@ fn Rolls.entry(mut r: Rolls, data: bloodmoon_data.Data, entry: std.json.DocNode,
         }
         return false
     }
+    if kind == "minecraft:loot_table" {
+        // Read once this table is done.
+        out.push(("#${short_name(text_at(entry, "value"))}", 1))
+        return true
+    }
     if kind != "minecraft:item" { return false }
     let .Some(name) = entry.get("name") else { return false }
     let count: u64 = 1
-    if entry.get("modifier") is .Some(m) { count = r.modify(data, m, count) }
-    out.push(((name.as_str() ?? "").clone(), count))
+    let item = (name.as_str() ?? "").clone()
+    if entry.get("modifier") is .Some(m) {
+        count = r.modify(data, m, count)
+        if r.smelting(data, m) { item = smelted(item) }
+    }
+    out.push((move item, count))
     true
+}
+
+/// Whether the functions of an entry include a smelting that applies.
+fn Rolls.smelting(mut r: Rolls, data: bloodmoon_data.Data, node: std.json.DocNode) -> bool {
+    if node.is_array() {
+        let list = node.elems()
+        while list.next(node) is .Some(one) { if r.smelting(data, one) { return true } }
+        return false
+    }
+    if text_at(node, "type") != "minecraft:furnace_smelt" { return false }
+    let .Some(c) = node.get("condition") else { return true }
+    r.passes(data, c)
 }
 
 fn Rolls.table(mut r: Rolls, data: bloodmoon_data.Data, table: std.json.DocNode, mut out: Vec<(str, u64)>) {
@@ -460,13 +542,34 @@ fn Rolls.table(mut r: Rolls, data: bloodmoon_data.Data, table: std.json.DocNode,
 
 /// What a block gives when broken: item names and counts.
 pub fn SurvivalData.drops(l: SurvivalData, data: bloodmoon_data.Data, move scene: Scene, mut random: u64) -> Vec<(str, u64)> {
-    let out: Vec<(str, u64)> = []
     let block = data.blocks[data.states[scene.state.to_u64()].block.to_u64()].name.clone()
-    let .Some(bytes) = l.loot.get_view(block) else { return out }
+    let r = Rolls { scene, random }
+    let out = l.roll(data, mut r, block)
+    random = r.random
+    out
+}
+
+/// What a mob leaves behind.
+pub fn SurvivalData.entity_drops(l: SurvivalData, data: bloodmoon_data.Data, move scene: Scene, mut random: u64) -> Vec<(str, u64)> {
+    let table = "entities/${scene.mob}"
+    let r = Rolls { scene, random }
+    let out: Vec<(str, u64)> = []
+    for (name, count) in l.roll(data, mut r, table) {
+        if name.starts_with("#") {
+            for one in l.roll(data, mut r, name[1..name.len()].clone()) { out.push(one.clone()) }
+        } else {
+            out.push((name.clone(), count))
+        }
+    }
+    random = r.random
+    out
+}
+
+fn SurvivalData.roll(l: SurvivalData, data: bloodmoon_data.Data, mut r: Rolls, name: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let .Some(bytes) = l.loot.get_view(name) else { return out }
     let d = std.json.Doc.new()
     parse(mut d, bytes.view_of(), "a loot table") catch { Bad { .. } => return out }
-    let r = Rolls { scene, random }
     r.table(data, d.root(), mut out)
-    random = r.random
     out
 }

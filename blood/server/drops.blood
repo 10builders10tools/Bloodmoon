@@ -445,6 +445,10 @@ fn doubles(fields: Vec<marrow.Field>, name: str) -> Option<(f64, f64, f64)> {
 fn World.fill_ground(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
     for tag in tags {
         let .Compound(fields) = tag else { continue }
+        if marrow.find_field(fields, "id") is .Some(_) {
+            w.fill_mob(at, fields)
+            continue
+        }
         let .Some(place) = doubles(fields, "Pos") else { continue }
         if (chunk_of(place.0), chunk_of(place.2)) != at { continue }
         let .Some(i) = marrow.find_field(fields, "Item") else { continue }

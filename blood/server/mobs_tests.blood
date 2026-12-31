@@ -1,0 +1,106 @@
+namespace server
+
+fn alone(mut w: World, kind: Kind, x: f64, z: f64) -> i64 {
+    w.spawn_mob(kind, x, 0.0, z) ?? -1
+}
+
+fn health_of(w: World, id: i64) -> f32 { if w.herd.mobs.get_view(id) is .Some(m) { m.health } else { -1.0 } }
+
+fn settle(mut w: World, ticks: u64) {
+    let far: Vec<Prey> = [Prey { entity: 1, x: 8.0, y: 0.0, z: 8.0 }]
+    for _ in 0..ticks { w.tick_mobs([(0, 0)], far) }
+}
+
+fn saved(batch: Batch, at: (i64, i64)) -> Vec<marrow.Tag> {
+    for c in batch.chunks { if c.at.0 == at.0 && c.at.1 == at.1 { return c.ground.clone() } }
+    []
+}
+
+fn lying_named(w: World, name: str) -> u64 {
+    let n = 0u64
+    for one in w.ground.items { if w.items.menus.items.list[one.stack.item].name == name { n += one.stack.count } }
+    n
+}
+
+test "the player's type and the mobs are where the data has them" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        assert w.data.entities[PLAYER_KIND.to_u64()].name == "player"
+        let id = alone(mut w, .Pig, 0.5, 0.5)
+        // The numbers in assets/entities.json.
+        assert w.herd.mobs.get_view(id) is .Some(m) && m.type_id == 103 && m.width > 0.8
+    }
+}
+
+test "a mob falls to the ground, is hurt by the height and is saved, moved and unloaded once" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let id = w.spawn_mob(.Cow, 0.5, 6.0, 0.5) ?? -1
+        settle(mut w, 60)
+        assert w.herd.mobs.get_view(id) is .Some(m) && m.ground && m.y == 0.0 && m.health == 7.0
+        let first = w.take_changes()
+        assert saved(first, (0, 0)).len() == 1
+        // Standing still, nothing to save.
+        settle(mut w, 5)
+        assert w.take_changes().chunks.is_empty()
+        // Over a border: the old chunk is saved without it, the new one with it, in one batch.
+        let .Some(cow) = w.herd.mobs.remove(id) else { return }
+        cow.x = 15.9
+        cow.vx = 0.5
+        w.herd.mobs.insert(id, move cow)
+        settle(mut w, 1)
+        let crossed = w.take_changes()
+        assert saved(crossed, (0, 0)).is_empty() && saved(crossed, (1, 0)).len() == 1 && crossed.chunks.len() == 2
+        // Dropped with its chunk, and back once from what was saved.
+        let v = View.new()
+        w.forget_far(mut v, [(100, 0)])
+        assert w.herd.mobs.is_empty()
+        let again = survival_world()?
+        again.fill_ground((1, 0), saved(crossed, (1, 0)))
+        assert again.herd.mobs.len() == 1 && again.ground.items.is_empty()
+        for one in again.herd.mobs.keys_view() { assert health_of(again, one) == 7.0 }
+    }
+}
+
+test "a mob that dies leaves its loot once and is not saved" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let pig = alone(mut w, .Pig, 0.5, 0.5)
+        let sheep = alone(mut w, .Sheep, 4.5, 0.5)
+        for id in [pig, sheep] {
+            let .Some(m) = w.herd.mobs.remove(id) else { return }
+            m.fire = 100
+            m.color = 14
+            assert m.hurt_by(mut w, .Player, 100.0, .Some(Killer { entity: 1, name: "Alex", looting: 0, smelts: false }))
+            assert !m.hurt_by(mut w, .Player, 100.0, .None)
+            w.herd.mobs.insert(id, move m)
+        }
+        assert lying_named(w, "cooked_porkchop") >= 1 && lying_named(w, "porkchop") == 0
+        assert lying_named(w, "cooked_mutton") >= 1 && lying_named(w, "red_wool") == 1
+        let batch = w.take_changes()
+        for tag in saved(batch, (0, 0)) { assert tag is .Compound(fields) && marrow.find_field(fields, "id") is .None }
+        let drops = w.ground.items.len()
+        settle(mut w, 25)
+        assert w.herd.mobs.is_empty() && w.ground.items.len() == drops
+    }
+}
+
+test "a sword sweeps the mobs beside the one it hits" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let a = survivor()
+        a.entity = 1
+        a.vitals.attack_ticks = 1000
+        a.vitals.ground = true
+        arm(mut a, w, "diamond_sword", "", 0)
+        let hit = alone(mut w, .Pig, 0.5, 2.0)
+        let beside = alone(mut w, .Pig, 1.5, 2.0)
+        let away = alone(mut w, .Pig, 8.5, 2.0)
+        attack(mut a, w, hit.to_i32())
+        assert a.blows.len() == 1 && a.blows[0].sweeps
+        let none: Map<i32, Client> = Map.new()
+        for blow in std.mem.replace(mut a.blows, []) { land_blow(mut a, mut none, mut w, blow) }
+        assert health_of(w, hit) == 3.0 && health_of(w, beside) == 9.0 && health_of(w, away) == 10.0
+        assert w.herd.mobs.get_view(beside) is .Some(m) && m.vz > 0.0
+    }
+}
