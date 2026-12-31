@@ -6,6 +6,9 @@ const MOB_GRAVITY: f64 = 0.08
 const MOB_DRAG: f64 = 0.98
 const JUMP_SPEED: f64 = 0.42
 const STEP_HEIGHT: f64 = 0.6
+/// Vanilla's limits on a climbing body.
+const CLIMB_SPEED: f64 = 0.2
+const CLIMB_MOST: f64 = 0.15
 /// Ticks a dying mob stays.
 const DYING_TICKS: i32 = 20
 /// Ticks between two positions sent, as vanilla's update interval.
@@ -25,6 +28,7 @@ const DATA_WOOL: u8 = 18
 const TYPE_FLOAT: u64 = 3
 const DATA_MOB_FLAGS: u8 = 15
 const DATA_LIVING_FLAGS: u8 = 8
+const DATA_CLIMBING: u8 = 16
 const FLAG_USING_ITEM: u8 = 1
 const FLAG_AGGRESSIVE: u8 = 4
 const DAY_TICKS: u64 = 24000
@@ -35,27 +39,33 @@ const DAWN: u64 = 23460
 const EGG_TIME: i32 = 6000
 
 @derive(Copy, Eq)
-pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton }
+pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton, Spider }
 
 pub fn Kind.name(k: Kind) -> str {
-    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton" }
+    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton", .Spider => "spider" }
 }
 
 pub fn kind_named(name: str) -> Option<Kind> {
     if name == "pig" { .Some(.Pig) } else if name == "cow" { .Some(.Cow) } else if name == "sheep" { .Some(.Sheep) }
-    else if name == "chicken" { .Some(.Chicken) } else if name == "zombie" { .Some(.Zombie) } else if name == "skeleton" { .Some(.Skeleton) } else { .None }
+    else if name == "chicken" { .Some(.Chicken) } else if name == "zombie" { .Some(.Zombie) } else if name == "skeleton" { .Some(.Skeleton) } else if name == "spider" { .Some(.Spider) } else { .None }
+}
+
+/// A monster's name for the log, which has no translations.
+fn mob_title(key: str) -> Option<str> {
+    if key == "entity.minecraft.zombie" { .Some("Zombie") } else if key == "entity.minecraft.skeleton" { .Some("Skeleton") }
+    else if key == "entity.minecraft.spider" { .Some("Spider") } else { .None }
 }
 
 /// Vanilla's `createAttributes`: health and walking speed.
 pub fn Kind.health(k: Kind) -> f32 {
-    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0 }
+    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0, .Spider => 16.0 }
 }
 
 pub fn Kind.speed(k: Kind) -> f64 {
-    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25 }
+    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25, .Spider => 0.3 }
 }
 
-pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton }
+pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton || k == .Spider }
 
 fn Kind.armor(k: Kind) -> f32 { if k == .Zombie { 2.0 } else { 0.0 } }
 
@@ -95,6 +105,8 @@ pub struct Mob {
     smelts: bool,
     color: u8,
     egg: i32,
+    /// A spider that walked into a wall, and so climbs it.
+    climbing: bool,
     /// Raising its arms to strike.
     aggressive: bool,
     /// The pose as the clients were told it, see `look`.
@@ -161,7 +173,7 @@ pub fn World.spawn_mob(mut w: World, kind: Kind, x: f64, y: f64, z: f64) -> Opti
         entity, uuid, kind, type_id, width: size.width.to_f64(), height: size.height.to_f64(),
         eyes: size.eye_height.to_f64(), x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, yaw, head_yaw: yaw, ground: false,
         health: kind.health(), cooldown: 0, last_hurt: 0.0, fire: 0, fall: 0.0, dead_ticks: 0, credit: 0, looting: 0, smelts: false,
-        color, egg, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
+        color, egg, climbing: false, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
     }
     w.herd.mobs.insert(entity, move mob)
     .Some(entity)
@@ -246,6 +258,7 @@ fn World.walk_mob(w: World, mut m: Mob) -> bool {
     }
     let next: [f64; 3] = [from[0] + got[0], from[1] + got[1], from[2] + got[2]]
     if w.block(next[0].floor().to_i32(), 0, next[2].floor().to_i32()) is .None { return false }
+    m.climbing = m.kind == .Spider && blocked
     m.x = next[0]
     m.y = next[1]
     m.z = next[2]
@@ -290,12 +303,20 @@ fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
         m.vx += (side * cos - ahead * sin) * push
         m.vz += (ahead * cos + side * sin) * push
     }
+    let climbed = m.climbing
+    if climbed {
+        m.vx = std.f64.clamp(m.vx, -CLIMB_MOST, CLIMB_MOST)
+        m.vz = std.f64.clamp(m.vz, -CLIMB_MOST, CLIMB_MOST)
+        m.vy = std.num.max(m.vy, -CLIMB_MOST)
+        m.fall = 0.0
+    }
     // Nothing moves until there is ground to stand on.
     if !w.walk_mob(mut m) {
         m.vx = 0.0
         m.vz = 0.0
         return
     }
+    if climbed && (m.climbing || jump) { m.vy = CLIMB_SPEED }
     if fluid == WATER {
         m.vx = m.vx * 0.8
         m.vz = m.vz * 0.8
@@ -608,7 +629,7 @@ fn Mob.appear(m: Mob) -> std.bytes.Bytes {
 
 /// What of a mob's state others see change: burning, striking, drawing a bow.
 fn Mob.look(m: Mob) -> u8 {
-    (if m.fire > 0 { 1 } else { 0 }) | (if m.aggressive { 2 } else { 0 }) | (if m.brain.draw >= 0 { 4 } else { 0 })
+    (if m.fire > 0 { 1 } else { 0 }) | (if m.aggressive { 2 } else { 0 }) | (if m.brain.draw >= 0 { 4 } else { 0 }) | (if m.climbing { 8 } else { 0 })
 }
 
 fn Mob.state(m: Mob) -> std.bytes.Bytes {
@@ -630,6 +651,11 @@ fn Mob.state(m: Mob) -> std.bytes.Bytes {
         body.push_byte(DATA_MOB_FLAGS)
         put_varint(mut body, TYPE_BYTE)
         body.push_byte(if m.aggressive { FLAG_AGGRESSIVE } else { 0 })
+    }
+    if m.kind == .Spider {
+        body.push_byte(DATA_CLIMBING)
+        put_varint(mut body, TYPE_BYTE)
+        body.push_byte(if m.climbing { 1 } else { 0 })
     }
     if m.kind == .Sheep {
         body.push_byte(DATA_WOOL)

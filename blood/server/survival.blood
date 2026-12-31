@@ -645,7 +645,7 @@ fn die(mut c: Conn, mut w: World, cause: Cause, by: Option<Killer>) {
     let line = "${c.name} ${message_of(cause, fell).1}"
     if !killer.is_empty() {
         // The log has no translations.
-        let who = if killer == "entity.minecraft.zombie" { "Zombie" } else if killer == "entity.minecraft.skeleton" { "Skeleton" } else { killer }
+        let who = mob_title(killer) ?? killer
         line = "$line by $who"
     }
     w.talk.push(Talk { body: system_message(death_text(c.name, cause, fell, killer)), line: move line })
