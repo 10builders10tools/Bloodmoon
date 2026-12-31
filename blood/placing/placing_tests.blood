@@ -1,0 +1,312 @@
+namespace placing
+
+// Small worlds built by hand: stone below y 0, air above unless set.
+struct World {
+    ground: u16
+    cells: Map<str, u16>
+}
+
+impl Blocks for World {
+    fn state(world: World, x: i32, y: i32, z: i32) -> u16 {
+        world.cells.lookup("$x $y $z") ?? (if y < 0 { world.ground } else { 0 })
+    }
+}
+
+struct Kit {
+    game: bloodmoon_data.Game
+    rules: Rules
+    world: World
+}
+
+priv fn kit() -> Kit needs { std.sys.Fs } fails { bloodmoon_data.Bad, std.sys.IoError } {
+    let data = bloodmoon_data.generate("../assets")?
+    let rules = Rules.new(data)
+    let game = bloodmoon_data.decode(bloodmoon_data.encode(data))?
+    let world = World { ground: 1, cells: Map.new() }
+    Kit { game, rules, world }
+}
+
+priv fn Kit.block(k: Kit, name: str) -> u16 {
+    k.game.block_id(name) ?? bloodmoon_data.NONE
+}
+
+priv fn Kit.of(k: Kit, name: str) -> u16 {
+    k.game.data.blocks[k.block(name).to_u64()].default_state
+}
+
+priv fn Kit.fill(mut k: Kit, x: i32, y: i32, z: i32, name: str) {
+    let state = k.of(name)
+    k.world.cells.insert("$x $y $z", state)
+}
+
+priv fn Kit.name(k: Kit, x: i32, y: i32, z: i32) -> str {
+    let s = k.world.state(x, y, z).to_u64()
+    k.game.data.blocks[k.game.data.states[s].block.to_u64()].name.clone()
+}
+
+priv fn Kit.prop(k: Kit, x: i32, y: i32, z: i32, key: str) -> str {
+    let s = k.world.state(x, y, z)
+    let block = k.game.data.states[s.to_u64()].block.to_u64()
+    let values = k.game.property_values(s) ?? []
+    for i in 0..values.len() {
+        let p = k.game.data.blocks[block].properties[i].to_u64()
+        if k.game.data.properties[p].name == key {
+            return k.game.data.properties[p].values[values[i].to_u64()].clone()
+        }
+    }
+    "none here"
+}
+
+priv fn Kit.apply(mut k: Kit, sets: Vec<Set>) -> u64 {
+    for s in sets {
+        k.world.cells.insert("${s.x} ${s.y} ${s.z}", s.state)
+    }
+    sets.len()
+}
+
+priv fn click(k: Kit, name: str, x: i32, y: i32, z: i32, face: u8) -> Context {
+    Context { block: k.block(name), x, y, z, face, cursor_x: 0.5, cursor_y: 0.2, cursor_z: 0.5, yaw: 0.0, pitch: 45.0, sneaking: false }
+}
+
+priv fn Kit.click(mut k: Kit, c: Context) -> u64 {
+    k.apply(k.rules.place(k.world, c))
+}
+
+/// Clicks the top of the ground at (x, z).
+priv fn Kit.stand(mut k: Kit, name: str, x: i32, z: i32, yaw: f32) -> u64 {
+    let c = click(k, name, x, -1, z, UP)
+    c.yaw = yaw
+    k.click(c)
+}
+
+priv fn Kit.dig(mut k: Kit, x: i32, y: i32, z: i32) -> u64 {
+    k.apply(k.rules.break_block(k.world, x, y, z))
+}
+
+priv fn Kit.tap(mut k: Kit, x: i32, y: i32, z: i32) -> u64 {
+    k.apply(k.rules.use_block(k.world, x, y, z, 0.0))
+}
+
+test "cubes, logs, water and refused input" {
+    provide { std.sys.Host } {
+        let k = kit()?
+        assert k.stand("stone", 0, 0, 0.0) == 1 && k.name(0, 0, 0) == "stone"
+        // the cell is taken now, and a full block is not replaceable
+        assert k.click(click(k, "stone", 0, -1, 0, UP)) == 0
+        assert k.click(click(k, "oak_log", 0, 0, 0, EAST)) == 1
+        assert k.prop(1, 0, 0, "axis") == "x"
+        k.fill(5, 0, 0, "water")
+        assert k.stand("oak_fence", 5, 0, 0.0) == 1 && k.prop(5, 0, 0, "waterlogged") == "true"
+        assert k.dig(5, 0, 0) == 1 && k.name(5, 0, 0) == "water"
+        assert k.dig(5, 0, 0) == 0
+
+        k.fill(0, 319, 0, "stone")
+        assert k.click(click(k, "stone", 0, 319, 0, UP)) == 0
+        assert k.click(click(k, "stone", 0, 2000000000, 0, UP)) == 0
+        assert k.click(click(k, "stone", 2147483647, 0, 0, EAST)) == 0
+        assert k.click(click(k, "stone", 0, -1, 0, 200)) == 0
+        assert k.dig(0, -2147483647, 0) == 0
+        let odd = click(k, "oak_stairs", 9, -1, 9, UP)
+        odd.yaw = std.f32.NAN
+        odd.pitch = std.f32.NAN
+        odd.cursor_y = std.f32.NAN
+        assert k.click(odd) == 1 && k.prop(9, 0, 9, "facing") == "south"
+        odd.block = 60000
+        assert k.click(odd) == 0
+        // nothing may panic for any block in the table
+        for b in 0..k.game.data.blocks.len() {
+            let c = click(k, "stone", 20, -1, 20, UP)
+            c.block = b.to_u16()
+            let sets = k.rules.place(k.world, c)
+            assert sets.len() <= 16
+        }
+    }
+}
+
+test "slabs and stairs" {
+    provide { std.sys.Host } {
+        let k = kit()?
+        assert k.stand("oak_slab", 0, 0, 0.0) == 1 && k.prop(0, 0, 0, "type") == "bottom"
+        assert k.click(click(k, "oak_slab", 0, 0, 0, UP)) == 1 && k.prop(0, 0, 0, "type") == "double"
+        k.fill(1, 1, 0, "stone")
+        assert k.click(click(k, "oak_slab", 1, 1, 0, DOWN)) == 1 && k.prop(1, 0, 0, "type") == "top"
+
+        assert k.stand("oak_stairs", 0, 5, 0.0) == 1
+        assert k.prop(0, 0, 5, "facing") == "south" && k.prop(0, 0, 5, "shape") == "straight" && k.prop(0, 0, 5, "half") == "bottom"
+        // a west facing stair in front turns it into an outer corner
+        assert k.stand("oak_stairs", 0, 6, 90.0) == 2
+        assert k.prop(0, 0, 5, "shape") == "outer_right"
+        // one behind makes an inner corner
+        assert k.stand("oak_stairs", 4, 5, 0.0) == 1
+        assert k.stand("oak_stairs", 4, 4, 90.0) == 2 && k.prop(4, 0, 5, "shape") == "inner_right"
+        assert k.dig(4, 0, 4) == 2 && k.prop(4, 0, 5, "shape") == "straight"
+    }
+}
+
+test "fences, panes, walls and gates connect" {
+    provide { std.sys.Host } {
+        let k = kit()?
+        assert k.stand("oak_fence", 0, 0, 0.0) == 1 && k.prop(0, 0, 0, "east") == "false"
+        assert k.stand("oak_fence", 1, 0, 0.0) == 2
+        assert k.prop(0, 0, 0, "east") == "true" && k.prop(1, 0, 0, "west") == "true"
+        // nether brick fences do not join wooden ones
+        assert k.stand("nether_brick_fence", 2, 0, 0.0) == 1 && k.prop(1, 0, 0, "east") == "false"
+        k.fill(0, 0, 1, "stone")
+        assert k.stand("glass_pane", 0, 2, 0.0) == 1 && k.prop(0, 0, 2, "north") == "true" && k.prop(0, 0, 2, "south") == "false"
+
+        assert k.stand("cobblestone_wall", 10, 0, 0.0) == 1 && k.prop(10, 0, 0, "up") == "true"
+        assert k.stand("cobblestone_wall", 9, 0, 0.0) == 2
+        assert k.stand("cobblestone_wall", 11, 0, 0.0) == 2
+        assert k.prop(10, 0, 0, "up") == "false" && k.prop(10, 0, 0, "east") == "low" && k.prop(10, 0, 0, "north") == "none"
+        k.fill(10, 2, 0, "stone")
+        assert k.click(click(k, "stone", 10, 2, 0, DOWN)) == 2
+        assert k.prop(10, 0, 0, "east") == "tall"
+
+        assert k.stand("oak_fence_gate", 20, 0, 0.0) == 1 && k.prop(20, 0, 0, "in_wall") == "false"
+        assert k.stand("cobblestone_wall", 21, 0, 0.0) == 2 && k.prop(20, 0, 0, "in_wall") == "true"
+        assert k.prop(21, 0, 0, "west") == "low"
+    }
+}
+
+test "doors, beds and tall plants are two blocks" {
+    provide { std.sys.Host } {
+        let k = kit()?
+        let c = click(k, "oak_door", 0, -1, 0, UP)
+        c.cursor_x = 0.7
+        assert k.click(c) == 2
+        assert k.prop(0, 0, 0, "half") == "lower" && k.prop(0, 1, 0, "half") == "upper"
+        assert k.prop(0, 0, 0, "hinge") == "left" && k.prop(0, 1, 0, "facing") == "south"
+        assert k.stand("oak_door", -1, 0, 0.0) == 2 && k.prop(-1, 0, 0, "hinge") == "right"
+        assert k.tap(0, 1, 0) == 2 && k.prop(0, 0, 0, "open") == "true" && k.prop(0, 1, 0, "open") == "true"
+        assert k.dig(0, 1, 0) == 2 && k.name(0, 0, 0) == "air" && k.name(0, 1, 0) == "air"
+        // without the floor the door goes
+        assert k.dig(-1, -1, 0) == 3 && k.name(-1, 1, 0) == "air"
+
+        assert k.stand("red_bed", 5, 0, 0.0) == 2
+        assert k.prop(5, 0, 0, "part") == "foot" && k.prop(5, 0, 1, "part") == "head"
+        assert k.dig(5, 0, 1) == 2 && k.name(5, 0, 0) == "air"
+
+        k.fill(8, -1, 0, "grass_block")
+        assert k.stand("sunflower", 8, 0, 0.0) == 2 && k.prop(8, 1, 0, "half") == "upper"
+        assert k.dig(8, 0, 0) == 2 && k.name(8, 1, 0) == "air"
+        assert k.stand("sunflower", 9, 0, 0.0) == 0
+    }
+}
+
+test "things that hang on walls, floors and ceilings" {
+    provide { std.sys.Host } {
+        let k = kit()?
+        assert k.stand("torch", 0, 5, 0.0) == 1 && k.name(0, 0, 5) == "torch"
+        k.fill(0, 0, 0, "stone")
+        assert k.click(click(k, "torch", 0, 0, 0, NORTH)) == 1
+        assert k.name(0, 0, -1) == "wall_torch" && k.prop(0, 0, -1, "facing") == "north"
+        assert k.click(click(k, "ladder", 0, 0, 0, EAST)) == 1 && k.prop(1, 0, 0, "facing") == "east"
+        assert k.click(click(k, "oak_sign", 0, 0, 0, WEST)) == 1
+        assert k.name(-1, 0, 0) == "oak_wall_sign" && k.prop(-1, 0, 0, "facing") == "west"
+        assert k.click(click(k, "stone_button", 0, 0, 0, SOUTH)) == 1
+        assert k.prop(0, 0, 1, "face") == "wall" && k.prop(0, 0, 1, "facing") == "south"
+        assert k.dig(0, 0, 0) == 5
+        assert k.name(0, 0, -1) == "air" && k.name(1, 0, 0) == "air" && k.name(-1, 0, 0) == "air" && k.name(0, 0, 1) == "air"
+
+        assert k.stand("oak_sign", 3, 0, 0.0) == 1 && k.prop(3, 0, 0, "rotation") == "8"
+        k.fill(6, 2, 0, "stone")
+        assert k.click(click(k, "lantern", 6, 2, 0, DOWN)) == 1 && k.prop(6, 1, 0, "hanging") == "true"
+        assert k.dig(6, 2, 0) == 2 && k.name(6, 1, 0) == "air"
+        // nothing to hold a vine or a ladder in the open
+        assert k.stand("ladder", 30, 0, 0.0) == 0 && k.stand("vine", 30, 0, 0.0) == 0
+
+        assert k.stand("oak_trapdoor", 12, 0, 0.0) == 1
+        assert k.prop(12, 0, 0, "facing") == "north" && k.prop(12, 0, 0, "half") == "bottom"
+        assert k.tap(12, 0, 0) == 1 && k.prop(12, 0, 0, "open") == "true"
+        assert k.stand("iron_trapdoor", 13, 0, 0.0) == 1 && k.tap(13, 0, 0) == 0
+
+        assert k.stand("furnace", 14, 0, 0.0) == 1 && k.prop(14, 0, 0, "facing") == "north"
+        let down = click(k, "piston", 15, -1, 0, UP)
+        down.pitch = 80.0
+        assert k.click(down) == 1 && k.prop(15, 0, 0, "facing") == "up"
+        // an observer looks the way the player does
+        down.x = 16
+        down.block = k.block("observer")
+        assert k.click(down) == 1 && k.prop(16, 0, 0, "facing") == "down"
+        assert k.stand("hopper", 17, 0, 0.0) == 1 && k.prop(17, 0, 0, "facing") == "down"
+    }
+}
+
+test "chests, rails and dust join their neighbours" {
+    provide { std.sys.Host } {
+        let k = kit()?
+        assert k.stand("chest", 0, 0, 0.0) == 1 && k.prop(0, 0, 0, "type") == "single"
+        assert k.stand("chest", 1, 0, 0.0) == 2
+        assert k.prop(0, 0, 0, "type") == "left" && k.prop(1, 0, 0, "type") == "right"
+        assert k.dig(1, 0, 0) == 2 && k.prop(0, 0, 0, "type") == "single"
+
+        assert k.stand("rail", 0, 5, 0.0) == 1 && k.prop(0, 0, 5, "shape") == "north_south"
+        assert k.stand("rail", 1, 5, 0.0) == 2
+        assert k.prop(0, 0, 5, "shape") == "east_west" && k.prop(1, 0, 5, "shape") == "east_west"
+        assert k.stand("rail", 1, 6, 0.0) == 2 && k.prop(1, 0, 5, "shape") == "south_west"
+        assert k.dig(1, -1, 6) == 2 && k.name(1, 0, 6) == "air"
+
+        assert k.stand("redstone_wire", 0, 10, 0.0) == 1
+        assert k.prop(0, 0, 10, "north") == "side" && k.prop(0, 0, 10, "east") == "side"
+        assert k.stand("redstone_wire", 1, 10, 0.0) == 2
+        assert k.prop(0, 0, 10, "east") == "side" && k.prop(0, 0, 10, "north") == "none" && k.prop(1, 0, 10, "west") == "side"
+        // one step up is reached over the side of the block
+        k.fill(2, 0, 10, "stone")
+        assert k.click(click(k, "redstone_wire", 2, 0, 10, UP)) >= 2
+        assert k.prop(1, 0, 10, "east") == "up" && k.prop(2, 1, 10, "west") == "side"
+        assert k.dig(0, -1, 10) == 2 && k.name(0, 0, 10) == "air"
+    }
+}
+
+test "plants, layers, stacks and chains of breaking" {
+    provide { std.sys.Host } {
+        let k = kit()?
+        for x in 0..3i32 {
+            k.fill(x, -1, 0, "sand")
+        }
+        assert k.stand("cactus", 0, 0, 0.0) == 1
+        assert k.click(click(k, "cactus", 0, 0, 0, UP)) == 1
+        assert k.click(click(k, "cactus", 0, 1, 0, UP)) == 1
+        assert k.stand("cactus", 1, 0, 0.0) == 0
+        assert k.dig(0, 0, 0) == 3 && k.name(0, 2, 0) == "air"
+        assert k.stand("sugar_cane", 2, 0, 0.0) == 0
+        k.fill(3, -1, 0, "water")
+        assert k.stand("sugar_cane", 2, 0, 0.0) == 1
+
+        assert k.stand("snow", 0, 5, 0.0) == 1
+        assert k.click(click(k, "snow", 0, 0, 5, UP)) == 1 && k.prop(0, 0, 5, "layers") == "2"
+        assert k.stand("candle", 0, 7, 0.0) == 1
+        assert k.click(click(k, "candle", 0, 0, 7, UP)) == 1 && k.prop(0, 0, 7, "candles") == "2"
+        assert k.stand("oak_leaves", 0, 8, 0.0) == 1 && k.prop(0, 0, 8, "persistent") == "true"
+        assert k.stand("white_carpet", 0, 9, 0.0) == 1
+        assert k.dig(0, -1, 9) == 2 && k.name(0, 0, 9) == "air"
+        assert k.stand("wheat", 0, 11, 0.0) == 0
+        k.fill(0, -1, 11, "farmland")
+        assert k.stand("wheat", 0, 11, 0.0) == 1
+        assert k.click(click(k, "stone", 0, -1, 12, UP)) == 1
+        k.fill(0, -1, 13, "farmland")
+        assert k.stand("stone", 0, 13, 0.0) == 2 && k.name(0, -1, 13) == "dirt"
+    }
+}
+
+test "levers, buttons and dials" {
+    provide { std.sys.Host } {
+        let k = kit()?
+        assert k.stand("lever", 0, 0, 0.0) == 1 && k.prop(0, 0, 0, "face") == "floor"
+        assert k.tap(0, 0, 0) == 1 && k.prop(0, 0, 0, "powered") == "true"
+        assert k.tap(0, 0, 0) == 1 && k.prop(0, 0, 0, "powered") == "false"
+        assert k.stand("stone_button", 2, 0, 0.0) == 1 && k.tap(2, 0, 0) == 1
+        assert k.rules.button_delay(k.world.state(2, 0, 0)) == 20 && k.rules.button_delay(k.of("oak_button")) == 30
+        assert k.rules.button_delay(k.of("lever")) == 0
+        assert k.tap(2, 0, 0) == 1 && k.prop(2, 0, 0, "powered") == "true"
+        assert k.apply(k.rules.release_button(k.world, 2, 0, 0)) == 1 && k.prop(2, 0, 0, "powered") == "false"
+        assert k.stand("repeater", 4, 0, 0.0) == 1 && k.prop(4, 0, 0, "facing") == "north"
+        assert k.tap(4, 0, 0) == 1 && k.prop(4, 0, 0, "delay") == "2"
+        assert k.stand("comparator", 5, 0, 0.0) == 1 && k.tap(5, 0, 0) == 1 && k.prop(5, 0, 0, "mode") == "subtract"
+        assert k.stand("daylight_detector", 6, 0, 0.0) == 1 && k.tap(6, 0, 0) == 1 && k.prop(6, 0, 0, "inverted") == "true"
+        assert k.stand("oak_fence_gate", 8, 0, 180.0) == 1 && k.tap(8, 0, 0) == 1
+        // opened from the far side it swings away
+        assert k.prop(8, 0, 0, "open") == "true" && k.prop(8, 0, 0, "facing") == "south"
+        assert k.tap(0, -1, 0) == 0
+    }
+}

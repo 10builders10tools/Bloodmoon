@@ -276,7 +276,7 @@ priv fn parse_code(value: str, words: Map<str, u8>) -> u8 {
         let n = std.num.parse_u64(value)?
         if n < 64 { n.to_u8() } else { MISSING }
     } catch {
-        _ => MISSING,
+        std.Malformed { .. } | std.Overflow { .. } => MISSING,
     }
 }
 
