@@ -205,3 +205,134 @@ test "a comparator reads what a container holds" {
         assert (b.engine.compared.lookup(placing.key(p)) ?? 0) == 5 && b.on(p, placing.P_POWERED)
     }
 }
+
+priv fn Bed.use(mut b: Bed, p: placing.Pos) -> bool {
+    let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+    let used = b.engine.use_block(flat, p, 0.0)
+    b.apply()
+    used
+}
+
+priv fn Bed.place(mut b: Bed, name: str, x: i32, y: i32, z: i32) -> bool {
+    let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+    let block = b.game.block_id(name) ?? 0
+    let c = placing.Context { block, x, y, z, face: placing.UP, cursor_x: 0.5, cursor_y: 1.0, cursor_z: 0.5, yaw: 0.0, pitch: 45.0, sneaking: false }
+    let .Some(one) = b.engine.placement(flat, c) else { return false }
+    b.engine.place(flat, one)
+    b.apply()
+    true
+}
+
+priv fn Bed.stand(mut b: Bed, bodies: Vec<Body>) {
+    let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+    b.engine.entities(flat, bodies)
+    b.apply()
+}
+
+test "a lever works a lamp through dust, which stays on four ticks" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        assert b.place("lever", 0, 0, 0)
+        for x in 1..4 { b.lay(at(x.to_i32(), 1, 0), "redstone_wire") }
+        b.lay(at(4, 1, 0), "redstone_lamp")
+        assert b.use(at(0, 1, 0))
+        assert b.on(at(4, 1, 0), placing.P_LIT)
+        assert b.use(at(0, 1, 0))
+        b.run(3)
+        assert b.on(at(4, 1, 0), placing.P_LIT)
+        b.run(1)
+        assert !b.on(at(4, 1, 0), placing.P_LIT)
+    }
+}
+
+test "buttons come back out after their own time" {
+    provide { std.sys.Host } {
+        for (name, ticks) in [("stone_button", 20u64), ("oak_button", 30u64)] {
+            let b = bed()?
+            assert b.place(name, 0, 0, 0)
+            assert b.use(at(0, 1, 0))
+            b.run(ticks - 1)
+            assert b.on(at(0, 1, 0), placing.P_POWERED)
+            b.run(1)
+            assert !b.on(at(0, 1, 0), placing.P_POWERED)
+        }
+    }
+}
+
+test "a plate holds while a player stands on it" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        assert b.place("stone_pressure_plate", 0, 0, 0)
+        b.stand([Body { x: 0.5, y: 1.0, z: 0.5 }])
+        assert b.on(at(0, 1, 0), placing.P_POWERED)
+        b.run(50)
+        assert b.on(at(0, 1, 0), placing.P_POWERED)
+        b.stand([])
+        b.run(21)
+        assert !b.on(at(0, 1, 0), placing.P_POWERED)
+    }
+}
+
+test "both halves of a door follow power, a click and breaking" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        assert b.place("oak_door", 0, 0, 0)
+        assert b.is(at(0, 2, 0), "oak_door")
+        b.lay(at(1, 1, 0), "redstone_block")
+        assert b.on(at(0, 1, 0), placing.P_OPEN) && b.on(at(0, 2, 0), placing.P_OPEN) && b.on(at(0, 2, 0), placing.P_POWERED)
+        b.clear(at(1, 1, 0))
+        assert !b.on(at(0, 1, 0), placing.P_OPEN) && !b.on(at(0, 2, 0), placing.P_OPEN)
+        assert b.use(at(0, 2, 0)) && b.on(at(0, 1, 0), placing.P_OPEN)
+        assert b.place("iron_door", 5, 0, 0) && !b.use(at(5, 1, 0))
+        b.clear(at(0, 1, 0))
+        assert b.is(at(0, 2, 0), "air")
+    }
+}
+
+test "trapdoors and hoppers follow power, a dropper also from above" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "oak_trapdoor")
+        b.lay(at(4, 1, 0), "hopper")
+        b.lay(at(0, 1, 1), "redstone_block")
+        b.lay(at(4, 1, 1), "redstone_block")
+        assert b.on(at(0, 1, 0), placing.P_OPEN) && !b.on(at(4, 1, 0), placing.P_ENABLED)
+        b.clear(at(4, 1, 1))
+        assert b.on(at(4, 1, 0), placing.P_ENABLED)
+        b.lay(at(8, 1, 0), "dropper")
+        b.lay(at(9, 2, 0), "redstone_block")
+        assert !b.on(at(8, 1, 0), placing.P_TRIGGERED)
+        b.lay(at(8, 1, 1), "stone")
+        assert b.on(at(8, 1, 0), placing.P_TRIGGERED)
+    }
+}
+
+test "an observer pulses for two ticks after what it watches changes" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.facing(at(1, 1, 0), "observer", placing.WEST)
+        b.run(4)
+        b.lay(at(0, 1, 0), "stone")
+        b.run(1)
+        assert !b.on(at(1, 1, 0), placing.P_POWERED)
+        b.run(1)
+        assert b.on(at(1, 1, 0), placing.P_POWERED)
+        b.run(2)
+        assert !b.on(at(1, 1, 0), placing.P_POWERED)
+    }
+}
+
+test "a note block plays on a rising edge when air is above" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "note_block")
+        b.lay(at(1, 1, 0), "redstone_block")
+        b.run(1)
+        assert b.out.len() == 1
+        b.clear(at(1, 1, 0))
+        b.lay(at(0, 2, 0), "stone")
+        b.lay(at(1, 1, 0), "redstone_block")
+        b.run(1)
+        assert b.out.len() == 1
+    }
+}

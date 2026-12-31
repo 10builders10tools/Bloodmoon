@@ -1,0 +1,126 @@
+/// Levers, buttons, pressure plates and the target block.
+namespace pulse
+
+const PLATE_TICKS: u64 = 20
+const WEIGHTED_PLATE_TICKS: u64 = 10
+const STONE_BUTTON_TICKS: u64 = 20
+const WOOD_BUTTON_TICKS: u64 = 30
+
+/// A player as plates and tripwire see one. Spectators are left out by the caller.
+@derive(Copy)
+pub struct Body {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+const BODY_HALF: f64 = 0.3
+const BODY_HEIGHT: f64 = 1.8
+
+/// Whether the body is strictly inside the box of `p` with this inset and height.
+fn Body.overlaps(b: Body, p: placing.Pos, inset: f64, height: f64) -> bool {
+    let x = p.x.to_f64()
+    let y = p.y.to_f64()
+    let z = p.z.to_f64()
+    b.x - BODY_HALF < x + 1.0 - inset && b.x + BODY_HALF > x + inset
+        && b.y < y + height && b.y + BODY_HEIGHT > y
+        && b.z - BODY_HALF < z + 1.0 - inset && b.z + BODY_HALF > z + inset
+}
+
+/// What a lever or button updates: itself and what it hangs on.
+fn Engine.switch_updates<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let block = e.rules.block(state)
+    e.update_neighbors(l, p, block)
+    e.update_neighbors(l, p.to(placing.opposite(e.attach_dir(state))), block)
+}
+
+fn Engine.lever_pull<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let next = e.rules.with_bool(state, placing.P_POWERED, !e.powered(state))
+    let _ = e.set(l, p, next, UPDATE_ALL)
+    e.switch_updates(l, p, next)
+}
+
+fn Engine.button_ticks(e: Engine, state: u16) -> u64 {
+    if e.rules.tagged(state, placing.T_STONE_BUTTONS) { STONE_BUTTON_TICKS } else { WOOD_BUTTON_TICKS }
+}
+
+fn Engine.button_press<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if e.powered(state) { return }
+    let next = e.rules.with_bool(state, placing.P_POWERED, true)
+    let _ = e.set(l, p, next, UPDATE_ALL)
+    e.switch_updates(l, p, next)
+    e.schedule(p, e.rules.block(state), e.button_ticks(state), NORMAL)
+}
+
+// shortcut: arrows do not exist yet, so nothing holds a wooden button down.
+fn Engine.button_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if !e.powered(state) { return }
+    let next = e.rules.with_bool(state, placing.P_POWERED, false)
+    let _ = e.set(l, p, next, UPDATE_ALL)
+    e.switch_updates(l, p, state)
+}
+
+fn Engine.plate_output(e: Engine, state: u16) -> u8 {
+    if e.what(state) == .WeightedPlate { e.power_of(state) } else if e.powered(state) { 15 } else { 0 }
+}
+
+fn Engine.plate_signal(e: Engine, p: placing.Pos, state: u16, bodies: Vec<Body>) -> u8 {
+    let count: u64 = 0
+    for b in bodies {
+        if b.overlaps(p, 0.0625, 0.25) { count += 1 }
+    }
+    if e.what(state) != .WeightedPlate { return if count > 0 { 15 } else { 0 } }
+    let most: u64 = if e.rules.block(state) == e.light_plate { 15 } else { 150 }
+    // ceil(min(count, most) / most * 15)
+    ((std.num.min(count, most) * 15 + most - 1) / most).to_u8()
+}
+
+fn Engine.plate_updates<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, block: u64) {
+    e.update_neighbors(l, p, block)
+    e.update_neighbors(l, p.to(placing.DOWN), block)
+}
+
+fn Engine.plate_check<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let old = e.plate_output(state)
+    let new = e.plate_signal(p, state, e.bodies)
+    let block = e.rules.block(state)
+    if old != new {
+        let next = if e.what(state) == .WeightedPlate {
+            e.rules.with(state, placing.P_POWER, new)
+        } else {
+            e.rules.with_bool(state, placing.P_POWERED, new > 0)
+        }
+        let _ = e.set(l, p, next, UPDATE_CLIENTS)
+        e.plate_updates(l, p, block)
+    }
+    if new > 0 { e.schedule(p, block, if e.what(state) == .WeightedPlate { WEIGHTED_PLATE_TICKS } else { PLATE_TICKS }, NORMAL) }
+}
+
+/// Every body touches every block its box reaches into.
+pub fn Engine.entities<L: Level + Copy>(mut e: Engine, l: L, bodies: Vec<Body>) {
+    e.bodies = bodies.clone()
+    for b in bodies {
+        let x1 = (b.x - BODY_HALF).floor().to_i32()
+        let x2 = (b.x + BODY_HALF).floor().to_i32()
+        let y1 = b.y.floor().to_i32()
+        let y2 = (b.y + BODY_HEIGHT).floor().to_i32()
+        let z1 = (b.z - BODY_HALF).floor().to_i32()
+        let z2 = (b.z + BODY_HALF).floor().to_i32()
+        for x in x1..x2 + 1 {
+            for y in y1..y2 + 1 {
+                for z in z1..z2 + 1 { e.entity_inside(l, placing.Pos { x, y, z }) }
+            }
+        }
+    }
+}
+
+fn Engine.target_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if e.power_of(state) != 0 { let _ = e.set(l, p, e.rules.with(state, placing.P_POWER, 0), UPDATE_ALL) }
+}
+
+/// Players opened or closed the trapped chest at `p`.
+pub fn Engine.viewers_changed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    let state = e.get(l, p)
+    if e.what(state) != .TrappedChest { return }
+    e.plate_updates(l, p, e.rules.block(state))
+}

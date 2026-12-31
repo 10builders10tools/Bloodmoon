@@ -8,6 +8,14 @@ fn Engine.on_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, stat
         .Repeater => if e.gate_supported(l, p) { e.repeater_neighbor(l, p, state) } else { e.gate_dropped(l, p, state) },
         .Comparator => if e.gate_supported(l, p) { e.comparator_neighbor(l, p, state) } else { e.gate_dropped(l, p, state) },
         .Torch | .WallTorch => e.torch_neighbor(l, p, state),
+        .Lamp => e.lamp_neighbor(l, p, state),
+        .CopperBulb => e.bulb_check(l, p, state),
+        .Door => e.door_neighbor(l, p, state, source),
+        .Trapdoor | .Gate => e.flap_neighbor(l, p, state),
+        .Hopper => e.hopper_check(l, p, state),
+        .Dispenser => e.dispenser_neighbor(l, p, state),
+        .Crafter => e.crafter_neighbor(l, p, state),
+        .NoteBlock => e.note_neighbor(l, p, state),
         _ => {},
     }
 }
@@ -19,6 +27,8 @@ fn Engine.shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16
         .Rail | .PoweredRail | .DetectorRail => state,
         .Repeater => e.repeater_shape(l, p, state, dir),
         .Comparator => if dir == placing.DOWN && !e.gate_supported(l, p) { AIR } else { state },
+        .Observer => e.observer_shape(p, state, dir),
+        .NoteBlock => if placing.axis(dir) == 0 { e.note_instrument(l, p, state) } else { state },
         _ => e.rules.shape(e.look(l), p, state, dir, neighbor),
     }
 }
@@ -28,17 +38,27 @@ fn Engine.on_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state:
         .Wire => e.wire_placed(l, p, state, old),
         .Repeater | .Comparator => e.gate_front(l, p, state),
         .Torch | .WallTorch => e.torch_updates(l, p, e.rules.block(state)),
+        .Observer => e.observer_placed(l, p, state, old),
+        .Hopper => if e.rules.block(old) != e.rules.block(state) { e.hopper_check(l, p, state) },
+        .CopperBulb => if e.rules.block(old) != e.rules.block(state) { e.bulb_check(l, p, state) },
         _ => {},
     }
 }
 
 /// Vanilla `affectNeighborsAfterRemoval`, which also runs when a block only changes its state.
 fn Engine.on_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: u16, moved: bool) {
+    // an observer sends its last pulse even when a piston takes it
+    if e.what(old) == .Observer {
+        e.observer_removed(l, p, old)
+        return
+    }
     if moved { return }
     match e.what(old) {
         .Wire => if e.rules.block(e.get(l, p)) != e.wire { e.wire_removed(l, p, old) },
         .Repeater | .Comparator => e.gate_front(l, p, old),
         .Torch | .WallTorch => e.torch_updates(l, p, e.rules.block(old)),
+        .Lever | .Button => if e.powered(old) { e.switch_updates(l, p, old) },
+        .Plate | .WeightedPlate => if e.plate_output(old) > 0 { e.plate_updates(l, p, e.rules.block(old)) },
         _ => {},
     }
 }
@@ -48,11 +68,28 @@ fn Engine.on_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u
         .Repeater => e.repeater_tick(l, p, state),
         .Comparator => e.comparator_refresh(l, p, state),
         .Torch | .WallTorch => e.torch_tick(l, p, state),
+        .Lamp => e.lamp_tick(l, p, state),
+        .Button => e.button_tick(l, p, state),
+        .Plate | .WeightedPlate => if e.plate_output(state) > 0 { e.plate_check(l, p, state) },
+        .Target => e.target_tick(l, p, state),
+        .Observer => e.observer_tick(l, p, state),
         _ => {},
     }
 }
 
-fn Engine.on_event<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, action: u8, param: u8) -> bool { false }
+/// A body reaches into the block at `p`.
+fn Engine.entity_inside<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    if !e.loaded(l, p) { return }
+    let state = e.get(l, p)
+    match e.what(state) {
+        .Plate | .WeightedPlate => if e.plate_output(state) == 0 { e.plate_check(l, p, state) },
+        _ => {},
+    }
+}
+
+fn Engine.on_event<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, action: u8, param: u8) -> bool {
+    e.what(state) == .NoteBlock
+}
 
 fn Engine.indirect_shapes<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, flags: u16, limit: u16) {
     if e.what(state) == .Wire { e.wire_indirect(l, p, state, flags, limit) }

@@ -81,6 +81,11 @@ pub struct Engine {
     moving_piston: u64
     wire: u64
     water: u16
+    iron_door: u64
+    iron_trapdoor: u64
+    light_plate: u64
+    /// Players of this tick.
+    bodies: Vec<Body>
     /// Game time in ticks.
     pub time: u64
     /// Position key to index in `writes`.
@@ -115,6 +120,8 @@ pub fn Engine.new(data: bloodmoon_data.Data) -> Engine {
     Engine {
         rules, info: block_table(data), piston_head: block_named(data, "piston_head"),
         moving_piston: block_named(data, "moving_piston"), wire: block_named(data, "redstone_wire"), water,
+        iron_door: block_named(data, "iron_door"), iron_trapdoor: block_named(data, "iron_trapdoor"),
+        light_plate: block_named(data, "light_weighted_pressure_plate"), bodies: [],
         time: 0, over: Map.new(), writes: [], stack: [], added: [], running: false, chained: 0,
         ticks: Map.new(), scheduled: Set.new(), due: Set.new(), ran: 0, events: [], queued: Set.new(),
         handling: false, compared: Map.new(), toggles: [], out: [], touched: Set.new(),
@@ -217,7 +224,7 @@ fn Engine.remove<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, moved: bo
 }
 
 fn Engine.fluid_of(e: Engine, state: u16) -> u16 {
-    if e.rules.is(state, placing.P_WATER) { e.water } else { AIR }
+    if e.rules.flag(state, bloodmoon_data.FLAG_WATERLOGGED) { e.water } else { AIR }
 }
 
 /// Vanilla `destroyBlock`, with the particles clients show.
