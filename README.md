@@ -15,6 +15,7 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 ## What works
 
 - Flying around and building together in one creative world
+- Seeing each other move, hold and wear things
 - Inventories, crafting, chests and other containers
 - Overworld terrain with caves, ores, trees, water, biomes and light
 - Saving the world and its players in `world/`
