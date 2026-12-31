@@ -4,6 +4,7 @@ Package {
     entry: "server.main"
     deps: [
         Dep { name: "bloodmoon_data", caps: [.Env, .Fs, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "inventory", caps: [] }
         Dep { name: "marrow", caps: [] }
         Dep { name: "placing", caps: [.Env, .Fs, .Stdio] }
