@@ -376,6 +376,7 @@ fn serve(
                 clients.insert(fd, move client)
             }
             fight(mut clients, mut world)
+            world.spawn_naturally(prey(clients, world))
             // After the hits, so a mob that dies and what it drops are saved together.
             world.tick_mobs(centers(clients), prey(clients, world))
             maul(mut clients, mut world)
@@ -450,6 +451,9 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
     let names = state_names(world.data)
     world.survival.mode = args.mode
     assets.spawn = generator.spawn()
+    world.spawns = load_spawns(args.assets, assets.biomes)?
+    world.seed = seed.value
+    world.spawn_point = assets.spawn
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
     let socket = std.sys.Net.listen(address, std.sys.ListenOptions { reuse_addr: true })?
     let listener_fd = std.os.into_raw(move socket)

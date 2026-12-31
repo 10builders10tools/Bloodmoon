@@ -380,3 +380,57 @@ test "a creeper fuses near a player and its blast breaks, drops by chance and sp
         assert holes > 5 && dirts < holes
     }
 }
+
+/// A world of 3 by 3 chunks of one biome, grass over stone, open to the sky.
+fn meadow() -> World needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Bad } {
+    let w = survival_world()?
+    let grass = state_of(w, "grass_block", [])
+    for x in -16i32..32 {
+        for z in -16i32..32 { put(mut w, (x, -1, z), grass) }
+    }
+    for x in -1i64..2 {
+        for z in -1i64..2 {
+            let .Some(column) = w.columns.remove(chunk_key((x, z))) else { continue }
+            column.biomes = Vec.filled(1536, 0)
+            column.parts = Vec.filled(24, std.bytes.Bytes.new())
+            column.dirty = (1u64 << 24) - 1
+            w.columns.insert(chunk_key((x, z)), move column)
+        }
+    }
+    w
+}
+
+test "animals come once with new land, monsters only in the dark and away from players" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let creatures: Vec<Entry> = [Entry { kind: .Some(.Sheep), weight: 1, least: 4, most: 4 }]
+        let monsters: Vec<Entry> = [Entry { kind: .Some(.Zombie), weight: 1, least: 4, most: 4 }]
+        w.spawns.insert(0, BiomeSpawns { monsters, creatures, at_start: 0.9 })
+        w.settle_animals((0, 0))
+        let sheep = w.herd.mobs.len()
+        assert sheep > 0
+        for id in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(id) is .Some(m) { assert m.kind == .Sheep && m.y == 0.0 && chunk_of(m.x) == 0 && chunk_of(m.z) == 0 }
+        }
+        // The same land gets the same animals.
+        w.herd.mobs = Map.new()
+        w.settle_animals((0, 0))
+        assert w.herd.mobs.len() == sheep
+        w.herd.mobs = Map.new()
+        let far: Vec<Prey> = [Prey { entity: 1, x: 40.5, y: 0.0, z: 40.5, eye: 1.62, sneaking: false, attackable: true, tempts: 0 }]
+        w.pulse.time = 6001
+        for _ in 0..600 { w.spawn_naturally(far) }
+        assert w.herd.mobs.is_empty()
+        w.pulse.time = 18001
+        for _ in 0..600 { w.spawn_naturally(far) }
+        assert !w.herd.mobs.is_empty()
+        for id in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(id) is .Some(m) {
+                let (dx, dz) = (m.x - 40.5, m.z - 40.5)
+                assert m.kind == .Zombie && dx * dx + dz * dz > 576.0 && m.y == 0.0
+            }
+        }
+        // No more than the cap for 289 chunks, but for the last pack.
+        assert w.herd.mobs.len() < 75
+    }
+}

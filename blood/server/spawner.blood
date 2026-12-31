@@ -1,0 +1,345 @@
+/// Mobs that appear by themselves, as vanilla's `NaturalSpawner`: animals with new land and
+/// now and then, monsters in the dark. Lists come from the biomes. A kind that is not here yet
+/// is still drawn at its weight and then nothing appears.
+namespace server
+
+/// Vanilla's caps for each 17 by 17 chunks.
+const MONSTER_CAP: u64 = 70
+const CREATURE_CAP: u64 = 10
+const CAP_CHUNKS: u64 = 289
+/// Chunks around a player that count towards the caps, and how far a chunk's middle may be.
+const SPAWN_CHUNKS: i64 = 8
+const SPAWN_FAR: f64 = 128.0
+/// Never this near a player or the spawn point.
+const SPAWN_NEAR: f64 = 24.0
+/// Ticks between two tries at more animals.
+const CREATURE_EVERY: u64 = 400
+const CLUSTER: u64 = 4
+/// The overworld's `monster_spawn_light_level`, uniform from 0, and its block light limit.
+const MONSTER_LIGHT: u64 = 8
+/// Biome cells: 4 by 4 by 4 blocks, 16 to a layer.
+const BIOME_CELLS: u64 = 1536
+
+@derive(Copy)
+struct Entry {
+    /// `.None` for a kind that is not here yet.
+    kind: Option<Kind>,
+    weight: u64,
+    least: u64,
+    most: u64,
+}
+
+pub struct BiomeSpawns {
+    monsters: Vec<Entry>,
+    creatures: Vec<Entry>,
+    /// Chance of one more group of animals in a new chunk.
+    at_start: f64,
+}
+
+fn entries(node: std.json.DocNode, category: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let .Some(list) = node.get(category) else { return out }
+    let all = list.elems()
+    while all.next(list) is .Some(one) {
+        let name = text_at(one, "type")
+        let least = 1u64
+        let most = 1u64
+        if one.get("count") is .Some(count) {
+            if count.as_u64() is .Some(n) {
+                least = n
+                most = n
+            } else {
+                least = float_at(count, "min_inclusive", 1.0).to_u64()
+                most = float_at(count, "max_inclusive", 1.0).to_u64()
+            }
+        }
+        let weight = float_at(one, "weight", 0.0).to_u64()
+        let kind: Option<Kind> = if name.starts_with("minecraft:") { kind_named(name[10..name.len()].clone()) } else { .None }
+        out.push(Entry { kind, weight, least, most: std.num.max(most, least) })
+    }
+    out
+}
+
+/// Each biome's list, by registry id.
+pub fn load_spawns(assets: str, biomes: Map<str, u64>) -> Map<u64, BiomeSpawns> needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let out: Map<u64, BiomeSpawns> = Map.new()
+    for name in biomes.keys_view() {
+        let text = read_file("$assets/datapack/data/minecraft/worldgen/biome/$name.json")?
+        let d = std.json.Doc.new()
+        parse(mut d, text.view_of(), name)?
+        let at_start = 0.1
+        let monsters: Vec<Entry> = []
+        let creatures: Vec<Entry> = []
+        if d.root().get("attributes") is .Some(all) {
+            if all.get("minecraft:gameplay/creature_world_gen_spawn_probability") is .Some(p) { at_start = p.as_f64() ?? at_start }
+            if all.get("minecraft:gameplay/natural_mob_spawns") is .Some(spawns) && spawns.get("argument") is .Some(argument)
+                && argument.get("spawns_by_category") is .Some(lists) {
+                monsters = entries(lists, "monster")
+                creatures = entries(lists, "creature")
+            }
+        }
+        out.insert(biomes.lookup(name.clone()) ?? 0, BiomeSpawns { monsters, creatures, at_start })
+    }
+    out
+}
+
+/// The biomes a chunk keeps, one for every 4 blocks each way, out of one for every block.
+pub fn biome_cells(blocks: Vec<u16>) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(BIOME_CELLS)
+    for i in 0..BIOME_CELLS { out.push(blocks[i / 16 * 1024 + i / 4 % 4 * 64 + i % 4 * 4]) }
+    out
+}
+
+fn World.biome_at(w: World, x: i32, y: i32, z: i32) -> Option<u64> {
+    let column = w.columns.get_view(chunk_key(chunk_at(x, z))) ?? return .None
+    let layer = std.num.clamp((y - MIN_Y) / 4, 0, 95).to_i64().to_u64()
+    let cell = layer * 16 + ((z & 15) / 4 * 4 + (x & 15) / 4).to_i64().to_u64()
+    if cell >= column.biomes.len() { return .None }
+    .Some(column.biomes[cell].to_u64())
+}
+
+/// The highest block that is not air, `MIN_Y - 1` without one.
+fn World.top_at(w: World, x: i32, z: i32) -> i32 {
+    let .Some(column) = w.columns.get_view(chunk_key(chunk_at(x, z))) else { return MIN_Y - 1 }
+    let s = column.parts.len()
+    while s > 0 {
+        s -= 1
+        // A part starts with how many of its blocks are not air. A changed one is not up to date.
+        let part = column.parts[s].view_of()
+        if (column.dirty & (1u64 << s)) == 0 && part[0] == 0 && part[1] == 0 { continue }
+        let low = MIN_Y + s.to_u32().to_i32() * 16
+        let y = low + 15
+        while y >= low {
+            if (w.block(x, y, z) ?? 0) != 0 { return y }
+            y -= 1
+        }
+    }
+    MIN_Y - 1
+}
+
+/// Vanilla's `isValidEmptySpawnBlock`: room for a part of a body.
+fn World.roomy(w: World, x: i32, y: i32, z: i32) -> bool {
+    let .Some(state) = w.block(x, y, z) else { return false }
+    if state == 0 { return true }
+    if w.has_flag(state, bloodmoon_data.FLAG_FULL_CUBE) || w.fluid(x, y, z) != 0 { return false }
+    if tagged(w.data, "block", "minecraft:prevent_mob_spawning_inside", w.data.states[state.to_u64()].block.to_u64()) { return false }
+    let name = w.name_at(x, y, z)
+    name != "fire" && name != "soul_fire" && name != "sweet_berry_bush" && name != "wither_rose" && name != "cactus" && name != "powder_snow"
+}
+
+/// Vanilla's spawn placement on the ground, and the rules of the category.
+fn World.may_stand(mut w: World, kind: Kind, x: i32, y: i32, z: i32) -> bool {
+    let .Some(below) = w.block(x, y - 1, z) else { return false }
+    if !w.has_flag(below, bloodmoon_data.FLAG_SOLID_RENDER) || !w.roomy(x, y, z) || !w.roomy(x, y + 1, z) { return false }
+    let ground = w.data.states[below.to_u64()].block.to_u64()
+    let sky = w.light.light(solar.SKY, x, y, z) ?? 15
+    let block = w.light.light(solar.BLOCK, x, y, z) ?? 0
+    if !kind.monster() { return std.num.max(sky, block) > 8 && tagged(w.data, "block", "minecraft:animals_spawnable_on", ground) }
+    if w.data.blocks[ground].name == "bedrock" || w.data.blocks[ground].name == "magma_block" || block > 0 { return false }
+    if sky.to_u64() > w.herd.below(32) { return false }
+    let dark = 15 - (15.0 * sky_level(w.pulse.time % DAY_TICKS)).floor().to_i32().to_i64().to_u64().to_u8()
+    (std.num.max(sky, dark) - dark).to_u64() <= w.herd.below(MONSTER_LIGHT)
+}
+
+/// Puts a mob there when its box is free of blocks, water, mobs and players.
+fn World.appear_at(mut w: World, kind: Kind, x: f64, y: f64, z: f64, players: Vec<Prey>) -> bool {
+    if w.herd.mobs.len() >= MAX_MOBS { return false }
+    let .Some(type_id) = w.entity_type(kind.name()) else { return false }
+    let size = w.data.entities[type_id.to_i64().to_u64()].size
+    let (half, height) = (size.width.to_f64() / 2.0, size.height.to_f64())
+    if !w.clear_box([x - half, y, z - half], [x + half, y + height, z + half]) { return false }
+    for bx in (x - half).floor().to_i32()..(x + half).floor().to_i32() + 1 {
+        for by in y.floor().to_i32()..(y + height).floor().to_i32() + 1 {
+            for bz in (z - half).floor().to_i32()..(z + half).floor().to_i32() + 1 {
+                if w.fluid(bx, by, bz) != 0 { return false }
+            }
+        }
+    }
+    for p in players {
+        if std.f64.abs(p.x - x) < half + HALF_WIDTH && std.f64.abs(p.z - z) < half + HALF_WIDTH && p.y < y + height && y < p.y + HEIGHT_STANDING { return false }
+    }
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(m) {
+            let reach = half + m.width / 2.0
+            if std.f64.abs(m.x - x) < reach && std.f64.abs(m.z - z) < reach && m.y < y + height && y < m.y + m.height { return false }
+        }
+    }
+    w.spawn_mob(kind, x, y, z) is .Some(_)
+}
+
+/// One entry of a list, by weight.
+fn Herd.pick(mut h: Herd, list: Vec<Entry>) -> Option<Entry> {
+    let total = 0u64
+    for e in list { total += e.weight }
+    if total == 0 { return .None }
+    let left = h.below(total)
+    for e in list {
+        if left < e.weight { return .Some(e) }
+        left -= e.weight
+    }
+    .None
+}
+
+fn Herd.offset(mut h: Herd, n: u64) -> i32 { h.below(n).to_i64().to_i32() - h.below(n).to_i64().to_i32() }
+
+/// Vanilla's `spawnCategoryForChunk`: three tries at a pack, from a random place in the chunk.
+/// How many appeared.
+fn World.spawn_pack(mut w: World, monsters: bool, at: (i64, i64), players: Vec<Prey>) -> u64 {
+    let x0 = at.0.to_i32() * 16 + w.herd.below(16).to_i64().to_i32()
+    let z0 = at.1.to_i32() * 16 + w.herd.below(16).to_i64().to_i32()
+    let top = w.top_at(x0, z0)
+    let y = MIN_Y + w.herd.below((top + 2 - MIN_Y).to_i64().to_u64()).to_i64().to_i32()
+    if y <= MIN_Y { return 0 }
+    let .Some(start) = w.block(x0, y, z0) else { return 0 }
+    if w.has_flag(start, bloodmoon_data.FLAG_SOLID_BLOCK) && w.has_flag(start, bloodmoon_data.FLAG_FULL_CUBE) { return 0 }
+    let made = 0u64
+    for _ in 0..3 {
+        let (x, z) = (x0, z0)
+        let entry: Option<Entry> = .None
+        let tries = (w.herd.chance() * 4.0).ceil().to_i32().to_i64().to_u64()
+        let done = 0u64
+        while done < tries {
+            done += 1
+            x += w.herd.offset(6)
+            z += w.herd.offset(6)
+            let (cx, cz) = (x.to_f64() + 0.5, z.to_f64() + 0.5)
+            let nearest = 1000000000.0
+            for p in players {
+                let (dx, dy, dz) = (p.x - cx, p.y - y.to_f64(), p.z - cz)
+                nearest = std.num.min(nearest, dx * dx + dy * dy + dz * dz)
+            }
+            if players.is_empty() || nearest <= SPAWN_NEAR * SPAWN_NEAR { continue }
+            if monsters && nearest > SPAWN_FAR * SPAWN_FAR { continue }
+            let (sx, sy, sz) = (cx - w.spawn_point.0, y.to_f64() - w.spawn_point.1, cz - w.spawn_point.2)
+            if sx * sx + sy * sy + sz * sz < SPAWN_NEAR * SPAWN_NEAR { continue }
+            if entry is .None {
+                let .Some(biome) = w.biome_at(x, y, z) else { break }
+                let .Some(spawns) = w.spawns.get_view(biome) else { break }
+                let .Some(found) = w.herd.pick(if monsters { spawns.monsters } else { spawns.creatures }) else { break }
+                entry = .Some(found)
+                tries = found.least + w.herd.below(found.most - found.least + 1)
+            }
+            let .Some(found) = entry else { break }
+            // Drawn, but not here yet: this pack is over.
+            let .Some(kind) = found.kind else { break }
+            if !w.may_stand(kind, x, y, z) || !w.appear_at(kind, cx, y.to_f64(), cz, players) { continue }
+            made += 1
+            if made >= CLUSTER { return made }
+        }
+    }
+    made
+}
+
+fn flat_far(at: (i64, i64), p: Prey) -> bool {
+    let (dx, dz) = (at.0.to_f64() * 16.0 + 8.0 - p.x, at.1.to_f64() * 16.0 + 8.0 - p.z)
+    dx * dx + dz * dz >= SPAWN_FAR * SPAWN_FAR
+}
+
+/// One tick of natural spawning around the players.
+pub fn World.spawn_naturally(mut w: World, players: Vec<Prey>) {
+    if players.is_empty() || w.spawns.is_empty() { return }
+    let counted: Set<u64> = Set.new()
+    let near: Vec<(i64, i64)> = []
+    for p in players {
+        let (px, pz) = (chunk_of(p.x), chunk_of(p.z))
+        for dx in -SPAWN_CHUNKS..SPAWN_CHUNKS + 1 {
+            for dz in -SPAWN_CHUNKS..SPAWN_CHUNKS + 1 {
+                let at = (px + dx, pz + dz)
+                if counted.insert(chunk_key(at)) { near.push(at) }
+            }
+        }
+    }
+    let monsters = 0u64
+    let creatures = 0u64
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(m) {
+            if m.kind.monster() { monsters += 1 } else { creatures += 1 }
+        }
+    }
+    let dark = monsters < MONSTER_CAP * counted.len() / CAP_CHUNKS
+    let graze = w.pulse.time % CREATURE_EVERY == 0 && creatures < CREATURE_CAP * counted.len() / CAP_CHUNKS
+    if !dark && !graze { return }
+    // Each player's own share: the mobs in the chunks near them.
+    let mine: Vec<(u64, u64)> = []
+    for p in players {
+        let m_count = 0u64
+        let c_count = 0u64
+        for id in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(id) is .Some(m) && !flat_far((chunk_of(m.x), chunk_of(m.z)), p) {
+                if m.kind.monster() { m_count += 1 } else { c_count += 1 }
+            }
+        }
+        mine.push((m_count, c_count))
+    }
+    let order: u64 = near.len()
+    while order > 0 {
+        // The next of the rest, at random.
+        let i = w.herd.below(order)
+        order -= 1
+        let at = near[i]
+        near[i] = near[order]
+        if !w.columns.contains(chunk_key(at)) { continue }
+        for hostile in [true, false] {
+            if (hostile && !dark) || (!hostile && !graze) { continue }
+            let room = false
+            for k in 0..players.len() {
+                let share = if hostile { mine[k].0 } else { mine[k].1 }
+                if !flat_far(at, players[k]) && share < (if hostile { MONSTER_CAP } else { CREATURE_CAP }) { room = true }
+            }
+            if !room { continue }
+            let made = w.spawn_pack(hostile, at, players)
+            if made == 0 { continue }
+            for k in 0..players.len() {
+                if flat_far(at, players[k]) { continue }
+                if hostile { mine[k].0 += made } else { mine[k].1 += made }
+            }
+        }
+    }
+}
+
+/// Vanilla's `spawnMobsForChunkGeneration`, once for a chunk that was just generated. The
+/// numbers depend only on the world and the chunk, so a chunk that was not saved gets the same.
+fn World.settle_animals(mut w: World, at: (i64, i64)) {
+    let (xo, zo) = (at.0.to_i32() * 16, at.1.to_i32() * 16)
+    let .Some(biome) = w.biome_at(xo, MIN_Y + 383, zo) else { return }
+    let .Some(spawns) = w.spawns.get_view(biome) else { return }
+    if spawns.creatures.is_empty() { return }
+    let chance = spawns.at_start
+    let list = spawns.creatures.clone()
+    let kept = w.herd.random
+    w.herd.random = (w.seed ^ chunk_key(at).wrapping_mul(0x9E3779B97F4A7C15)) | 1
+    for _ in 0..4 { let _ = w.herd.chance() }
+    while w.herd.chance() < chance {
+        let .Some(entry) = w.herd.pick(list) else { break }
+        let count = entry.least + w.herd.below(entry.most - entry.least + 1)
+        let x = xo + w.herd.below(16).to_i64().to_i32()
+        let z = zo + w.herd.below(16).to_i64().to_i32()
+        let (start_x, start_z) = (x, z)
+        let .Some(kind) = entry.kind else { continue }
+        let .Some(type_id) = w.entity_type(kind.name()) else { continue }
+        let width = w.data.entities[type_id.to_i64().to_u64()].size.width.to_f64()
+        for _ in 0..count {
+            let success = false
+            for _ in 0..4 {
+                if success { break }
+                // On the highest thing in the column that is neither passable nor leaves.
+                let y = w.top_at(x, z)
+                while y >= MIN_Y && w.fluid(x, y, z) == 0 && (!w.has_flag(w.block(x, y, z) ?? 0, bloodmoon_data.FLAG_SOLID) || w.name_at(x, y, z).ends_with("_leaves")) { y -= 1 }
+                y += 1
+                let fx = std.f64.clamp(x.to_f64(), xo.to_f64() + width, xo.to_f64() + 16.0 - width)
+                let fz = std.f64.clamp(z.to_f64(), zo.to_f64() + width, zo.to_f64() + 16.0 - width)
+                if w.may_stand(kind, fx.floor().to_i32(), y, fz.floor().to_i32()) {
+                    if !w.appear_at(kind, fx, y.to_f64(), fz, []) { continue }
+                    success = true
+                }
+                x += w.herd.offset(5)
+                z += w.herd.offset(5)
+                while x < xo || x >= xo + 16 || z < zo || z >= zo + 16 {
+                    x = start_x + w.herd.offset(5)
+                    z = start_z + w.herd.offset(5)
+                }
+            }
+        }
+    }
+    w.herd.random = kept
+}
