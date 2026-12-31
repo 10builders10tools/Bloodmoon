@@ -125,8 +125,8 @@ pub struct Vitals {
     /// Hearts on top that damage takes first.
     absorption: f32,
     told_absorption: f32,
-    /// Speed, slowness, haste, fatigue and absorption levels as the client's attributes have them.
-    told_body: (i32, i32, i32, i32, i32),
+    /// Speed, slowness, haste, fatigue and absorption levels and the held item's attack speed, as the client has them.
+    told_body: (i32, i32, i32, i32, i32, f32),
     xp_level: i32,
     /// The way to the next level, from 0 to 1.
     xp_progress: f32,
@@ -144,7 +144,7 @@ pub fn Vitals.new() -> Vitals {
         mode: .Creative, health: MAX_HEALTH, food: MAX_FOOD, saturation: 5.0, exhaustion: 0.0, food_timer: 0, air: MAX_AIR, fire: -FIRE_GRACE,
         fall: 0.0, at: .None, ground: true, sprinting: false, gliding: false, grace: LOAD_GRACE, cooldown: 0, last_hurt: 0.0, dead_ticks: 0,
         digging: Digging { active: false, at: (0, 0, 0), start: 0, delayed: false, delayed_at: (0, 0, 0), delayed_start: 0, stage: -1, face: 0 },
-        using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, 0), effects: [], absorption: 0.0, told_absorption: 0.0, told_body: (0, 0, 0, 0, 0),
+        using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, 0), effects: [], absorption: 0.0, told_absorption: 0.0, told_body: (0, 0, 0, 0, 0, 0.0),
         xp_level: 0, xp_progress: 0.0, xp_total: 0, xp_delay: 0, level_sound: 0, xp_told: .None,
     }
 }
@@ -917,7 +917,7 @@ pub fn survive(mut c: Conn, mut w: World) {
     tick_using(mut c, mut w)
     tick_effects(mut c, mut w)
     if c.vitals.dead() { return report(mut c) }
-    tell_body(mut c)
+    tell_body(mut c, w)
     // Creative players hit too, so these come before the rest is skipped.
     let held = c.bag.held(0)
     let weapon = if held.is_empty() { 0 } else { held.item }
