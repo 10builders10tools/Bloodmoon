@@ -88,7 +88,9 @@ fn Features.simple_block(f: Features, mut d: Deco, provider: u64, x: i32, y: i32
     let name = f.palette.names[f.palette.block[state.to_u64()].to_u64()].clone()
     if is_double(name) {
         let above = d.area.get(f.palette, x, y + 1, z)
-        if !f.palette.is_air(above) {
+        // Tall seagrass stands in water, the others in air.
+        let wet = name == "tall_seagrass"
+        if !f.palette.is_air(above) && (wet != f.wet(above) || !f.palette.has(above, FLAG_REPLACEABLE)) {
             return
         }
         d.area.set(f.palette, x, y, z, f.palette.with(state, "half", "lower"))
@@ -134,6 +136,10 @@ fn Features.column(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
             py += step
         }
     }
+}
+
+fn Features.wet(f: Features, state: u16) -> bool {
+    (f.palette.fluid[state.to_u64()] & (FLUID_WATER | FLUID_FLOWING_WATER)) != 0
 }
 
 fn is_double(name: str) -> bool {
