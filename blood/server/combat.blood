@@ -304,3 +304,18 @@ pub fn fight(mut clients: Map<i32, Client>, mut w: World) {
         clients.insert(fd, move attacker)
     }
 }
+
+/// Applies what mobs did to players this tick.
+pub fn maul(mut clients: Map<i32, Client>, mut w: World) {
+    for bite in std.mem.replace(mut w.bites, []) {
+        let .Some(fd) = client_of(clients, bite.target.to_i32()) else { continue }
+        let .Some(victim) = clients.remove(fd) else { continue }
+        let fresh = victim.conn.fresh()
+        let by = Killer { entity: bite.mob, name: bite.name.clone(), looting: 0, smelts: false }
+        if hurt_by(mut victim.conn, mut w, .Mob, bite.damage, .Some(move by)) && fresh {
+            let power = DEFAULT_KNOCKBACK * victim.conn.resist(w)
+            victim.conn.shove(mut w, [(power, bite.x - victim.conn.pose.x, bite.z - victim.conn.pose.z)])
+        }
+        clients.insert(fd, move victim)
+    }
+}

@@ -23,6 +23,12 @@ const MAX_MOBS: u64 = 4000
 const DATA_HEALTH: u8 = 9
 const DATA_WOOL: u8 = 18
 const TYPE_FLOAT: u64 = 3
+const DATA_MOB_FLAGS: u8 = 15
+const FLAG_AGGRESSIVE: u8 = 4
+const DAY_TICKS: u64 = 24000
+/// Vanilla's `monsters_burn` is off between these times of day.
+const DUSK: u64 = 12542
+const DAWN: u64 = 23460
 /// Ticks between two eggs of a chicken: at least, and at most as many again.
 const EGG_TIME: i32 = 6000
 
@@ -87,8 +93,10 @@ pub struct Mob {
     smelts: bool,
     color: u8,
     egg: i32,
-    /// Whether the clients were told it burns.
-    burning: bool,
+    /// Raising its arms to strike.
+    aggressive: bool,
+    /// Burning and aggressive as the clients were told.
+    shown: (bool, bool),
     /// Ticks nothing happened near it.
     idle: i32,
     /// On disk as it is now.
@@ -148,7 +156,7 @@ pub fn World.spawn_mob(mut w: World, kind: Kind, x: f64, y: f64, z: f64) -> Opti
         entity, uuid, kind, type_id: type_id.to_i64().to_i32(), width: size.width.to_f64(), height: size.height.to_f64(),
         eyes: size.eye_height.to_f64(), x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, yaw, head_yaw: yaw, ground: false,
         health: kind.health(), cooldown: 0, last_hurt: 0.0, fire: 0, fall: 0.0, dead_ticks: 0, credit: 0, looting: 0, smelts: false,
-        color, egg, burning: false, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
+        color, egg, aggressive: false, shown: (false, false), idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
     }
     w.herd.mobs.insert(entity, move mob)
     .Some(entity)
@@ -183,10 +191,18 @@ pub fn use_egg(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), n
     let state = w.block(clicked.0, clicked.1, clicked.2) ?? 0
     let at = if w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()].is_empty() { clicked } else { next }
     if w.block(at.0, at.1, at.2) is .None { return true }
-    if w.herd.mobs.len() < MAX_MOBS && w.spawn_mob(kind, at.0.to_f64() + 0.5, at.1.to_f64(), at.2.to_f64() + 0.5) is .Some(_) {
-        c.swung = .Some(hand)
-        use_up(mut c, mut w, hand)
-    }
+    if w.herd.mobs.len() >= MAX_MOBS { return true }
+    let (x, z) = (at.0.to_f64() + 0.5, at.2.to_f64() + 0.5)
+    let .Some(id) = w.spawn_mob(kind, x, at.1.to_f64() + 1.0, z) else { return true }
+    let .Some(m) = w.herd.mobs.remove(id) else { return true }
+    // Down from a block above onto what is there, two when the egg was used on top of a block.
+    let on_top = at.1 == clicked.1 + 1 && at.0 == clicked.0 && at.2 == clicked.2
+    let half = m.width / 2.0
+    m.y += w.free([x - half, m.y, z - half], [x + half, m.y + m.height, z + half], 1, if on_top { -2.0 } else { -1.0 })
+    m.told = (m.x, m.y, m.z, m.yaw, m.head_yaw)
+    w.herd.mobs.insert(id, move m)
+    c.swung = .Some(hand)
+    use_up(mut c, mut w, hand)
     true
 }
 
@@ -426,6 +442,31 @@ fn World.weather_mob(mut w: World, mut m: Mob) {
     if m.y < (MIN_Y - 64).to_f64() { let _ = m.hurt_by(mut w, .Void, 4.0, .None) }
 }
 
+// ---- the sun
+
+/// The sky's light left at this time of day, of vanilla's `sky_light_level`.
+fn sky_level(time: u64) -> f64 {
+    let t = time.to_f64()
+    let night = 0.26666668
+    if t < 133.0 { 1.0 - (133.0 - t) / 1803.0 * (1.0 - night) }
+    else if t <= 11867.0 { 1.0 }
+    else if t < 13670.0 { 1.0 - (t - 11867.0) / 1803.0 * (1.0 - night) }
+    else if t <= 22330.0 { night }
+    else { night + (t - 22330.0) / 1803.0 * (1.0 - night) }
+}
+
+/// Vanilla's `isSunBurnTick`: under the open sky by day, the more surely the brighter.
+// shortcut: there is no rain yet, add it here with weather.
+fn World.sunburns(mut w: World, m: Mob) -> bool {
+    let time = w.pulse.time % DAY_TICKS
+    if time >= DUSK && time < DAWN { return false }
+    let (x, y, z) = (m.x.floor().to_i32(), (m.y + m.eyes).floor().to_i32(), m.z.floor().to_i32())
+    if (w.light.light(solar.SKY, x, y, z) ?? 0) < 15 || w.fluid(x, m.y.floor().to_i32(), z) == WATER { return false }
+    let level = (15.0 * sky_level(time)).floor() / 15.0
+    let bright = level / (4.0 - 3.0 * level)
+    bright > 0.5 && w.herd.chance() * 30.0 < (bright - 0.4) * 2.0
+}
+
 // ---- the tick
 
 /// Counts how long nobody was near, and says whether a monster is to go.
@@ -437,7 +478,7 @@ fn World.despawns(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
     }
     if nearest < DESPAWN_NEAR { m.idle = 0 }
     if !m.kind.monster() { return false }
-    nearest > DESPAWN_FAR || (nearest > DESPAWN_NEAR && m.idle > IDLE_TICKS && w.herd.below(800) == 0)
+    (nearest > DESPAWN_FAR && !players.is_empty()) || (nearest > DESPAWN_NEAR && m.idle > IDLE_TICKS && w.herd.below(800) == 0)
 }
 
 /// One tick of one mob. `false` when it is gone.
@@ -452,6 +493,7 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
     m.idle += 1
     if w.despawns(mut m, players) { return false }
     let before = (m.x, m.y, m.z)
+    if m.kind == .Zombie && w.sunburns(m) { m.fire = std.num.max(m.fire, 160) }
     w.weather_mob(mut m)
     if !m.alive() { return true }
     let (drive, jump) = w.think(mut m, players)
@@ -492,8 +534,8 @@ pub fn World.tick_mobs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey
             continue
         }
         if (w.pulse.time.to_i64() + id) % MOB_SYNC == 0 { m.report() }
-        if m.burning != (m.fire > 0) {
-            m.burning = m.fire > 0
+        if m.shown.0 != (m.fire > 0) || m.shown.1 != m.aggressive {
+            m.shown = (m.fire > 0, m.aggressive)
             m.news.push(m.state())
         }
         w.herd.mobs.insert(id, move m)
@@ -549,6 +591,11 @@ fn Mob.state(m: Mob) -> std.bytes.Bytes {
     body.push_byte(DATA_HEALTH)
     put_varint(mut body, TYPE_FLOAT)
     body.push_u32_be(m.health.to_bits())
+    if m.kind == .Zombie {
+        body.push_byte(DATA_MOB_FLAGS)
+        put_varint(mut body, TYPE_BYTE)
+        body.push_byte(if m.aggressive { FLAG_AGGRESSIVE } else { 0 })
+    }
     if m.kind == .Sheep {
         body.push_byte(DATA_WOOL)
         put_varint(mut body, TYPE_BYTE)

@@ -29,7 +29,7 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Day and night
 - Chat, and messages when players join and leave
 - Survival: mining with tools, block drops, health, hunger, eating, damage from the world, death and respawn
-- Pigs, cows, sheep, chickens and zombies from spawn eggs: hit them, kill them for their loot, and they are saved with the land. They wander, climb steps, swim, keep clear of drops and fire, and look at players
+- Pigs, cows, sheep, chickens and zombies from spawn eggs: hit them, kill them for their loot, and they are saved with the land. They wander, climb steps, swim, keep clear of drops and fire, and look at players. Zombies hunt survival players and burn in the sun
 - Players hitting each other, with weapons, cooldown, critical and sweeping attacks and knockback
 - Online mode: Mojang accounts are checked, traffic is encrypted and players have their skins
 
