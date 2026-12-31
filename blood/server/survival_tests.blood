@@ -703,3 +703,43 @@ test "a dispenser uses buckets, flint and steel, bone meal, armor and eggs" {
         assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.len() == 1
     }
 }
+
+fn saplings_of(seed: u64) -> Saplings needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let dir = "../assets/datapack/data/minecraft/worldgen"
+    try {
+        let tree = worldgen.BiomeTree.load(dir, "../assets/multi_noise_biome_tree.json", "overworld")?
+        load_saplings(worldgen.Features.load(dir, "../assets", tree, worldgen.Seed { value: seed, secret: .None })?)?
+    } catch {
+        worldgen.DataError { what } => fail Bad { why: what }
+        std.json.Bad { .. } => fail Bad { why: "json" }
+        std.Malformed { .. } => fail Bad { why: "text" }
+        _ => ?
+    }
+}
+
+test "saplings grow worldgen's trees, one alone or four together" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let saplings = saplings_of(7)?
+        for name in ["oak", "fancy_oak", "spruce", "birch", "jungle_tree_no_vine", "acacia", "dark_oak"] { assert saplings.trees.contains(name.clone()) }
+        w.saplings = .Some(move saplings)
+        stand(mut w, (8, -1, 8), "dirt")
+        put(mut w, (8, 0, 8), state_of(w, "oak_sapling", [("stage", "1")]))
+        w.grow_sapling((8, 0, 8))
+        assert name_of(w, (8, 0, 8)) == "oak_log" && name_of(w, (8, 3, 8)) == "oak_log"
+        // one dark oak sapling never grows, four do
+        for i in 0i32..4 { stand(mut w, (i % 2, -1, i / 2), "dirt") }
+        stand(mut w, (0, 0, 0), "dark_oak_sapling")
+        w.grow_sapling((0, 0, 0))
+        assert name_of(w, (0, 0, 0)) == "dark_oak_sapling"
+        for i in 1i32..4 { stand(mut w, (i % 2, 0, i / 2), "dark_oak_sapling") }
+        w.grow_sapling((1, 0, 1))
+        for i in 0i32..4 { assert name_of(w, (i % 2, 0, i / 2)) == "dark_oak_log" }
+        // no room: it stays
+        stand(mut w, (-8, -1, -8), "dirt")
+        stand(mut w, (-8, 0, -8), "birch_sapling")
+        stand(mut w, (-8, 2, -8), "stone")
+        w.grow_sapling((-8, 0, -8))
+        assert name_of(w, (-8, 0, -8)) == "birch_sapling"
+    }
+}

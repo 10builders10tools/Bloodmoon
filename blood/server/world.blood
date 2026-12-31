@@ -62,6 +62,8 @@ pub struct World {
     /// Where a box went into its item this time, so its loot does not drop a second one.
     unboxed: Vec<(i32, i32, i32)>,
     /// Players a dispenser can dress this tick, and what it put on whom.
+    /// The trees saplings grow into. `.None` without the worldgen data.
+    saplings: Option<Saplings>,
     wearers: Vec<Wearer>,
     worn: Vec<(i32, u64, inventory.Stack)>,
     /// Where the next random tick falls, vanilla's `randValue`.
@@ -109,7 +111,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
         if data.entities[i].name == "falling_block" { falling_kind = i.to_u32().to_i32() }
     }
     World {
-        path_types, sound_ids, herd: Herd.new(), bites: [], random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        path_types, sound_ids, herd: Herd.new(), bites: [], random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -183,6 +185,7 @@ fn World.settle(mut w: World) {
     }
     for c in listed { w.stale.push(chunk_at(c.x, c.z)) }
     let dispensing: Vec<(i32, i32, i32)> = []
+    let growing: Vec<(i32, i32, i32)> = []
     for o in std.mem.take(mut w.pulse.out) {
         match o {
             .Event { x, y, z, action, param, block } => {
@@ -200,11 +203,13 @@ fn World.settle(mut w: World) {
             .Fizz { x, y, z } => w.level_event(x, y, z, FIZZ_EVENT, 0, -1),
             .Fall { x, y, z, state } => w.fall((x, y, z), state),
             .Dispense { x, y, z } => dispensing.push((x, y, z)),
+            .Grow { x, y, z } => growing.push((x, y, z)),
         }
     }
     // after the list: what they drop and change is redstone's business again
     w.unboxed.clear()
     for at in dispensing { w.dispense(at) }
+    for at in growing { w.grow_sapling(at) }
 }
 
 /// One game tick of redstone and fluids, in vanilla's order. `players` press plates and tripwire.

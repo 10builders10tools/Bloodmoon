@@ -22,6 +22,7 @@ const SNOW: u8 = 17
 const HANGING_PLANT: u8 = 18
 const RISING_PLANT: u8 = 19
 const KELP: u8 = 20
+const SAPLING: u8 = 21
 
 /// Light a crop or a plant needs to grow.
 const GROW_LIGHT: u8 = 9
@@ -49,7 +50,9 @@ fn grows_of(name: str) -> u8 {
         "weeping_vines" | "cave_vines" => HANGING_PLANT,
         "twisting_vines" => RISING_PLANT,
         "kelp" => KELP,
-        _ => if name.ends_with("_leaves") { LEAVES } else { NOTHING },
+        _ => if name.ends_with("_leaves") { LEAVES }
+            else if name.ends_with("_sapling") && !name.starts_with("potted_") { SAPLING }
+            else { NOTHING },
     }
 }
 
@@ -117,11 +120,30 @@ pub fn Engine.random_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) 
             let _ = e.set(l, p, e.water, UPDATE_ALL)
         }
     }
+    else if kind == SAPLING {
+        let darken = sky_darken(e.time)
+        if e.brightness(l, p.to(placing.UP), darken) >= GROW_LIGHT && e.chance(7) { e.advance_sapling(l, p, state) }
+    }
     else if kind == SNOW {
         if level_light<L>(l, p).0 > 11 { e.come_off(l, p) }
     }
     else { e.plant_tick(l, p, state, kind) }
     e.handling = false
+}
+
+/// Vanilla `advanceTree`: one stage first, then the tree, which the server grows.
+fn Engine.advance_sapling<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if e.rules.index(state, placing.P_STAGE) == 0 {
+        let _ = e.set(l, p, e.rules.set_index(state, placing.P_STAGE, 1), UPDATE_INVISIBLE)
+    } else {
+        e.out.push(Out.Grow { x: p.x, y: p.y, z: p.z })
+    }
+}
+
+/// Writes a grown tree, after taking its saplings away.
+pub fn Engine.grown<L: Level + Copy>(mut e: Engine, l: L, saplings: Vec<placing.Pos>, writes: Vec<(placing.Pos, u16)>) {
+    for p in saplings { let _ = e.set(l, p, AIR, UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE) }
+    for w in writes { let _ = e.set(l, w.0, w.1, UPDATE_ALL | UPDATE_KNOWN_SHAPE) }
 }
 
 /// One more step of age, told to the players but not to the neighbours.
@@ -443,10 +465,15 @@ fn Engine.vine_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state:
 }
 
 /// Vanilla's bone meal on what grows in the ground. `false` when it does nothing there.
-// shortcut: crops, stems, cocoa and berries; grass, moss, flowers, water plants and saplings come later.
+// shortcut: crops, stems, cocoa, berries and saplings; grass, moss, flowers and water plants come later.
 pub fn Engine.fertilize<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) -> bool {
     let state = e.get(l, p)
     let kind = e.info[e.rules.block(state)].grows
+    if kind == SAPLING {
+        // used up whether it takes or not
+        if e.roll() < 0.45 { e.advance_sapling(l, p, state) }
+        return true
+    }
     let (ripe, more): (u16, u16) = if kind == CROP { (7, 2 + (e.next_random() % 4).to_u32().to_u16()) }
         else if kind == STEM { (7, 2 + (e.next_random() % 4).to_u32().to_u16()) }
         // a third of what other crops get
