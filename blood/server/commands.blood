@@ -538,6 +538,7 @@ fn teleport(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec<s
         if s.players[i].dead { continue }
         let fd = s.players[i].fd
         let .Some(client) = clients.remove(fd) else { continue }
+        wake(mut client.conn, mut w)
         move_player(mut client.conn, to.0, to.1, to.2)
         w.keep(client.conn)
         clients.insert(fd, move client)
@@ -639,6 +640,7 @@ fn spawnpoint(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec
         let fd = s.players[i].fd
         let .Some(client) = clients.remove(fd) else { continue }
         client.conn.respawn_at = .Some(at)
+        client.conn.respawn_forced = true
         w.keep(client.conn)
         clients.insert(fd, move client)
     }

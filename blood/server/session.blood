@@ -138,6 +138,8 @@ pub struct Conn {
     level: u8,
     /// Where `/spawnpoint` put them.
     respawn_at: Option<(i32, i32, i32)>,
+    /// Set by command: it holds without a bed.
+    respawn_forced: bool,
 }
 
 pub fn Conn.new(now: u64) -> Conn {
@@ -182,7 +184,7 @@ pub fn Conn.new(now: u64) -> Conn {
         sealed: 0,
         skin: .None,
         level: 0,
-        respawn_at: .None,
+        respawn_at: .None, respawn_forced: false,
     }
 }
 
@@ -533,7 +535,8 @@ fn play(mut c: Conn, assets: Assets, id: u64, mut r: std.bytes.Reader) fails { B
             return
         }
         // Positions from before a respawn would undo it.
-        if c.vitals.moving { return }
+        // Nor does a sleeper walk.
+        if c.vitals.moving || c.vitals.sleeping is .Some(_) { return }
         c.pose.x = x
         c.pose.y = y
         c.pose.z = z

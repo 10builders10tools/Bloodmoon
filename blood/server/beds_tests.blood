@@ -1,0 +1,93 @@
+namespace server
+
+const HEAD_AT: (i32, i32, i32) = (2, 0, 1)
+
+/// A red bed pointing north, its foot at (2, 0, 2).
+fn bedded(mut w: World) {
+    set_with(mut w, (2, 0, 2), "red_bed", [("facing", "north"), ("part", "foot"), ("occupied", "false")])
+    set_with(mut w, HEAD_AT, "red_bed", [("facing", "north"), ("part", "head"), ("occupied", "false")])
+}
+
+fn by_the_bed(w: World, fd: i32, name: str) -> Client {
+    let client = joined(w, fd, name, fd.to_i64())
+    client.conn.vitals.mode = .Survival
+    client.conn.vitals.grace = 0
+    client.conn.pose.x = 3.5
+    client.conn.pose.y = 0.0
+    client.conn.pose.z = 2.5
+    client
+}
+
+fn taken(w: World) -> bool { property(w.data, w.block(2, 0, 1) ?? 0, "occupied") == "true" }
+
+fn night(mut w: World) { w.pulse.day_offset = 13000u64.wrapping_sub(w.pulse.time) }
+
+test "a bed sets the spawn point by day and lets one sleep at night" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        bedded(mut w)
+        let client = by_the_bed(w, 3, "Ann")
+        assert use_bed(mut client.conn, mut w, (2, 0, 2))
+        assert client.conn.respawn_at is .Some(at) && at.0 == 2 && at.2 == 1 && !client.conn.respawn_forced
+        assert client.conn.vitals.sleeping is .None
+        night(mut w)
+        // A monster close by, then a block on the pillow.
+        let zombie = w.spawn_mob(.Zombie, 6.5, 0.0, 1.5) ?? -1
+        let _ = use_bed(mut client.conn, mut w, HEAD_AT)
+        assert client.conn.vitals.sleeping is .None
+        let _ = w.herd.mobs.remove(zombie)
+        set_with(mut w, (2, 1, 1), "stone", [])
+        let _ = use_bed(mut client.conn, mut w, HEAD_AT)
+        assert client.conn.vitals.sleeping is .None
+        put(mut w, (2, 1, 1), 0)
+        client.conn.pose.x = 9.5
+        let _ = use_bed(mut client.conn, mut w, HEAD_AT)
+        assert client.conn.vitals.sleeping is .None
+        client.conn.pose.x = 3.5
+        let _ = use_bed(mut client.conn, mut w, HEAD_AT)
+        assert client.conn.vitals.sleeping is .Some(_) && taken(w)
+        // Nobody else gets in, and a hit gets the sleeper up beside the bed.
+        let other = by_the_bed(w, 4, "Ben")
+        let _ = use_bed(mut other.conn, mut w, HEAD_AT)
+        assert other.conn.vitals.sleeping is .None
+        hurt(mut client.conn, mut w, .Magic, 1.0)
+        assert client.conn.vitals.sleeping is .None && !taken(w) && w.sleepers.is_empty()
+        assert client.conn.pose.x != 2.5 && client.conn.pose.y >= 0.0
+    }
+}
+
+test "the night is skipped once everyone has slept long enough" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        bedded(mut w)
+        night(mut w)
+        let clients: Map<i32, Client> = Map.new()
+        let ann = by_the_bed(w, 3, "Ann")
+        let _ = use_bed(mut ann.conn, mut w, HEAD_AT)
+        clients.insert(3, move ann)
+        clients.insert(4, by_the_bed(w, 4, "Ben"))
+        for _ in 0..150 { tick_sleep(mut clients, mut w) }
+        // Ben is up.
+        assert w.day_time() % 24000 == 13000 && taken(w)
+        let _ = clients.remove(4)
+        tick_sleep(mut clients, mut w)
+        assert w.day_time() % 24000 == 0 && w.day_time() == 24000 && !taken(w)
+        assert clients.get_view(3) is .Some(c) && c.conn.vitals.sleeping is .None
+    }
+}
+
+test "a death leads back to the bed, or to the world's spawn when it is gone" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        bedded(mut w)
+        let client = by_the_bed(w, 3, "Ann")
+        client.conn.respawn_at = .Some(HEAD_AT)
+        client.conn.vitals.check_bed = true
+        settle_at_bed(mut client.conn, mut w)
+        assert !client.conn.vitals.check_bed && std.f64.abs(client.conn.pose.x - 2.5) <= 2.0 && client.conn.respawn_at is .Some(_)
+        put(mut w, HEAD_AT, 0)
+        client.conn.vitals.check_bed = true
+        settle_at_bed(mut client.conn, mut w)
+        assert client.conn.respawn_at is .None && client.conn.pose.x == w.survival.spawn.0
+    }
+}

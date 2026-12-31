@@ -127,6 +127,11 @@ pub struct Vitals {
     told_absorption: f32,
     /// Speed, slowness, haste, fatigue and absorption levels and the held item's attack speed, as the client has them.
     told_body: (i32, i32, i32, i32, i32, f32),
+    /// The head of the bed slept in.
+    sleeping: Option<(i32, i32, i32)>,
+    sleep_ticks: i32,
+    /// Respawned at a bed whose land was not looked at yet.
+    check_bed: bool,
     xp_level: i32,
     /// The way to the next level, from 0 to 1.
     xp_progress: f32,
@@ -145,7 +150,7 @@ pub fn Vitals.new() -> Vitals {
         fall: 0.0, at: .None, ground: true, sprinting: false, gliding: false, grace: LOAD_GRACE, cooldown: 0, last_hurt: 0.0, dead_ticks: 0,
         digging: Digging { active: false, at: (0, 0, 0), start: 0, delayed: false, delayed_at: (0, 0, 0), delayed_start: 0, stage: -1, face: 0 },
         using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, 0), effects: [], absorption: 0.0, told_absorption: 0.0, told_body: (0, 0, 0, 0, 0, 0.0),
-        xp_level: 0, xp_progress: 0.0, xp_total: 0, xp_delay: 0, level_sound: 0, xp_told: .None,
+        sleeping: .None, sleep_ticks: 0, check_bed: false, xp_level: 0, xp_progress: 0.0, xp_total: 0, xp_delay: 0, level_sound: 0, xp_told: .None,
     }
 }
 
@@ -630,6 +635,7 @@ pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<
     let .Some((part, full)) = soak(mut cooldown, mut last, amount) else { return false }
     c.vitals.cooldown = cooldown
     c.vitals.last_hurt = last
+    wake(mut c, mut w)
     let taken = part
     taken = absorb(mut c, mut w, cause, taken)
     if cause != .Void && cause != .Kill && cause != .Starve {
@@ -739,7 +745,10 @@ fn respawn(mut c: Conn, mut w: World) {
     c.vitals = Vitals.new()
     c.vitals.mode = mode
     c.vitals.moving = true
-    let (x, y, z) = if c.respawn_at is .Some(p) { (p.0.to_f64() + 0.5, p.1.to_f64(), p.2.to_f64() + 0.5) } else { w.survival.spawn }
+    // A bed may be far away in land that is not here yet, it is looked at once it is.
+    c.vitals.check_bed = c.respawn_at is .Some(_) && !c.respawn_forced
+    let up = if c.vitals.check_bed { BED_HEIGHT } else { 0.0 }
+    let (x, y, z) = if c.respawn_at is .Some(p) { (p.0.to_f64() + 0.5, p.1.to_f64() + up, p.2.to_f64() + 0.5) } else { w.survival.spawn }
     c.pose = Pose { x, y, z, yaw: 0.0, pitch: 0.0, sneaking: false }
     c.flying = false
     let body = std.bytes.Bytes.new()
@@ -803,7 +812,7 @@ fn travel(mut c: Conn, mut w: World, p: Pose, ground: bool, placed: bool) {
         c.vitals.at = .Some((p.x, p.y, p.z))
         c.vitals.step = dx * dx + dz * dz
     }
-    if c.vitals.dead() || c.flying {
+    if c.vitals.dead() || c.flying || c.vitals.sleeping is .Some(_) {
         c.vitals.fall = 0.0
         return
     }
@@ -852,6 +861,7 @@ pub fn request(mut c: Conn, mut w: World, move ask: Request) {
     match move ask {
         .Moved { pose, ground, placed } => travel(mut c, mut w, pose, ground, placed),
         .Command { action } => {
+            if action == STOP_SLEEPING { wake(mut c, mut w) }
             if action == START_SPRINTING { c.vitals.sprinting = true }
             if action == STOP_SPRINTING { c.vitals.sprinting = false }
             if action == START_GLIDING && !c.vitals.ground && wears_elytra(c, w) { c.vitals.gliding = true }
@@ -914,6 +924,7 @@ pub fn survive(mut c: Conn, mut w: World) {
         report(mut c)
         return
     }
+    if c.vitals.check_bed { settle_at_bed(mut c, mut w) }
     tick_using(mut c, mut w)
     tick_effects(mut c, mut w)
     if c.vitals.dead() { return report(mut c) }
