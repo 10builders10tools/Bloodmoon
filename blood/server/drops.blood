@@ -438,6 +438,7 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     w.shove_entities()
     w.tick_hoppers(centers)
     w.tick_furnaces(centers)
+    w.tick_crafters(centers)
 }
 
 /// What a tick where the item lies takes off its health.
@@ -505,6 +506,7 @@ pub fn World.collect(mut w: World, mut c: Conn) {
 pub fn show_items(mut c: Conn, w: World) {
     if c.closing || c.state != .Play { return }
     show_furnace(mut c, w)
+    show_crafter(mut c, w)
     tell_experience(mut c)
     for one in w.ground.taken {
         if c.items_shown.contains(one.0) { send(mut c, one.1) }

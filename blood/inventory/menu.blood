@@ -26,7 +26,7 @@ pub fn Mode.from_wire(n: u64) -> Option<Mode> {
 pub enum Kind { Player, Crafting, Chest, Furnace }
 
 @derive(Copy, Eq)
-pub enum SlotKind { Box, Normal, Armor { equip: Equip }, Fuel, Output, Result }
+pub enum SlotKind { Box, Normal, Armor { equip: Equip }, Fuel, Output, Result, Disabled }
 
 @derive(Copy)
 pub struct Slot { pub at: u64, pub kind: SlotKind }
@@ -177,6 +177,7 @@ fn can_insert(kind: SlotKind, s: Stack, items: Items) -> bool {
         },
         .Output => false,
         .Result => false,
+        .Disabled => false,
     }
 }
 

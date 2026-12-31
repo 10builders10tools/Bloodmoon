@@ -1,0 +1,191 @@
+/// The crafter, as vanilla's `CrafterBlock`, its block entity and its window.
+namespace server
+
+/// Level events: a crafter makes something, or fails to.
+const CRAFT_EVENT: i32 = 1049
+const CRAFT_FAIL_EVENT: i32 = 1050
+const CRAFTING_TICKS: u8 = 6
+/// The window's slot after the player's, which only shows what would come out.
+const PREVIEW_SLOT: i16 = 45
+const GRID: u64 = 9
+
+/// A crafter that still looks busy.
+struct Crafting {
+    key: u64,
+    ticks: u8,
+}
+
+fn World.crafter_grid(w: World, at: (i32, i32, i32)) -> Vec<inventory.Stack> {
+    let grid: Vec<inventory.Stack> = []
+    if w.boxes.items.get_view(box_key(at)) is .Some(stacks) {
+        for s in stacks { grid.push(s.dup()) }
+    }
+    while grid.len() < GRID { grid.push(inventory.Stack.empty()) }
+    grid
+}
+
+/// Vanilla `dispenseFrom`, run by the tick that a redstone pulse scheduled.
+fn World.craft(mut w: World, at: (i32, i32, i32)) {
+    if w.opens(at) != .Crafter { return }
+    let grid = w.crafter_grid(at)
+    let found = w.items.menus.recipes.find(grid, 3, w.items.menus.items)
+    let .Some(result) = found else {
+        w.level_event(at.0, at.1, at.2, CRAFT_FAIL_EVENT, 0, -1)
+        return
+    }
+    let key = box_key(at)
+    w.stop_crafting(key)
+    w.boxes.crafting.push(Crafting { key, ticks: CRAFTING_TICKS })
+    w.set_crafting(at, true)
+    let facing = property(w.data, w.block(at.0, at.1, at.2) ?? 0, "orientation").split("_")[0].clone()
+    let out: Vec<inventory.Stack> = [result.dup()]
+    for s in grid {
+        let left = inventory.remainder_of(s, w.items.menus.items)
+        if !left.is_empty() { out.push(left) }
+    }
+    // the ingredients go first, so nothing that follows can find them a second time
+    if w.boxes.items.remove(key) is .Some(stacks) {
+        for i in 0..stacks.len() {
+            if !stacks[i].is_empty() { stacks[i].shrink(1) }
+        }
+        w.boxes.items.insert(key, move stacks)
+        let _ = w.boxes.changed.insert(key)
+    }
+    for one in move out {
+        let rest = one
+        w.give_out(at, facing, move rest)
+    }
+    w.contents_changed([at])
+}
+
+/// Into the container in front, and what does not fit there into the air.
+fn World.give_out(mut w: World, at: (i32, i32, i32), facing: str, move rest: inventory.Stack) {
+    let parts = w.container_at(beside_named(at, facing))
+    if !parts.is_empty() {
+        let side = placing.opposite(side_of(facing))
+        let moved = false
+        // a crafter takes them one by one, to spread them over its slots
+        if w.opens(parts[0]) == .Crafter {
+            while !rest.is_empty() {
+                let one = rest.split(1)
+                if !w.put_in(parts, mut one, side) {
+                    rest.count += 1
+                    break
+                }
+                moved = true
+            }
+        } else {
+            moved = w.put_in(parts, mut rest, side)
+        }
+        if moved { w.contents_changed(parts) }
+    }
+    if rest.is_empty() { return }
+    w.throw_out(at, facing, move rest)
+    w.level_event(at.0, at.1, at.2, CRAFT_EVENT, 0, -1)
+    w.level_event(at.0, at.1, at.2, SMOKE_EVENT, side_of(facing).to_u32().to_i32(), -1)
+}
+
+/// Vanilla `canPlaceItem`: a switched off slot takes nothing, and a filled one waits while a later
+/// slot has less of the same, or nothing.
+fn crafter_takes(stacks: Vec<inventory.Stack>, off: u16, i: u64) -> bool {
+    if (off & (1u16 << i.to_u16())) != 0 { return false }
+    if stacks[i].is_empty() { return true }
+    for j in i + 1..stacks.len() {
+        if (off & (1u16 << j.to_u16())) != 0 { continue }
+        if stacks[j].is_empty() || (stacks[j].count < stacks[i].count && stacks[j].same(stacks[i])) { return false }
+    }
+    true
+}
+
+fn World.set_crafting(mut w: World, at: (i32, i32, i32), on: bool) {
+    let p = placing.Pos { x: at.0, y: at.1, z: at.2 }
+    w.pulse.set_crafting(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p, on)
+    w.settle()
+}
+
+fn World.stop_crafting(mut w: World, key: u64) {
+    let left: Vec<Crafting> = []
+    for one in std.mem.replace(mut w.boxes.crafting, []) {
+        if one.key != key { left.push(move one) }
+    }
+    w.boxes.crafting = move left
+}
+
+/// The crafter is gone from the world.
+fn World.forget_crafter(mut w: World, key: u64) {
+    let _ = w.boxes.off.remove(key)
+    w.stop_crafting(key)
+}
+
+fn World.tick_crafters(mut w: World, centers: Vec<(i64, i64)>) {
+    if w.boxes.crafting.is_empty() { return }
+    let done: Vec<(i32, i32, i32)> = []
+    let left: Vec<Crafting> = []
+    for one in std.mem.replace(mut w.boxes.crafting, []) {
+        let c = one
+        let (x, y, z) = unpack_position(one.key.to_i64())
+        let here = chunk_at(x, z)
+        let active = false
+        for centre in centers { active = active || near(here, centre) }
+        if active { c.ticks -= 1 }
+        if c.ticks > 0 { left.push(move c) } else { done.push((x, y, z)) }
+    }
+    w.boxes.crafting = move left
+    for at in done { w.set_crafting(at, false) }
+}
+
+/// A player switches an empty slot of the crafter they have open off or on.
+fn World.switch_slot(mut w: World, c: Conn, window: i32, slot: i32, enabled: bool) {
+    if c.bag.window == 0 || window != c.bag.window || c.bag.parts.len() != 1 || slot < 0 || slot >= GRID.to_i64().to_i32() { return }
+    let at = c.bag.parts[0]
+    if w.opens(at) != .Crafter { return }
+    let key = box_key(at)
+    let i = slot.to_i64().to_u64()
+    if !w.crafter_grid(at)[i].is_empty() { return }
+    let bit = 1u16 << i.to_u16()
+    let off = w.boxes.off.remove(key) ?? 0
+    w.boxes.off.insert(key, if enabled { off ^ (off & bit) } else { off | bit })
+    let _ = w.boxes.changed.insert(key)
+    w.contents_changed([at])
+}
+
+/// Sends what moved of the switched off slots, the power and the preview.
+fn show_crafter(mut c: Conn, w: World) {
+    if c.closing || c.state != .Play || c.bag.window == 0 || c.bag.parts.len() != 1 { return }
+    let at = c.bag.parts[0]
+    if w.opens(at) != .Crafter { return }
+    let off = w.boxes.off.lookup(box_key(at)) ?? 0
+    let now: Vec<u64> = []
+    for i in 0..GRID { now.push(if (off & (1u16 << i.to_u16())) != 0 { 1 } else { 0 }) }
+    let state = w.block(at.0, at.1, at.2) ?? 0
+    now.push(if property(w.data, state, "triggered") == "true" { 1 } else { 0 })
+    for i in 0..now.len() {
+        if i < c.bag.bars.len() && c.bag.bars[i] == now[i] { continue }
+        let body = std.bytes.Bytes.new()
+        let data = vascular.ContainerData { window: c.bag.window, property: i.to_u32().to_i32().to_i16(), value: now[i].to_u32().to_i32().to_i16() }
+        data.encode_out_play_container_set_data(mut body)
+        send(mut c, body)
+    }
+    let preview = w.items.menus.recipes.find(w.crafter_grid(at), 3, w.items.menus.items) ?? inventory.Stack.empty()
+    // shortcut: told again only when the item or count changes, compare the components too if a recipe needs it
+    now.push(if preview.is_empty() { 0 } else { preview.item * 128 + preview.count })
+    if c.bag.bars.len() < now.len() || c.bag.bars[now.len() - 1] != now[now.len() - 1] {
+        let body = std.bytes.Bytes.new()
+        let one = vascular.ContainerSlot { window: c.bag.window, state: c.bag.revision, slot: PREVIEW_SLOT, item: w.items.to_wire(preview) }
+        one.encode_out_play_container_set_slot(mut body)
+        send(mut c, body)
+    }
+    c.bag.bars = move now
+}
+
+fn World.fill_crafter(mut w: World, at: (i32, i32, i32), fields: Vec<marrow.Field>) {
+    let key = box_key(at)
+    let off: u16 = 0
+    if marrow.find_field(fields, "disabled_slots") is .Some(i) && fields[i].tag is .IntArray(slots) {
+        for s in slots { if s >= 0 && s < 9 { off = off | (1u16 << s.to_i64().to_u64().to_u16()) } }
+    }
+    w.boxes.off.insert(key, off)
+    w.stop_crafting(key)
+    let ticks = marrow.int_field(fields, "crafting_ticks_remaining") ?? 0
+    if ticks > 0 { w.boxes.crafting.push(Crafting { key, ticks: std.num.min(ticks, CRAFTING_TICKS.to_u32().to_i32()).to_i64().to_u64().to_u8() }) }
+}

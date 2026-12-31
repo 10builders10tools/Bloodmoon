@@ -80,9 +80,12 @@ fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.
         if stack.is_empty() { break }
         let key = box_key(p)
         let stacks = w.boxes.items.remove(key) ?? continue
+        let crafter = w.opens(p) == .Crafter
+        let off = w.boxes.off.lookup(key) ?? 0
         for i in 0..stacks.len() {
             if stack.is_empty() { break }
             if furnace && !w.fits(i, stack, stacks[FUEL], side) { continue }
+            if crafter && !crafter_takes(stacks, off, i) { continue }
             if stacks[i].is_empty() {
                 // an empty bucket waits alone in the fuel slot
                 let most = if furnace && i == FUEL && w.item_name(stack.item) == "bucket" { 1 } else { stack.max_size(w.items.menus.items) }
@@ -319,8 +322,14 @@ fn World.puff(mut w: World, at: (i32, i32, i32), facing: str, sound: i32) {
     w.level_event(at.0, at.1, at.2, SMOKE_EVENT, side_of(facing).to_u32().to_i32(), -1)
 }
 
-/// Throws one item out of the front.
+/// Throws one item out of the front, with a dispenser's click and puff.
 fn World.spit(mut w: World, at: (i32, i32, i32), facing: str, move one: inventory.Stack) {
+    w.throw_out(at, facing, move one)
+    w.puff(at, facing, CLICK_EVENT)
+    w.contents_changed([at])
+}
+
+fn World.throw_out(mut w: World, at: (i32, i32, i32), facing: str, move one: inventory.Stack) {
     let d = toward(facing)
     let (dx, dy, dz) = (d.0.to_f64(), d.1.to_f64(), d.2.to_f64())
     let from = (at.0.to_f64() + 0.5 + 0.7 * dx, at.1.to_f64() + 0.5 + 0.7 * dy - (if d.1 == 0 { 0.15625 } else { 0.125 }), at.2.to_f64() + 0.5 + 0.7 * dz)
@@ -328,6 +337,4 @@ fn World.spit(mut w: World, at: (i32, i32, i32), facing: str, move one: inventor
     let spread: f64 = 0.1033365
     let speed: (f64, f64, f64) = (w.ground.triangle(dx * power, spread), w.ground.triangle(0.2, spread), w.ground.triangle(dz * power, spread))
     w.drop(one, from, speed, 0)
-    w.puff(at, facing, CLICK_EVENT)
-    w.contents_changed([at])
 }

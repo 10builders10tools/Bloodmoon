@@ -6,7 +6,7 @@ const LID_EVENT: u8 = 1
 const WINDOW_REACH: f64 = 9.0
 
 @derive(Copy, Eq)
-pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper, Furnace, BlastFurnace, Smoker, Shulker }
+pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper, Crafter, Furnace, BlastFurnace, Smoker, Shulker }
 
 /// The items of every container block by position, and how many players look into it.
 pub struct Boxes {
@@ -14,6 +14,9 @@ pub struct Boxes {
     viewers: Map<u64, u64>,
     /// Whose items may have changed since the last save.
     changed: Set<u64>,
+    /// A bit for each switched off slot of a crafter.
+    off: Map<u64, u16>,
+    crafting: Vec<Crafting>,
 }
 
 /// Slots of one block, 0 when it keeps no items.
@@ -21,7 +24,7 @@ pub fn Opens.size(o: Opens) -> u64 {
     match o {
         .Chest | .Barrel => 27,
         .Hopper => 5,
-        .Dispenser | .Dropper => 9,
+        .Dispenser | .Dropper | .Crafter => 9,
         .Furnace | .BlastFurnace | .Smoker => FURNACE_SLOTS,
         .Shulker => SHULKER_SLOTS,
         .Table | .Nothing => 0,
@@ -41,6 +44,7 @@ pub fn opening_blocks(data: bloodmoon_data.Data) -> Vec<Opens> {
             else if name == "hopper" { .Hopper }
             else if name == "dispenser" { .Dispenser }
             else if name == "dropper" { .Dropper }
+            else if name == "crafter" { .Crafter }
             else if name == "furnace" { .Furnace }
             else if name == "blast_furnace" { .BlastFurnace }
             else if name == "smoker" { .Smoker }
@@ -136,6 +140,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
         .Hopper => ("hopper", "container.hopper"),
         .Dispenser => ("generic_3x3", "container.dispenser"),
         .Dropper => ("generic_3x3", "container.dropper"),
+        .Crafter => ("crafter_3x3", "container.crafter"),
         .Furnace => ("furnace", "container.furnace"),
         .BlastFurnace => ("blast_furnace", "container.blast_furnace"),
         .Smoker => ("smoker", "container.smoker"),
@@ -146,6 +151,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
         if !w.boxes.items.contains(box_key(p)) { w.boxes.items.insert(box_key(p), Vec.filled(size, inventory.Stack.empty())) }
     }
     if w.is_furnace(at) { w.add_furnace(at) }
+    if kind == .Crafter && !w.boxes.off.contains(box_key(at)) { w.boxes.off.insert(box_key(at), 0) }
     close_window(mut c, mut w, false)
     let menu = if kind == .Table { inventory.Menu.crafting_table() }
         else if size == FURNACE_SLOTS && w.is_furnace(at) { inventory.Menu.furnace(cooker_of(kind)) }
@@ -202,6 +208,17 @@ fn container_signal(level: Seen, at: (i32, i32, i32)) -> u8 {
     let kind = level.opens[level.data.states[state.to_u64()].block.to_u64()]
     if kind.size() == 0 { return 0 }
     let parts: Vec<(i32, i32, i32)> = if kind == .Chest { chest_parts(level.light, level.data, at) } else { [at] }
+    // a crafter counts its filled and switched off slots
+    if kind == .Crafter {
+        let off = level.boxes.off.lookup(box_key(at)) ?? 0
+        let used: u8 = 0
+        let stacks = level.boxes.items.get_view(box_key(at))
+        for i in 0..9u64 {
+            let filled = if stacks is .Some(list) { i < list.len() && !list[i].is_empty() } else { false }
+            if filled || (off & (1u16 << i.to_u16())) != 0 { used += 1 }
+        }
+        return used
+    }
     let full: f64 = 0.0
     for p in parts {
         // a full block on top keeps a chest shut, which also hides it from comparators

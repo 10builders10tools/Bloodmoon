@@ -67,7 +67,6 @@ fn Engine.hopper_check<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, sta
     }
 }
 
-// shortcut: a crafter takes power but crafts nothing yet.
 fn Engine.dispenser_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
     let signal = e.receives(l, p) || e.receives(l, p.to(placing.UP))
     if signal == e.rules.is(state, placing.P_TRIGGERED) { return }
@@ -85,6 +84,13 @@ fn Engine.crafter_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos,
         next = e.rules.with_bool(next, placing.P_CRAFTING, false)
     }
     let _ = e.set(l, p, next, UPDATE_CLIENTS)
+}
+
+/// The look of a crafter that has just made something.
+pub fn Engine.set_crafting<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, on: bool) {
+    let state = e.get(l, p)
+    if e.what(state) != .Crafter { return }
+    let _ = e.set(l, p, e.rules.with_bool(state, placing.P_CRAFTING, on), if on { UPDATE_CLIENTS } else { UPDATE_ALL })
 }
 
 fn Engine.note_instrument<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> u16 {

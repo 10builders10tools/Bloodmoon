@@ -37,6 +37,7 @@ pub enum Action {
     Pick { position: i64 },
     Click { click: vascular.ContainerClick },
     Close { window: i32 },
+    SwitchSlot { window: i32, slot: i32, enabled: bool },
     Say { text: str },
     Command { text: str },
     Survival { ask: Request },
@@ -75,6 +76,9 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             Action.Click { click: vascular.ContainerClick.get(mut r)? }
         } else if id == vascular.ID_IN_PLAY_CONTAINER_CLOSE {
             Action.Close { window: vascular.get_var(mut r)? }
+        } else if id == vascular.ID_IN_PLAY_CONTAINER_SLOT_STATE_CHANGED {
+            let p = vascular.SlotState.get(mut r)?
+            Action.SwitchSlot { window: p.window, slot: p.slot, enabled: p.enabled }
         } else if id == vascular.ID_IN_PLAY_CHAT {
             let text = vascular.ChatMessage.get(mut r)?.message.clone()
             check_talk(mut c, text)?
@@ -319,6 +323,7 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 w.contents_changed(c.bag.parts)
             },
             .Close { window } => if window == c.bag.window { close_window(mut c, mut w, false) },
+            .SwitchSlot { window, slot, enabled } => w.switch_slot(c, window, slot, enabled),
             .Survival { ask } => request(mut c, mut w, ask),
             .Say { text } => w.say(c.name, text),
             // They run once everyone has acted, as they reach other players.
