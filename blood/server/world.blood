@@ -58,6 +58,8 @@ pub struct World {
     ground: Ground,
     survival: SurvivalData,
     herd: Herd,
+    /// The path type of every block state.
+    path_types: Vec<u8>,
     /// Sound ids by name, so that making one does not search the list.
     sound_ids: Map<str, i32>,
     /// A block whose other half goes without a drop, while its player breaks it.
@@ -87,8 +89,9 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     for i in 0..data.blocks.len() { block_ids.insert(data.blocks[i].name.clone(), i.to_u16()) }
     let sound_ids: Map<str, i32> = Map.new()
     for i in 0..data.sounds.len() { sound_ids.insert(data.sounds[i].clone(), i.to_i64().to_i32()) }
+    let path_types = path_types(data)
     World {
-        sound_ids, herd: Herd.new(), pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        path_types, sound_ids, herd: Herd.new(), pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }

@@ -148,7 +148,7 @@ pub fn World.spawn_mob(mut w: World, kind: Kind, x: f64, y: f64, z: f64) -> Opti
         entity, uuid, kind, type_id: type_id.to_i64().to_i32(), width: size.width.to_f64(), height: size.height.to_f64(),
         eyes: size.eye_height.to_f64(), x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, yaw, head_yaw: yaw, ground: false,
         health: kind.health(), cooldown: 0, last_hurt: 0.0, fire: 0, fall: 0.0, dead_ticks: 0, credit: 0, looting: 0, smelts: false,
-        color, egg, burning: false, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(),
+        color, egg, burning: false, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
     }
     w.herd.mobs.insert(entity, move mob)
     .Some(entity)
@@ -242,8 +242,14 @@ fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
     let feet = (m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32())
     let fluid = w.fluid(feet.0, feet.1, feet.2)
     let was = m.ground
+    if m.brain.jump_delay > 0 { m.brain.jump_delay -= 1 }
     if jump {
-        if fluid != 0 { m.vy += 0.04 } else if m.ground { m.vy = JUMP_SPEED }
+        if fluid != 0 {
+            m.vy += 0.04
+        } else if m.ground && m.brain.jump_delay == 0 {
+            m.vy = JUMP_SPEED
+            m.brain.jump_delay = 10
+        }
     }
     let below = w.block(feet.0, (m.y - 0.5000001).floor().to_i32(), feet.2) ?? 0
     let slip = if m.ground { w.data.blocks[w.data.states[below.to_u64()].block.to_u64()].slipperiness.to_f64() } else { 1.0 }
@@ -415,15 +421,15 @@ fn World.weather_mob(mut w: World, mut m: Mob) {
 
 // ---- the tick
 
-/// Whether a monster is to go, with everyone far away.
+/// Counts how long nobody was near, and says whether a monster is to go.
 fn World.despawns(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
-    if !m.kind.monster() { return false }
     let nearest: f64 = 1000000000.0
     for p in players {
         let (dx, dy, dz) = (p.x - m.x, p.y - m.y, p.z - m.z)
         nearest = std.num.min(nearest, std.f64.sqrt(dx * dx + dy * dy + dz * dz))
     }
     if nearest < DESPAWN_NEAR { m.idle = 0 }
+    if !m.kind.monster() { return false }
     nearest > DESPAWN_FAR || (nearest > DESPAWN_NEAR && m.idle > IDLE_TICKS && w.herd.below(800) == 0)
 }
 

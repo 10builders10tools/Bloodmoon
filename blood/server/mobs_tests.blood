@@ -7,7 +7,7 @@ fn alone(mut w: World, kind: Kind, x: f64, z: f64) -> i64 {
 fn health_of(w: World, id: i64) -> f32 { if w.herd.mobs.get_view(id) is .Some(m) { m.health } else { -1.0 } }
 
 fn settle(mut w: World, ticks: u64) {
-    let far: Vec<Prey> = [Prey { entity: 1, x: 8.0, y: 0.0, z: 8.0 }]
+    let far: Vec<Prey> = [Prey { entity: 1, x: 8.0, y: 0.0, z: 8.0, eye: 1.6 }]
     for _ in 0..ticks { w.tick_mobs([(0, 0)], far) }
 }
 
@@ -36,6 +36,10 @@ test "a mob falls to the ground, is hurt by the height and is saved, moved and u
     provide { std.sys.Host } {
         let w = survival_world()?
         let id = w.spawn_mob(.Cow, 0.5, 6.0, 0.5) ?? -1
+        // No wishes of its own, so only the test moves it.
+        let .Some(born) = w.herd.mobs.remove(id) else { return }
+        born.brain.rules.clear()
+        w.herd.mobs.insert(id, move born)
         settle(mut w, 60)
         assert w.herd.mobs.get_view(id) is .Some(m) && m.ground && m.y == 0.0 && m.health == 7.0
         let first = w.take_changes()
@@ -102,5 +106,55 @@ test "a sword sweeps the mobs beside the one it hits" {
         for blow in std.mem.replace(mut a.blows, []) { land_blow(mut a, mut none, mut w, blow) }
         assert health_of(w, hit) == 3.0 && health_of(w, beside) == 9.0 && health_of(w, away) == 10.0
         assert w.herd.mobs.get_view(beside) is .Some(m) && m.vz > 0.0
+    }
+}
+
+/// Walks a mob to a block without its goals, and says where it got to.
+fn sent(mut w: World, kind: Kind, to: (i32, i32, i32), ticks: u64) -> (f64, f64, f64, f32) {
+    let id = alone(mut w, kind, 0.5, 0.5)
+    let .Some(m) = w.herd.mobs.remove(id) else { return (0.0, 0.0, 0.0, 0.0) }
+    m.brain.rules.clear()
+    let none: Vec<Prey> = []
+    for _ in 0..3 { w.travel_mob(mut m, 0.0, false) }
+    let _ = w.walk_to(mut m, to, 1.0)
+    for _ in 0..ticks {
+        let (drive, jump) = w.think(mut m, none)
+        w.travel_mob(mut m, drive, jump)
+    }
+    (m.x, m.y, m.z, m.health)
+}
+
+test "a mob walks round a wall, up a step and clear of fire" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let stone = state_of(w, "stone", [])
+        for x in -3i32..4 {
+            put(mut w, (x, 0, 3), stone)
+            put(mut w, (x, 1, 3), stone)
+        }
+        let round = sent(mut w, .Pig, (0, 0, 6), 200)
+        assert round.2 > 5.0 && round.3 == 10.0
+        let up = survival_world()?
+        for x in -16i32..16 { put(mut up, (x, 0, 3), stone) }
+        let over = sent(mut up, .Cow, (0, 1, 3), 100)
+        assert over.1 == 1.0 && over.2 > 3.0 && over.2 < 4.0
+        let burning = survival_world()?
+        for x in -1i32..2 { put(mut burning, (x, 0, 3), state_of(burning, "fire", [])) }
+        let past = sent(mut burning, .Sheep, (0, 0, 6), 200)
+        assert past.2 > 5.0 && past.3 == 8.0
+    }
+}
+
+test "animals stroll while a player is near" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let ids: Vec<i64> = []
+        for i in 0..6u64 { ids.push(alone(mut w, .Chicken, i.to_f64() * 2.0 + 0.5, 0.5)) }
+        settle(mut w, 1200)
+        let moved = 0u64
+        for i in 0..6u64 {
+            if w.herd.mobs.get_view(ids[i]) is .Some(m) && (m.x != i.to_f64() * 2.0 + 0.5 || m.z != 0.5) { moved += 1 }
+        }
+        assert moved >= 3
     }
 }
