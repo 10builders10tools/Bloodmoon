@@ -310,3 +310,20 @@ test "levers, buttons and dials" {
         assert k.tap(0, -1, 0) == 0
     }
 }
+
+test "banners, heads, coral fans, vines and ceiling signs" {
+    provide { std.sys.Host } {
+        let k = kit()?
+        assert k.stand("white_banner", 0, 0, 0.0) == 1 && k.prop(0, 0, 0, "rotation") == "8"
+        k.fill(3, 0, 0, "stone")
+        assert k.click(click(k, "white_banner", 3, 0, 0, NORTH)) == 1 && k.name(3, 0, -1) == "white_wall_banner"
+        assert k.click(click(k, "zombie_head", 3, 0, 0, SOUTH)) == 1 && k.name(3, 0, 1) == "zombie_wall_head"
+        assert k.prop(3, 0, 1, "facing") == "south"
+        assert k.click(click(k, "tube_coral_fan", 3, 0, 0, EAST)) == 1 && k.name(4, 0, 0) == "tube_coral_wall_fan"
+        assert k.click(click(k, "vine", 3, 0, 0, WEST)) == 1 && k.prop(2, 0, 0, "east") == "true"
+        assert k.dig(3, 0, 0) == 4 && k.name(3, 0, -1) == "air" && k.name(2, 0, 0) == "air"
+        k.fill(8, 3, 0, "stone")
+        assert k.click(click(k, "oak_hanging_sign", 8, 3, 0, DOWN)) == 1
+        assert k.name(8, 2, 0) == "oak_hanging_sign" && k.prop(8, 2, 0, "attached") == "false"
+    }
+}
