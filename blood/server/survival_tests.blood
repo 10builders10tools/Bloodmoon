@@ -847,3 +847,22 @@ test "doors, buttons and lids are heard, but not twice by the one whose hand it 
         assert all.is_empty()
     }
 }
+
+fn growing_at(w: World, section: u64) -> u16 {
+    let .Some(column) = w.columns.get_view(chunk_key((0, 0))) else { return 0 }
+    column.growing[section]
+}
+
+test "sections count what can grow, so random ticks can pass the others by" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let section = ((0i32 - MIN_Y) >> 4).to_u64()
+        let before = growing_at(w, section)
+        put(mut w, (3, 0, 3), state_of(w, "wheat", []))
+        assert growing_at(w, section) == before + 1
+        put(mut w, (3, 0, 3), state_of(w, "wheat", [("age", "3")]))
+        assert growing_at(w, section) == before + 1
+        put(mut w, (3, 0, 3), 0)
+        assert growing_at(w, section) == before
+    }
+}
