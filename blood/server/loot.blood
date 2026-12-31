@@ -24,6 +24,9 @@ pub struct Traits {
     wears: bool,
     /// Ticks to eat or drink it, 0 when it cannot be.
     eat: u64,
+    /// What others hear while it goes down, -1 for nothing.
+    eat_sound: i32,
+    drink: bool,
     /// What is left after eating, empty for nothing.
     leaves: str,
     /// What it adds to an attack's damage and speed in the main hand.
@@ -37,7 +40,7 @@ pub struct Traits {
 }
 
 fn Traits.plain() -> Traits {
-    Traits { rules: [], tool: false, speed: 1.0, per_block: 1, armor: 0.0, toughness: 0.0, worn: .None, wears: false, eat: 0, leaves: "", attack_damage: 0.0, attack_speed: 0.0, per_attack: 0, pierces: false, knockback_resistance: 0.0 }
+    Traits { rules: [], tool: false, speed: 1.0, per_block: 1, armor: 0.0, toughness: 0.0, worn: .None, wears: false, eat: 0, eat_sound: -1, drink: false, leaves: "", attack_damage: 0.0, attack_speed: 0.0, per_attack: 0, pierces: false, knockback_resistance: 0.0 }
 }
 
 pub struct SurvivalData {
@@ -85,7 +88,7 @@ fn armor_slot(name: str) -> Option<u64> {
     else { .None }
 }
 
-fn read_traits(parts: std.json.DocNode) -> Traits {
+fn read_traits(parts: std.json.DocNode, sounds: Vec<str>) -> Traits {
     let t = Traits.plain()
     if parts.get("minecraft:tool") is .Some(tool) {
         t.tool = true
@@ -133,6 +136,12 @@ fn read_traits(parts: std.json.DocNode) -> Traits {
     }
     if parts.get("minecraft:consumable") is .Some(c) {
         t.eat = (float_at(c, "consume_seconds", 1.6) * 20.0).to_u64()
+        t.drink = text_at(c, "animation") == "drink"
+        let named = text_at(c, "sound").replace("minecraft:", "")
+        let sound = if named == "" { "entity.generic.eat" } else { named }
+        for i in 0..sounds.len() {
+            if sounds[i] == sound { t.eat_sound = i.to_u32().to_i32() }
+        }
     }
     if parts.get("minecraft:use_remainder") is .Some(r) { t.leaves = text_at(r, "id") }
     t
@@ -146,7 +155,7 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
     let fields = root.fields()
     while fields.next(root) is .Some(field) {
         let .Some(id) = items.menus.items.find(field.key_str()) else { continue }
-        if field.value.get("components") is .Some(parts) { out.traits.insert(id, read_traits(parts)) }
+        if field.value.get("components") is .Some(parts) { out.traits.insert(id, read_traits(parts, data.sounds)) }
     }
     let datapack = "$assets/datapack/data/minecraft"
     for block in data.blocks {

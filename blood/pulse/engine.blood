@@ -61,6 +61,8 @@ pub enum Out {
     Dispense { x: i32, y: i32, z: i32 },
     /// A sapling that is ready for its tree.
     Grow { x: i32, y: i32, z: i32 },
+    /// A door, gate or switch changed to `state`, by a player's `hand` or by itself.
+    Switched { x: i32, y: i32, z: i32, state: u16, hand: bool },
 }
 
 @derive(Copy)

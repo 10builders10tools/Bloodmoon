@@ -78,6 +78,10 @@ pub struct World {
     path_types: Vec<u8>,
     /// Sound ids by name, so that making one does not search the list.
     sound_ids: Map<str, i32>,
+    noises: Noises,
+    noise_at: u64,
+    /// The player whose click is being settled: their client plays it itself.
+    actor: i64,
     /// A block whose other half goes without a drop, while its player breaks it.
     withheld: Option<u16>,
     /// What everyone hears this tick.
@@ -110,8 +114,9 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     for i in 0..data.entities.len() {
         if data.entities[i].name == "falling_block" { falling_kind = i.to_u32().to_i32() }
     }
+    let noises = Noises.new(data, sound_ids)
     World {
-        path_types, sound_ids, herd: Herd.new(), bites: [], random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -193,7 +198,11 @@ fn World.settle(mut w: World) {
                 let body = std.bytes.Bytes.new()
                 event.encode_out_play_block_event(mut body)
                 w.news.push(News { at: chunk_at(x, z), body, edge: false, except: -1 })
+                let name = w.data.blocks[block.to_u64()].name.clone()
+                // action 0 is the arm going out
+                if name == "piston" || name == "sticky_piston" { w.piston_noise((x, y, z), action == 0) }
             },
+            .Switched { x, y, z, state, hand } => w.switch_noise((x, y, z), state, if hand { w.actor } else { -1 }),
             .Broke { x, y, z, state } => {
                 w.show_break(x, y, z, state, -1)
                 w.drop_broken((x, y, z), state)

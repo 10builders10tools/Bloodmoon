@@ -809,3 +809,41 @@ test "lava sets the wood above it alight" {
         assert burnt
     }
 }
+
+fn heard(w: World) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for n in w.news {
+        if n.body.len() > 0 && n.body.view_of()[0].to_u64() == vascular.ID_OUT_PLAY_SOUND.to_u64() { out.push(n.except) }
+    }
+    out
+}
+
+test "doors, buttons and lids are heard, but not twice by the one whose hand it was" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        for name in ["oak_door", "waxed_oxidized_copper_trapdoor", "warped_fence_gate", "pale_oak_button", "polished_blackstone_button", "lever", "chest", "barrel", "red_shulker_box"] {
+            let block = w.data.states[state_of(w, name, []).to_u64()].block.to_u64()
+            let pair = w.noises.blocks[block]
+            assert pair.0 >= 0 && pair.1 >= 0
+        }
+        assert w.noises.piston.0 >= 0 && w.noises.piston.1 >= 0 && w.noises.burp >= 0
+        for (name, drink) in [("bread", false), ("potion", true)] {
+            let .Some(t) = w.survival.traits.get_view(item(w, name, 1).item) else { assert false
+                continue }
+            assert t.eat_sound >= 0 && t.drink == drink
+        }
+        stand(mut w, (2, 0, 2), "oak_trapdoor")
+        w.news.clear()
+        w.actor = 7
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        assert w.pulse.use_block(seen, placing.Pos { x: 2, y: 0, z: 2 }, 0.0)
+        w.settle()
+        let all = heard(w)
+        assert all.len() == 1 && all[0] == 7
+        w.news.clear()
+        stand(mut w, (2, 0, 3), "redstone_block")
+        let all = heard(w)
+        // already open by hand: power keeps it so without a second sound
+        assert all.is_empty()
+    }
+}

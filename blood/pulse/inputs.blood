@@ -43,6 +43,8 @@ fn Engine.switch_updates<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, s
 
 fn Engine.lever_pull<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
     let next = e.rules.with_bool(state, placing.P_POWERED, !e.powered(state))
+    // vanilla sends a lever's click to the puller as well
+    e.switched(p, next, false)
     let _ = e.set(l, p, next, UPDATE_ALL)
     e.switch_updates(l, p, next)
 }
@@ -54,6 +56,7 @@ fn Engine.button_ticks(e: Engine, state: u16) -> u64 {
 fn Engine.button_press<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
     if e.powered(state) { return }
     let next = e.rules.with_bool(state, placing.P_POWERED, true)
+    e.switched(p, next, true)
     let _ = e.set(l, p, next, UPDATE_ALL)
     e.switch_updates(l, p, next)
     e.schedule(p, e.rules.block(state), e.button_ticks(state), NORMAL)
@@ -63,6 +66,7 @@ fn Engine.button_press<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, sta
 fn Engine.button_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
     if !e.powered(state) { return }
     let next = e.rules.with_bool(state, placing.P_POWERED, false)
+    e.switched(p, next, false)
     let _ = e.set(l, p, next, UPDATE_ALL)
     e.switch_updates(l, p, state)
 }
