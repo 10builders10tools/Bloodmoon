@@ -214,6 +214,8 @@ fn World.settle(mut w: World) {
 
 /// One game tick of redstone and fluids, in vanilla's order. `players` press plates and tripwire.
 pub fn World.advance(mut w: World, players: Vec<Pose>) {
+    w.pulse.players.clear()
+    for p in players { w.pulse.players.push((p.x, p.y, p.z)) }
     w.pulse.scheduled_ticks(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
     w.settle()
     w.random_ticks(players)

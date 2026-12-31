@@ -23,6 +23,7 @@ const HANGING_PLANT: u8 = 18
 const RISING_PLANT: u8 = 19
 const KELP: u8 = 20
 const SAPLING: u8 = 21
+const LAVA_FIRE: u8 = 22
 
 /// Light a crop or a plant needs to grow.
 const GROW_LIGHT: u8 = 9
@@ -50,6 +51,7 @@ fn grows_of(name: str) -> u8 {
         "weeping_vines" | "cave_vines" => HANGING_PLANT,
         "twisting_vines" => RISING_PLANT,
         "kelp" => KELP,
+        "lava" => LAVA_FIRE,
         _ => if name.ends_with("_leaves") { LEAVES }
             else if name.ends_with("_sapling") && !name.starts_with("potted_") { SAPLING }
             else { NOTHING },
@@ -124,6 +126,7 @@ pub fn Engine.random_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) 
         let darken = sky_darken(e.time)
         if e.brightness(l, p.to(placing.UP), darken) >= GROW_LIGHT && e.chance(7) { e.advance_sapling(l, p, state) }
     }
+    else if kind == LAVA_FIRE { e.lava_tick(l, p) }
     else if kind == SNOW {
         if level_light<L>(l, p).0 > 11 { e.come_off(l, p) }
     }

@@ -80,24 +80,21 @@ fn World.take_up(mut w: World, front: (i32, i32, i32)) -> Used {
     .Left { rest: move rest }
 }
 
-/// Flint and steel: a fire on solid ground, or a candle or campfire lit.
-// shortcut: no fire on the side of something flammable, add it with fire that spreads.
+/// Flint and steel: a fire where one can burn, or a candle or campfire lit.
 fn World.ignite(mut w: World, front: (i32, i32, i32), item: inventory.Stack) -> Used {
     let state = w.at_state(front)
     let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
-    let below = w.at_state((front.0, front.1 - 1, front.2))
-    if state == 0 && w.has_flag(below, bloodmoon_data.FLAG_SOLID_BLOCK) {
-        let ground = w.data.blocks[w.data.states[below.to_u64()].block.to_u64()].name.clone()
-        let .Some(fire) = w.state_named(if ground == "soul_sand" || ground == "soul_soil" { "soul_fire" } else { "fire" }) else { return .Failed }
-        w.put_state(front, fire)
+    let p = placing.Pos { x: front.0, y: front.1, z: front.2 }
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    if state == 0 {
+        if !w.pulse.light_fire(seen, p) { return .Failed }
     } else if (name.ends_with("candle") || name.ends_with("campfire")) && property(w.data, state, "lit") == "false"
         && property(w.data, state, "waterlogged") != "true" {
-        let p = placing.Pos { x: front.0, y: front.1, z: front.2 }
-        w.pulse.set_lit(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p, true)
-        w.settle()
+        w.pulse.set_lit(seen, p, true)
     } else {
         return .Failed
     }
+    w.settle()
     let max = w.data.items[item.item].max_damage.to_u64()
     let level = w.survival.level(item, "unbreaking")
     if max == 0 || (level > 0 && w.ground.chance() < level.to_f64() / (level + 1).to_f64()) { return .Now { stack: item.dup() } }

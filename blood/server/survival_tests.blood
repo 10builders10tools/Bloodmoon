@@ -743,3 +743,69 @@ test "saplings grow worldgen's trees, one alone or four together" {
         assert name_of(w, (-8, 0, -8)) == "birch_sapling"
     }
 }
+
+fn near_ticks(mut w: World, ticks: u64) {
+    for _ in 0..ticks {
+        w.advance([Pose { x: 0.5, y: 2.0, z: 0.5, yaw: 0.0, pitch: 0.0, sneaking: false }])
+        w.tick_items([(0, 0)])
+    }
+}
+
+test "fire spreads over wood and burns out, and items in it burn" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        for x in 2i32..8 { stand(mut w, (x, 0, 2), "oak_planks") }
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        assert w.pulse.light_fire(seen, placing.Pos { x: 2, y: 1, z: 2 })
+        // nothing to stand on or burn
+        assert !w.pulse.light_fire(seen, placing.Pos { x: 2, y: 5, z: 2 })
+        w.settle()
+        // no player near: it stays as it is
+        pass_ticks(mut w, 400)
+        assert name_of(w, (2, 1, 2)) == "fire" && name_of(w, (7, 0, 2)) == "oak_planks"
+        near_ticks(mut w, 6000)
+        let left: u64 = 0
+        for x in 2i32..8 {
+            if name_of(w, (x, 0, 2)) == "oak_planks" { left += 1 }
+            assert name_of(w, (x, 1, 2)) != "fire"
+        }
+        assert left < 6
+        // on stone it goes out, and stays for good on netherrack
+        put(mut w, (-3, 0, -3), state_of(w, "netherrack", []))
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        assert w.pulse.light_fire(seen, placing.Pos { x: -3, y: 1, z: -3 })
+        w.settle()
+        near_ticks(mut w, 3000)
+        assert name_of(w, (-3, 1, -3)) == "fire"
+        w.ground.items.clear()
+        w.drop(item(w, "cobblestone", 1), (-2.5, 1.1, -2.5), (0.0, 0.0, 0.0), 10)
+        w.drop(item(w, "netherite_ingot", 1), (-2.5, 1.1, -2.5), (0.0, 0.0, 0.0), 10)
+        near_ticks(mut w, 3)
+        assert w.ground.items.len() == 2
+        near_ticks(mut w, 8)
+        assert w.ground.items.len() == 1
+    }
+}
+
+test "lava sets the wood above it alight" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        stand(mut w, (2, -1, 2), "lava")
+        for x in 0i32..5 {
+            for z in 0i32..5 { stand(mut w, (x, 2, z), "oak_planks") }
+        }
+        let burnt = false
+        for _ in 0..3000u64 {
+            w.pulse.players = [(2.5, 2.0, 2.5)]
+            let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+            w.pulse.random_tick(seen, placing.Pos { x: 2, y: -1, z: 2 })
+            w.settle()
+            for x in 0i32..5 {
+                for z in 0i32..5 {
+                    for y in 0i32..4 { burnt = burnt || name_of(w, (x, y, z)) == "fire" }
+                }
+            }
+        }
+        assert burnt
+    }
+}

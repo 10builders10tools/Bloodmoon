@@ -80,6 +80,8 @@ struct BlockEvent {
 
 pub struct Engine {
     pub rules: placing.Rules
+    /// Where the players are this tick, as fire only spreads near them.
+    pub players: Vec<(f64, f64, f64)>
     info: Vec<Info>
     piston_head: u64
     moving_piston: u64
@@ -191,7 +193,7 @@ pub fn Engine.new(data: bloodmoon_data.Data) -> Engine {
         light_plate: block_named(data, "light_weighted_pressure_plate"), bodies: [],
         slime: block_named(data, "slime_block"), honey: block_named(data, "honey_block"),
         sticky_block: block_named(data, "sticky_piston"), hook: block_named(data, "tripwire_hook"), moving: Map.new(), carried: [], next_id: 0,
-        time: 0, over: Map.new(), writes: [], stack: [], added: [], running: false, chained: 0,
+        time: 0, players: [], over: Map.new(), writes: [], stack: [], added: [], running: false, chained: 0,
         events: [], queued: Set.new(),
         handling: false, compared: Map.new(), toggles: [], out: [], touched: Set.new(),
     }

@@ -22,6 +22,7 @@ const WEAKEST_PUSH: f64 = 0.0045
 /// Ticks until an item is gone, and until it can be picked up.
 const LIFETIME: i32 = 6000
 const PICKUP_DELAY: i32 = 10
+const ITEM_HEALTH: u8 = 5
 const THROWN_DELAY: i32 = 40
 const MERGE_REACH: f64 = 0.5
 /// Ticks between two positions sent of a moving item.
@@ -45,6 +46,8 @@ pub struct Item {
     ground: bool,
     age: i32,
     delay: i32,
+    /// Health that fire and lava have taken.
+    burning: u8,
     /// On disk as it is now.
     kept: bool,
     /// Where the clients were told it is.
@@ -87,7 +90,7 @@ fn World.drop(mut w: World, stack: inventory.Stack, at: (f64, f64, f64), speed: 
     w.ground.next += 1
     w.ground.items.push(Item {
         entity, stack: stack.dup(), x: at.0, y: at.1, z: at.2, vx: speed.0, vy: speed.1, vz: speed.2,
-        ground: false, age: 0, delay, kept: false, told: at, news: [],
+        ground: false, age: 0, delay, burning: 0, kept: false, told: at, news: [],
     })
 }
 
@@ -395,7 +398,7 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
         if !active { continue }
         let one = std.mem.replace(mut w.ground.items[i], Item {
             entity: 0, stack: inventory.Stack.empty(), x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0,
-            ground: false, age: 0, delay: 0, kept: true, told: (0.0, 0.0, 0.0), news: [],
+            ground: false, age: 0, delay: 0, burning: 0, kept: true, told: (0.0, 0.0, 0.0), news: [],
         })
         let cell = cell_key(one.x, one.y, one.z)
         let landed = one.ground
@@ -405,7 +408,9 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
         w.move_item(mut one)
         let there = chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32())
         if there != here { w.touch(here) }
-        let burnt = w.in_lava(one)
+        let harm = w.burns(one)
+        one.burning = if harm == 0 { 0 } else { std.num.min(one.burning + harm, ITEM_HEALTH) }
+        let burnt = one.burning >= ITEM_HEALTH
         if one.age >= LIFETIME || one.y < (MIN_Y - 64).to_f64() || burnt { one.stack = inventory.Stack.empty() }
         let (mx, my, mz) = (one.x - one.told.0, one.y - one.told.1, one.z - one.told.2)
         let still = mx * mx + my * my + mz * mz < LEAST_MOVE
@@ -428,11 +433,12 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     w.tick_furnaces(centers)
 }
 
-// shortcut: vanilla burns an item over some ticks, do so with damage.
-fn World.in_lava(w: World, one: Item) -> bool {
-    if w.items.menus.items.list[one.stack.item].fireproof { return false }
+/// What a tick where the item lies takes off its health.
+fn World.burns(w: World, one: Item) -> u8 {
+    if w.items.menus.items.list[one.stack.item].fireproof { return 0 }
     let state = w.block(one.x.floor().to_i32(), one.y.floor().to_i32(), one.z.floor().to_i32()) ?? 0
-    w.has_flag(state, bloodmoon_data.FLAG_LIQUID) && w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name == "lava"
+    let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
+    if name == "lava" { 4 } else if name == "soul_fire" { 2 } else if name == "fire" { 1 } else { 0 }
 }
 
 /// Takes items out that have nothing left.
