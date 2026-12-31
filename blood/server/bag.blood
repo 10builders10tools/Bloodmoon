@@ -222,6 +222,8 @@ pub fn Bag.owe(mut b: Bag, s: inventory.Stack, rules: ItemRules) {
         rest.shrink(n)
         if rest.is_empty() { return }
     }
+    // There may be room again since the last tick.
+    if b.owed.len() >= MAX_OWED { b.repay(rules) }
     if b.owed.len() < MAX_OWED { b.owed.push(rest) }
 }
 

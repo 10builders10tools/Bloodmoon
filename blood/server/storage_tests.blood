@@ -133,3 +133,15 @@ test "what is on the cursor, on the grid and owed is saved, and comes back once 
     assert back.bag.owed.is_empty()
     assert back.bag.menus[0].stacks[3].count + back.bag.menus[0].stacks[4].count == 71
 }
+
+test "a full list of owed stacks makes room before it gives one up" {
+    let w = small_world()?
+    let c = player_at(0.5, 70.0, 0.5)
+    for _ in 0..MAX_OWED { c.bag.owe(inventory.Stack.of(1, 64), w.items) }
+    assert c.bag.owed.len() == MAX_OWED
+    c.bag.owe(inventory.Stack.of(1, 64), w.items)
+    let total = 0u64
+    for s in c.bag.owed { total += s.count }
+    for s in c.bag.menus[0].stacks { total += s.count }
+    assert total == (MAX_OWED + 1) * 64
+}
