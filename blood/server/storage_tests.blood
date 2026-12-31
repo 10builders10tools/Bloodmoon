@@ -136,7 +136,7 @@ test "what is on the cursor, on the grid and owed is saved, and comes back once 
 
 test "a full list of owed stacks makes room before it gives one up" {
     let w = small_world()?
-    let c = player_at(0.5, 70.0, 0.5)
+    let c = Conn.new(0)
     for _ in 0..MAX_OWED { c.bag.owe(inventory.Stack.of(1, 64), w.items) }
     assert c.bag.owed.len() == MAX_OWED
     c.bag.owe(inventory.Stack.of(1, 64), w.items)
