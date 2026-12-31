@@ -308,3 +308,75 @@ test "a skeleton shoots a player it sees, and its arrow hurts once or sticks" {
         assert w.herd.arrows.is_empty()
     }
 }
+
+test "a spider climbs a wall, leaps and bites, and leaves players alone in daylight" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let id = alone(mut w, .Spider, 0.5, 0.5)
+        let .Some(m) = w.herd.mobs.remove(id) else { return }
+        let players: Vec<Prey> = [Prey { entity: 1, x: 6.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true, tempts: 0 }]
+        w.pulse.time = 6000
+        for _ in 0..40 {
+            let (drive, jump) = w.think(mut m, players)
+            w.travel_mob(mut m, drive, jump)
+        }
+        assert m.brain.target < 0 && w.bites.is_empty()
+        w.pulse.time = 18000
+        for _ in 0..200 {
+            let (drive, jump) = w.think(mut m, players)
+            w.travel_mob(mut m, drive, jump)
+            if !w.bites.is_empty() { break }
+        }
+        assert !w.bites.is_empty() && w.bites[0].damage == 2.0
+        m.x = 0.5
+        m.z = 0.5
+        m.y = 0.0
+        let stone = state_of(w, "stone", [])
+        for z in -2i32..3 {
+            for y in 0i32..6 { put(mut w, (3, y, z), stone) }
+        }
+        let top = 0.0
+        for _ in 0..100 {
+            m.yaw = -90.0
+            w.travel_mob(mut m, 1.0, false)
+            top = std.num.max(top, m.y)
+        }
+        assert top > 2.0
+    }
+}
+
+test "a creeper fuses near a player and its blast breaks, drops by chance and spills a chest once" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let id = alone(mut w, .Creeper, 0.5, 0.5)
+        let .Some(m) = w.herd.mobs.remove(id) else { return }
+        let players: Vec<Prey> = [Prey { entity: 1, x: 2.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true, tempts: 0 }]
+        let lasted = 0
+        for i in 0i32..200 {
+            lasted = i
+            if !w.tick_mob(mut m, players) { break }
+        }
+        assert lasted >= 30 && lasted < 199 && w.blasts.len() == 1 && w.bites.is_empty()
+        let dirt = state_of(w, "dirt", [])
+        let chest = state_of(w, "chest", [])
+        for x in -3i32..4 {
+            for z in -3i32..4 { put(mut w, (x, -1, z), dirt) }
+        }
+        put(mut w, (1, 0, 1), chest)
+        w.boxes.items.insert(box_key((1, 0, 1)), [item(w, "diamond", 40)])
+        for blast in std.mem.replace(mut w.blasts, []) { w.explode(blast) }
+        assert w.block(1, 0, 1) == .Some(0) && w.block(0, -1, 0) == .Some(0)
+        let diamonds = 0u64
+        let dirts = 0u64
+        let holes = 0u64
+        for one in w.ground.items {
+            if w.items.menus.items.list[one.stack.item].name == "diamond" { diamonds += one.stack.count }
+            if w.items.menus.items.list[one.stack.item].name == "dirt" { dirts += one.stack.count }
+        }
+        for x in -3i32..4 {
+            for z in -3i32..4 { if w.block(x, -1, z) == .Some(0) { holes += 1 } }
+        }
+        assert diamonds == 40
+        assert holes > 5 && dirts < holes
+    }
+}

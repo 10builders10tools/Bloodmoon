@@ -162,7 +162,7 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
         let path = "$datapack/loot_table/blocks/${block.name}.json"
         if std.sys.Fs.exists(path)? { out.loot.insert(block.name.clone(), read_file(path)?) }
     }
-    for mob in ["pig", "cow", "sheep", "chicken", "zombie", "skeleton"] {
+    for mob in ["pig", "cow", "sheep", "chicken", "zombie", "skeleton", "spider", "creeper"] {
         out.loot.insert("entities/$mob", read_file("$datapack/loot_table/entities/$mob.json")?)
     }
     for color in WOOL { out.loot.insert("entities/sheep/$color", read_file("$datapack/loot_table/entities/sheep/$color.json")?) }
@@ -229,6 +229,8 @@ fn SurvivalData.mining(l: SurvivalData, data: bloodmoon_data.Data, item: u64, bl
 /// What a loot table gets to see.
 pub struct Scene {
     state: u16,
+    /// The radius of the explosion that broke the block, 0 for none.
+    blast: f32,
     above: u16,
     below: u16,
     /// Bare name of the item used, empty for a bare hand.
@@ -246,11 +248,19 @@ pub struct Scene {
 }
 
 pub fn Scene.block(state: u16, above: u16, below: u16, move tool: str, tool_id: u64, silk: u64, fortune: u64) -> Scene {
-    Scene { state, above, below, tool, tool_id, silk, fortune, mob: "", on_fire: false, by_player: false, looting: 0, smelts: false, color: "" }
+    Scene { state, above, below, tool, tool_id, silk, fortune, blast: 0.0, mob: "", on_fire: false, by_player: false, looting: 0, smelts: false, color: "" }
 }
 
+pub fn Scene.blasted(move s: Scene, radius: f32) -> Scene {
+    s.blast = radius
+    s
+}
+
+/// One chance in the radius to outlast an explosion.
+fn Rolls.survives(mut r: Rolls) -> bool { r.scene.blast <= 0.0 || r.chance() * r.scene.blast.to_f64() <= 1.0 }
+
 pub fn Scene.mob(move mob: str, on_fire: bool, by_player: bool, looting: u64, smelts: bool, move color: str) -> Scene {
-    Scene { state: 0, above: 0, below: 0, tool: "", tool_id: 0, silk: 0, fortune: 0, mob, on_fire, by_player, looting, smelts, color }
+    Scene { state: 0, above: 0, below: 0, tool: "", tool_id: 0, silk: 0, fortune: 0, blast: 0.0, mob, on_fire, by_player, looting, smelts, color }
 }
 
 /// What `furnace_smelt` makes of what mobs drop.
@@ -331,8 +341,7 @@ fn Rolls.passes(mut r: Rolls, data: bloodmoon_data.Data, node: std.json.DocNode)
         return true
     }
     let kind = text_at(node, "type")
-    // Nothing explodes yet, and there is always a player.
-    if kind == "minecraft:survives_explosion" { return true }
+    if kind == "minecraft:survives_explosion" { return r.survives() }
     if kind == "minecraft:entity_properties" { return r.is_so(node) }
     if kind == "minecraft:killed_by_player" { return r.scene.by_player }
     if kind == "minecraft:random_chance_with_enchanted_bonus" {
@@ -454,7 +463,12 @@ fn Rolls.modify(mut r: Rolls, data: bloodmoon_data.Data, node: std.json.DocNode,
         // The tables ask for 0 to 1 more a level.
         return count + (r.chance() * r.scene.looting.to_f64() + 0.5).to_u64()
     }
-    // Explosion decay without an explosion, and the components nothing here keeps.
+    if kind == "minecraft:explosion_decay" {
+        let left = 0u64
+        for _ in 0..count { if r.survives() { left += 1 } }
+        return left
+    }
+    // The components nothing here keeps.
     count
 }
 

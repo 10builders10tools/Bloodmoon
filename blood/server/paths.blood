@@ -74,15 +74,18 @@ pub fn path_types(data: bloodmoon_data.Data) -> Vec<u8> {
                 continue
             }
             let shape = data.shape_lists[data.states[i].collision.to_u64()]
-            let full = shape.len() == 1 && {
-                let b = data.shapes[shape[0].to_u64()]
-                b.min_x == 0.0 && b.min_y == 0.0 && b.min_z == 0.0 && b.max_x == 1.0 && b.max_y == 1.0 && b.max_z == 1.0
+            // Vanilla does not path through slabs, stairs, chests and the like: whatever is wide
+            // and half a block high.
+            let solid = false
+            for k in shape {
+                let b = data.shapes[k.to_u64()]
+                if b.max_y >= 0.5 && b.max_x - b.min_x >= 0.5 && b.max_z - b.min_z >= 0.5 { solid = true }
             }
             out[i] =
                 if name.ends_with("campfire") && property(data, state, "lit") == "true" { FIRE_PATH }
                 else if name.ends_with("_door") { if property(data, state, "open") == "true" { DOOR_OPEN } else { DOOR_CLOSED } }
                 else if name.ends_with("fence_gate") && property(data, state, "open") != "true" { FENCE }
-                else if full { BLOCKED }
+                else if solid { BLOCKED }
                 else if wet || (data.states[i].flags & bloodmoon_data.FLAG_WATERLOGGED) != 0 { WATER_PATH }
                 else { OPEN }
         }

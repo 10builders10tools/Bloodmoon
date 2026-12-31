@@ -45,7 +45,7 @@ pub enum GameMode { Survival, Creative }
 pub fn GameMode.id(m: GameMode) -> i32 { if m == .Survival { 0 } else { 1 } }
 
 @derive(Copy, Eq)
-pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow }
+pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow, Explosion }
 
 /// Who did it, for the damage packet and the death message.
 pub struct Killer {
@@ -507,7 +507,7 @@ fn type_name(cause: Cause) -> str {
     match cause {
         .Fall => "fall", .Drown => "drown", .Starve => "starve", .Lava => "lava", .InFire => "in_fire", .OnFire => "on_fire",
         .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world", .Player => "player_attack",
-        .Mob => "mob_attack", .Cramming => "cramming", .Arrow => "arrow",
+        .Mob => "mob_attack", .Cramming => "cramming", .Arrow => "arrow", .Explosion => "player_explosion",
     }
 }
 
@@ -528,6 +528,7 @@ fn message_of(cause: Cause, fell: f64) -> (str, str) {
         .Mob => ("death.attack.mob", "was slain"),
         .Cramming => ("death.attack.cramming", "was squished too much"),
         .Arrow => ("death.attack.arrow", "was shot"),
+        .Explosion => ("death.attack.explosion", "was blown up"),
     }
 }
 
@@ -590,7 +591,7 @@ pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<
     c.vitals.last_hurt = last
     let taken = part
     taken = absorb(mut c, mut w, cause, taken)
-    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player || cause == .Mob || cause == .Arrow { 0.1 } else { 0.0 }
+    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player || cause == .Mob || cause == .Arrow || cause == .Explosion { 0.1 } else { 0.0 }
     if taken > 0.0 {
         c.vitals.exhaust(tiring)
         c.vitals.health = std.f32.max(c.vitals.health - taken, 0.0)
@@ -615,10 +616,11 @@ pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<
 fn death_text(name: str, cause: Cause, fell: f64, killer: str) -> vascular.Text {
     let text = vascular.Text.plain("")
     text.translate = message_of(cause, fell).0.clone()
+    if cause == .Explosion && !killer.is_empty() { text.translate = "death.attack.explosion.player" }
     text.with.push(vascular.Text.plain(name))
     if !killer.is_empty() {
         // A mob is named by the key of its kind, a player by their name.
-        let mob = cause == .Mob || cause == .Arrow
+        let mob = cause == .Mob || cause == .Arrow || cause == .Explosion
         let who = vascular.Text.plain(if mob { "" } else { killer })
         if mob { who.translate = killer.clone() }
         text.with.push(move who)
@@ -665,7 +667,7 @@ fn die(mut c: Conn, mut w: World, cause: Cause, by: Option<Killer>) {
     let line = "${c.name} ${message_of(cause, fell).1}"
     if !killer.is_empty() {
         // The log has no translations.
-        let who = if killer == "entity.minecraft.zombie" { "Zombie" } else if killer == "entity.minecraft.skeleton" { "Skeleton" } else { killer }
+        let who = mob_title(killer) ?? killer
         line = "$line by $who"
     }
     w.talk.push(Talk { body: system_message(death_text(c.name, cause, fell, killer)), line: move line })
@@ -1010,22 +1012,27 @@ fn World.pop(mut w: World, at: (i32, i32, i32), stack: inventory.Stack) {
 
 /// The drops of the block that is at `at` as `state`, broken with `tool`.
 fn World.drop_loot(mut w: World, at: (i32, i32, i32), state: u16, tool: inventory.Stack) {
+    for part in w.loot_of(at, state, tool, 0.0) { w.pop(at, part.dup()) }
+}
+
+/// What a block leaves, in stacks no bigger than they may be. `blast` is the radius of the
+/// explosion that broke it, 0 for none.
+fn World.loot_of(mut w: World, at: (i32, i32, i32), state: u16, tool: inventory.Stack, blast: f32) -> Vec<inventory.Stack> {
+    let out: Vec<inventory.Stack> = []
     // a box with things in it drops with them, from `World.set`
-    if w.unboxed.contains(at) || w.filled_shulker(at, state) { return }
+    if w.unboxed.contains(at) || w.filled_shulker(at, state) { return out }
     let scene = Scene.block(
         state, w.block(at.0, at.1 + 1, at.2) ?? 0, w.block(at.0, at.1 - 1, at.2) ?? 0,
         if tool.is_empty() { "" } else { w.items.menus.items.list[tool.item].name.clone() }, tool.item,
         w.survival.level(tool, "silk_touch"), w.survival.level(tool, "fortune"),
-    )
+    ).blasted(blast)
     for (name, count) in w.survival.drops(w.data, move scene, mut w.ground.random) {
         let .Some(item) = w.items.menus.items.find(name) else { continue }
         let stack = inventory.Stack.of(item, count)
         let most = stack.max_size(w.items.menus.items)
-        while !stack.is_empty() {
-            let part = stack.split(most)
-            w.pop(at, part)
-        }
+        while !stack.is_empty() { out.push(stack.split(most)) }
     }
+    out
 }
 
 /// The drops of a block that no player broke by hand.
