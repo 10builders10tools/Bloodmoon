@@ -1,0 +1,106 @@
+/// What of the engine goes to disk with its chunk, and how it comes back.
+namespace pulse
+
+@derive(Copy)
+pub struct SavedTick {
+    pub pos: placing.Pos
+    /// Block id.
+    pub block: u64
+    /// Game ticks still to wait.
+    pub delay: i32
+    pub priority: i32
+}
+
+fn chunk_of(p: placing.Pos) -> (i32, i32) { (p.x >> 4, p.z >> 4) }
+
+fn position_of(key: u64) -> placing.Pos {
+    placing.Pos {
+        x: ((key >> 38).to_i64() - 33554432).to_i32(),
+        z: (((key >> 12) & 0x3FFFFFF).to_i64() - 33554432).to_i32(),
+        y: ((key & 0xFFF).to_i64() - 2048).to_i32(),
+    }
+}
+
+/// The chunks whose ticks or block entities changed since the last call.
+pub fn Engine.take_touched(mut e: Engine) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = []
+    for at in e.touched.items_view() { out.push(at) }
+    e.touched = Set.new()
+    out
+}
+
+/// Every tick still to run, in the order they would run.
+pub fn Engine.saved_ticks(e: Engine) -> Vec<SavedTick> {
+    let times: Vec<u64> = []
+    for at in e.ticks.keys_view() { times.push(at) }
+    times.sort()
+    let out: Vec<SavedTick> = []
+    for at in times {
+        for t in e.ticks.get_view(at) ?? continue {
+            out.push(SavedTick { pos: t.pos, block: t.block, delay: (at - e.time).to_i64().to_i32(), priority: t.priority })
+        }
+    }
+    out
+}
+
+/// What each comparator last read.
+pub fn Engine.comparators(e: Engine) -> Vec<(placing.Pos, u8)> {
+    let out: Vec<(placing.Pos, u8)> = []
+    for key in e.compared.keys_view() { out.push((position_of(key), e.compared.lookup(key) ?? 0)) }
+    out
+}
+
+pub fn Engine.restore_tick(mut e: Engine, t: SavedTick) {
+    // one that is overdue runs with the next tick
+    e.schedule(t.pos, t.block, std.num.max(t.delay, 1).to_i64().to_u64(), std.num.clamp(t.priority, -3, 3))
+}
+
+pub fn Engine.restore_comparator(mut e: Engine, p: placing.Pos, output: u8) {
+    e.compared.insert(placing.key(p), output)
+}
+
+pub fn Engine.restore_moving(mut e: Engine, p: placing.Pos, state: u16, dir: u8, extending: bool, source: bool, progress: u8) {
+    e.add_moving(p, state, dir, extending, source)
+    if e.moving.lookup(placing.key(p)) is .Some(m) {
+        let now = m
+        now.progress = std.num.min(progress, STEPS)
+        now.last = now.progress
+        e.moving.insert(placing.key(p), now)
+    }
+}
+
+/// Forgets what belongs to chunks that are dropped; they were saved first.
+pub fn Engine.unload(mut e: Engine, chunks: Set<(i32, i32)>) {
+    let times: Vec<u64> = []
+    for at in e.ticks.keys_view() { times.push(at) }
+    for at in times {
+        let kept: Vec<Tick> = []
+        for t in e.ticks.remove(at) ?? [] {
+            if chunks.contains(chunk_of(t.pos)) {
+                let _ = e.scheduled.remove((placing.key(t.pos), t.block))
+            } else {
+                kept.push(t)
+            }
+        }
+        if !kept.is_empty() { e.ticks.insert(at, move kept) }
+    }
+    let gone: Vec<u64> = []
+    for key in e.moving.keys_view() {
+        if chunks.contains(chunk_of(position_of(key))) { gone.push(key) }
+    }
+    for key in gone { let _ = e.moving.remove(key) }
+    let gone: Vec<u64> = []
+    for key in e.compared.keys_view() {
+        if chunks.contains(chunk_of(position_of(key))) { gone.push(key) }
+    }
+    for key in gone { let _ = e.compared.remove(key) }
+    let waiting: Vec<BlockEvent> = []
+    for ev in e.events {
+        if chunks.contains(chunk_of(ev.pos)) {
+            let _ = e.queued.remove((placing.key(ev.pos), ev.block, ev.action, ev.param))
+        } else {
+            waiting.push(ev)
+        }
+    }
+    e.events = move waiting
+}

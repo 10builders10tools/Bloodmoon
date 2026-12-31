@@ -208,6 +208,7 @@ fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         let x = marrow.int_field(fields, "x") ?? 0
         let y = marrow.int_field(fields, "y") ?? 0
         let z = marrow.int_field(fields, "z") ?? 0
+        if chunk_at(x, z) == at && w.fill_entity(placing.Pos { x, y, z }, fields) { continue }
         let size = w.opens((x, y, z)).size()
         if chunk_at(x, z) != at || size == 0 { continue }
         let stacks = Vec.filled(size, inventory.Stack.empty())
@@ -233,7 +234,9 @@ fn World.mark_boxes(mut w: World) {
 pub fn World.take_changes(mut w: World) -> Batch {
     w.save_soon = false
     w.mark_boxes()
-    let boxes: Map<u64, Vec<marrow.Tag>> = Map.new()
+    w.mark_ticks()
+    let ticks = w.tick_tags()
+    let boxes: Map<u64, Vec<marrow.Tag>> = w.entity_tags()
     for key in w.boxes.items.keys_view() {
         let at = unpack_position(key.to_i64())
         let chunk = chunk_key(chunk_at(at.0, at.2))
@@ -255,7 +258,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
     for key in edited {
         let .Some(column) = w.columns.remove(key) else { continue }
         if w.light.blocks(column.at.0.to_i32(), column.at.1.to_i32()) is .Some(blocks) {
-            out.chunks.push(SavedChunk { at: column.at, blocks: blocks.to_owned(), boxes: boxes.remove(key) ?? [] })
+            out.chunks.push(SavedChunk { at: column.at, blocks: blocks.to_owned(), boxes: boxes.remove(key) ?? [], ticks: ticks.get_cloned(key) ?? [] })
             column.edited = false
         }
         w.columns.insert(key, move column)

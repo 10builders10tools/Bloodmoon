@@ -1,0 +1,125 @@
+/// The ticks and block entities of redstone, as vanilla saves and sends them.
+namespace server
+
+/// Chunks with ticks or block entities that changed are ones to save.
+fn World.mark_ticks(mut w: World) {
+    for (cx, cz) in w.pulse.take_touched() {
+        let key = chunk_key((cx.to_i64(), cz.to_i64()))
+        if w.columns.remove(key) is .Some(column) {
+            column.edited = true
+            w.columns.insert(key, move column)
+        }
+    }
+}
+
+fn World.block_name(w: World, block: u64) -> str { "$NAMESPACE${w.data.blocks[block].name}" }
+
+/// The saved ticks of every chunk, by chunk key.
+fn World.tick_tags(w: World) -> Map<u64, Vec<marrow.Tag>> {
+    let out: Map<u64, Vec<marrow.Tag>> = Map.new()
+    for t in w.pulse.saved_ticks() {
+        let tick = marrow.Tick { x: t.pos.x, y: t.pos.y, z: t.pos.z, delay: t.delay, priority: t.priority, id: w.block_name(t.block) }
+        let key = chunk_key(chunk_at(t.pos.x, t.pos.z))
+        let list = out.remove(key) ?? []
+        list.push(tick.to_tag())
+        out.insert(key, move list)
+    }
+    out
+}
+
+fn entity_fields(id: str, p: placing.Pos) -> Vec<marrow.Field> {
+    [field("id", .Str("$NAMESPACE$id")), field("x", .Int(p.x)), field("y", .Int(p.y)), field("z", .Int(p.z))]
+}
+
+/// Vanilla's `PistonMovingBlockEntity` without its id and position.
+fn World.moving_fields(w: World, m: pulse.Moving) -> Vec<marrow.Field> {
+    [
+        field("blockState", w.names.to_tag(m.state)), field("facing", .Int(m.dir.to_i32())),
+        field("progress", .Float(m.last.to_f32() / 2.0)), field("extending", .Byte(if m.extending { 1 } else { 0 })),
+        field("source", .Byte(if m.source { 1 } else { 0 })),
+    ]
+}
+
+/// Comparators and moving blocks of every chunk, by chunk key.
+fn World.entity_tags(w: World) -> Map<u64, Vec<marrow.Tag>> {
+    let found: Vec<(placing.Pos, Vec<marrow.Field>)> = []
+    for (p, output) in w.pulse.comparators() {
+        let fields = entity_fields("comparator", p)
+        fields.push(field("OutputSignal", .Int(output.to_i32())))
+        found.push((p, move fields))
+    }
+    for key in w.pulse.moving.keys_view() {
+        let .Some(m) = w.pulse.moving.lookup(key) else { continue }
+        let fields = entity_fields("piston", m.pos)
+        for f in w.moving_fields(m) { fields.push(f.clone()) }
+        found.push((m.pos, move fields))
+    }
+    let out: Map<u64, Vec<marrow.Tag>> = Map.new()
+    for (p, fields) in found {
+        let key = chunk_key(chunk_at(p.x, p.z))
+        let list = out.remove(key) ?? []
+        list.push(.Compound(fields.clone()))
+        out.insert(key, move list)
+    }
+    out
+}
+
+fn byte_field(fields: Vec<marrow.Field>, name: str) -> bool {
+    if marrow.find_field(fields, name) is .Some(i) {
+        if fields[i].tag is .Byte(b) { return b != 0 }
+    }
+    false
+}
+
+/// Takes back a saved comparator or moving block. `false` for other block entities.
+fn World.fill_entity(mut w: World, p: placing.Pos, fields: Vec<marrow.Field>) -> bool {
+    let id = text_field(fields, "id")
+    if id == "minecraft:comparator" {
+        w.pulse.restore_comparator(p, std.num.clamp(marrow.int_field(fields, "OutputSignal") ?? 0, 0, 15).to_u64().to_u8())
+        return true
+    }
+    if id != "minecraft:piston" { return false }
+    let .Some(i) = marrow.find_field(fields, "blockState") else { return true }
+    // a state this version does not know leaves the moving block to be clicked away
+    let state = try { w.names.from_tag(fields[i].tag)? } catch { Bad { .. } => return true }
+    let facing = std.num.clamp(marrow.int_field(fields, "facing") ?? 0, 0, 5).to_u64().to_u8()
+    let progress: u8 = 0
+    if marrow.find_field(fields, "progress") is .Some(k) {
+        if fields[k].tag is .Float(v) { progress = if v >= 1.0 { 2 } else if v >= 0.5 { 1 } else { 0 } }
+    }
+    w.pulse.restore_moving(p, state, facing, byte_field(fields, "extending"), byte_field(fields, "source"), progress)
+    true
+}
+
+fn World.fill_ticks(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
+    for tag in tags {
+        let .Compound(f) = tag else { continue }
+        let x = marrow.int_field(f, "x") ?? 0
+        let y = marrow.int_field(f, "y") ?? 0
+        let z = marrow.int_field(f, "z") ?? 0
+        if chunk_at(x, z) != at { continue }
+        let .Some(block) = w.block_ids.lookup(without_namespace(text_field(f, "i"))) else { continue }
+        w.pulse.restore_tick(pulse.SavedTick {
+            pos: placing.Pos { x, y, z }, block: block.to_u64(), delay: marrow.int_field(f, "t") ?? 0, priority: marrow.int_field(f, "p") ?? 0,
+        })
+    }
+}
+
+/// The moving blocks of a chunk as entries of its packet.
+fn World.moving_entities(w: World, at: (i64, i64)) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for key in w.pulse.moving.keys_view() {
+        let .Some(m) = w.pulse.moving.lookup(key) else { continue }
+        if chunk_at(m.pos.x, m.pos.z) != at { continue }
+        let .Some(state) = w.block(m.pos.x, m.pos.y, m.pos.z) else { continue }
+        let kind = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].block_entity_type
+        let data = try { marrow.encode_tag(.Compound(w.moving_fields(m)))? } catch { _ => continue }
+        let one = std.bytes.Bytes.new()
+        one.push_byte((((m.pos.x & 15) << 4) | (m.pos.z & 15)).to_u64().to_u8())
+        one.push_u16_be(m.pos.y.to_i16().to_u16())
+        vascular.put_var(mut one, kind.to_i32())
+        for b in data { one.push_byte(b) }
+        out.push(move one)
+    }
+    out
+}

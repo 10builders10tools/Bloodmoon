@@ -19,7 +19,7 @@ test "a chunk body has the right heights and palettes" {
         climate.push(move part)
     }
     let body = std.bytes.Bytes.new()
-    put_column(mut body, blocks.view_of(), parts, climate, kinds)
+    put_column(mut body, blocks.view_of(), parts, climate, kinds, [])
     let r = std.bytes.Reader.new(body.view_of())
     assert read_varint(mut r)? == 3
     for kind in [1u64, 4, 5] {

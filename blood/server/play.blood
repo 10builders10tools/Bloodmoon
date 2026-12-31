@@ -132,10 +132,10 @@ fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
     // Creative players break on the first hit.
     if status != 0 || !in_reach(c.pose, at) { return }
     if w.block(at.0, at.1, at.2) is .Some(state) {
-        let sets = w.rules.break_block(w, at.0, at.1, at.2)
-        if !sets.is_empty() {
-            w.apply(sets)
+        let p = placing.Pos { x: at.0, y: at.1, z: at.2 }
+        if w.pulse.break_block(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p) {
             w.show_break(at.0, at.1, at.2, state, c.entity)
+            w.settle()
         }
     }
     correct(mut c, w, at)
@@ -143,13 +143,10 @@ fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
 
 /// Doors, levers, buttons and the like. `false` when the block does nothing.
 fn use_block(c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
-    let sets = w.rules.use_block(w, at.0, at.1, at.2, c.pose.yaw)
-    if sets.is_empty() { return false }
-    let before = w.block(at.0, at.1, at.2) ?? 0
-    let delay = w.rules.button_delay(before)
-    if delay > 0 && sets[0].state != before { w.pressed.push((w.ticks + delay.to_u64(), at)) }
-    w.apply(sets)
-    true
+    let p = placing.Pos { x: at.0, y: at.1, z: at.2 }
+    let used = w.pulse.use_block(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p, c.pose.yaw)
+    w.settle()
+    used
 }
 
 fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i32, cursor: [f32; 3], players: Vec<Pose>) {
@@ -164,15 +161,18 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
     }
     let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
     if block != bloodmoon_data.NONE && block != 0 {
-        let sets = w.rules.place(w, placing.Context {
+        let context = placing.Context {
             block, x: clicked.0, y: clicked.1, z: clicked.2, face: face.to_u8(), cursor_x: cursor[0], cursor_y: cursor[1], cursor_z: cursor[2],
             yaw: c.pose.yaw, pitch: c.pose.pitch, sneaking: c.pose.sneaking,
-        })
-        let blocked = sets.is_empty()
-        for p in players { blocked = blocked || w.hits(sets[0].state, (sets[0].x, sets[0].y, sets[0].z), p) }
-        if !blocked {
-            w.apply(sets)
-            c.swung = .Some(hand)
+        }
+        if w.pulse.placement(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, context) is .Some(one) {
+            let blocked = false
+            for p in players { blocked = blocked || w.hits(one.state, (one.x, one.y, one.z), p) }
+            if !blocked {
+                w.pulse.place(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, one)
+                w.settle()
+                c.swung = .Some(hand)
+            }
         }
     }
     correct(mut c, w, clicked)
@@ -225,6 +225,7 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 // The container may have been broken a moment ago.
                 check_window(mut c, mut w)
                 c.bag.click(mut w.boxes, click, w.items)
+                w.contents_changed(c.bag.parts)
             },
             .Close { window } => if window == c.bag.window { close_window(mut c, mut w, false) },
         }

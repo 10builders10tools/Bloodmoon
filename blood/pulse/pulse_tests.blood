@@ -488,3 +488,40 @@ test "a player on tripwire powers both hooks, and they let go after" {
         assert !b.on(at(0, 1, 0), placing.P_POWERED)
     }
 }
+
+test "clicks set a repeater's delay, a comparator's mode and a gate's swing" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        assert b.place("repeater", 0, 0, 0) && b.use(at(0, 1, 0))
+        assert b.engine.rules.get(b.get(at(0, 1, 0)), placing.P_DELAY) == 2
+        assert b.place("comparator", 2, 0, 0) && b.use(at(2, 1, 0))
+        assert b.engine.rules.get(b.get(at(2, 1, 0)), placing.P_MODE) == placing.V_SUBTRACT
+        assert b.place("oak_fence_gate", 4, 0, 0)
+        let facing = b.engine.rules.facing(b.get(at(4, 1, 0)))
+        // from the other side it swings away from the player
+        b.put(at(4, 1, 0), b.engine.rules.face_to(b.get(at(4, 1, 0)), placing.opposite(placing.horizontal_facing(0.0))))
+        assert b.use(at(4, 1, 0)) && b.engine.rules.facing(b.get(at(4, 1, 0))) == facing
+        assert !b.use(at(9, 0, 0))
+    }
+}
+
+test "a pending repeater survives saving and unloading" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        let p = at(0, 1, 0)
+        b.put(p, b.engine.rules.with(b.engine.rules.face_to(b.of("repeater"), placing.WEST), placing.P_DELAY, 2))
+        b.lay(at(-1, 1, 0), "redstone_block")
+        b.run(1)
+        let saved = b.engine.saved_ticks()
+        assert saved.len() == 1 && saved[0].delay == 3 && saved[0].priority == HIGH
+        let chunks: Set<(i32, i32)> = Set.new()
+        let _ = chunks.insert((0, 0))
+        b.engine.unload(chunks)
+        assert b.engine.saved_ticks().is_empty()
+        b.engine.restore_tick(saved[0])
+        b.run(2)
+        assert !b.on(p, placing.P_POWERED)
+        b.run(1)
+        assert b.on(p, placing.P_POWERED)
+    }
+}

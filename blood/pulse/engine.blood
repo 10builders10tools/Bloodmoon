@@ -120,7 +120,7 @@ pub struct Engine {
     toggles: Vec<Toggle>
     pub out: Vec<Out>
     /// Chunks whose saved ticks or block entities changed.
-    touched: Set<u64>
+    touched: Set<(i32, i32)>
 }
 
 pub fn Engine.new(data: bloodmoon_data.Data) -> Engine {
@@ -147,7 +147,7 @@ pub fn chunk_key(x: i32, z: i32) -> u64 {
 }
 
 fn Engine.touch(mut e: Engine, p: placing.Pos) {
-    let _ = e.touched.insert(chunk_key(p.x, p.z))
+    let _ = e.touched.insert((p.x >> 4, p.z >> 4))
 }
 
 fn level_state<L: Level>(level: L, p: placing.Pos) -> Option<u16> {
