@@ -1,0 +1,116 @@
+namespace server
+
+/// Two survival players a block apart, the second one `victim`.
+fn duel(w: World) -> (Conn, Conn) {
+    let a = survivor()
+    let t = survivor()
+    a.entity = 1
+    t.entity = 2
+    t.name = "Bob"
+    t.pose.x = 1.5
+    // A full charge, and already holding what the test puts in the hand.
+    a.vitals.attack_ticks = 1000
+    (a, t)
+}
+
+fn arm(mut c: Conn, w: World, name: str, enchantment: str, level: u64) {
+    let s = item(w, name, 1)
+    if level > 0 { enchant(w, mut s, enchantment, level) }
+    c.vitals.weapon = s.item
+    c.bag.menus[0].stacks[0] = move s
+}
+
+/// One attack with a full charge, and the health it cost.
+fn blow(mut a: Conn, mut t: Conn, mut w: World) -> f32 {
+    let before = t.vitals.health
+    a.vitals.attack_ticks = 1000
+    t.vitals.cooldown = 0
+    attack(mut a, w, 2)
+    for one in std.mem.replace(mut a.blows, []) { let _ = strike(mut a, mut t, mut w, one) }
+    before - t.vitals.health
+}
+
+fn close_to(a: f32, b: f32) -> bool { a - b < 0.01 && b - a < 0.01 }
+
+test "weapons, sharpness, criticals, the cooldown and armor decide the damage" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let (a, t) = duel(w)
+        assert close_to(blow(mut a, mut t, mut w), 1.0)
+        arm(mut a, w, "diamond_sword", "", 0)
+        assert close_to(blow(mut a, mut t, mut w), 7.0)
+        arm(mut a, w, "diamond_sword", "sharpness", 5)
+        t.vitals.health = 20.0
+        assert close_to(blow(mut a, mut t, mut w), 10.0)
+        arm(mut a, w, "diamond_sword", "fire_aspect", 2)
+        t.vitals.health = 20.0
+        let _ = blow(mut a, mut t, mut w)
+        assert t.vitals.fire == 160
+        t.vitals.fire = -20
+        // Falling makes it critical: half as much again of the weapon's part.
+        arm(mut a, w, "diamond_sword", "", 0)
+        t.vitals.health = 20.0
+        a.vitals.ground = false
+        a.vitals.fall = 0.5
+        assert close_to(blow(mut a, mut t, mut w), 10.5)
+        a.vitals.ground = true
+        // Right after a swing: 0.2 + 0.8 times the strength squared.
+        t.vitals.health = 20.0
+        t.vitals.cooldown = 0
+        a.vitals.attack_ticks = 0
+        attack(mut a, w, 2)
+        let strength = attack_strength(0, 1.6)
+        assert close_to(a.blows[0].damage, 7.0 * (0.2 + strength * strength * 0.8))
+        a.blows.clear()
+        t.vitals.health = 20.0
+        let armor: Vec<str> = ["iron_boots", "iron_leggings", "iron_chestplate", "iron_helmet"]
+        for i in 0..4u64 { t.bag.menus[0].stacks[FIRST_ARMOR + i] = item(w, armor[i], 1) }
+        let taken = blow(mut a, mut t, mut w)
+        // 7 damage against 15 armor points.
+        assert close_to(taken, 3.78)
+        assert damage_of(t.bag.menus[0].stacks[FIRST_ARMOR].dup()) == 1
+    }
+}
+
+test "attacks wear the weapon, spare creative players and need reach" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let (a, t) = duel(w)
+        arm(mut a, w, "iron_axe", "", 0)
+        assert blow(mut a, mut t, mut w) == 9.0
+        assert damage_of(a.bag.held(0)) == 2
+        // Hits within the victim's immunity only count when they are harder.
+        attack(mut a, w, 2)
+        a.blows.clear()
+        assert t.vitals.cooldown == 20
+        t.vitals.mode = .Creative
+        assert blow(mut a, mut t, mut w) == 0.0 && damage_of(a.bag.held(0)) == 2
+        t.vitals.mode = .Survival
+        t.pose.x = 7.0
+        assert blow(mut a, mut t, mut w) == 0.0
+        // Nobody hits themself, and a flood is cut off.
+        attack(mut a, w, 1)
+        assert a.blows.is_empty()
+        for _ in 0..100 { attack(mut a, w, 2) }
+        assert a.blows.len() == MAX_BLOWS
+    }
+}
+
+test "knockback and the death by a player" {
+    provide { std.sys.Host } {
+        let still: (f64, f64, f64) = (0.0, 0.0, 0.0)
+        let v = knock(still, 0.4, -1.0, 0.0, true)
+        assert v.0 == 0.4 && v.1 == 0.4 && v.2 == 0.0
+        assert knock(still, 0.4, -1.0, 0.0, false).1 == 0.0
+        let w = survival_world()?
+        let (a, t) = duel(w)
+        a.name = "Alex"
+        arm(mut a, w, "diamond_sword", "", 0)
+        t.vitals.health = 2.0
+        t.bag.menus[0].stacks[0] = item(w, "dirt", 5)
+        let _ = blow(mut a, mut t, mut w)
+        assert t.vitals.dead() && lying(w) == 5
+        assert w.talk.len() == 1 && w.talk[0].line == "Bob was slain by Alex"
+        assert blow(mut a, mut t, mut w) == 0.0 && lying(w) == 5
+    }
+}

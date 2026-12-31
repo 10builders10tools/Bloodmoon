@@ -356,6 +356,7 @@ fn serve(
                 if client.conn.state == .Play && !client.conn.closing { act(mut client.conn, mut world, players) }
                 clients.insert(fd, move client)
             }
+            fight(mut clients, mut world)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
                 if client.conn.state == .Play { client.conn.bag.sync(world.boxes, world.items, mut client.conn.outbox, client.conn.compressed) }

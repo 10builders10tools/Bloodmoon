@@ -45,7 +45,13 @@ pub enum GameMode { Survival, Creative }
 pub fn GameMode.id(m: GameMode) -> i32 { if m == .Survival { 0 } else { 1 } }
 
 @derive(Copy, Eq)
-pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void }
+pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player }
+
+/// Who did it, for the damage packet and the death message.
+pub struct Killer {
+    entity: i64,
+    name: str,
+}
 
 /// What a player asks for that only survival cares about.
 pub enum Request {
@@ -54,6 +60,8 @@ pub enum Request {
     Command { action: i32 },
     Respawn,
     Loaded,
+    Attack { entity: i32 },
+    Punch,
 }
 
 @derive(Copy)
@@ -103,6 +111,11 @@ pub struct Vitals {
     using: Option<Using>,
     /// A respawn is out and not confirmed, so positions are still the old ones.
     moving: bool,
+    /// Ticks since the last swing, for the attack cooldown, and the item then held.
+    attack_ticks: i32,
+    weapon: u64,
+    /// The square of how far the last move went sideways, for the sweep.
+    step: f64,
     /// Health, food and whether saturation is gone, as the client knows them.
     told: Option<(f32, i32, bool)>,
     told_air: (i32, bool),
@@ -113,7 +126,7 @@ pub fn Vitals.new() -> Vitals {
         mode: .Creative, health: MAX_HEALTH, food: MAX_FOOD, saturation: 5.0, exhaustion: 0.0, food_timer: 0, air: MAX_AIR, fire: -FIRE_GRACE,
         fall: 0.0, at: .None, ground: true, sprinting: false, gliding: false, grace: LOAD_GRACE, cooldown: 0, last_hurt: 0.0, dead_ticks: 0,
         digging: Digging { active: false, at: (0, 0, 0), start: 0, delayed: false, delayed_at: (0, 0, 0), delayed_start: 0, stage: -1, face: 0 },
-        using: .None, moving: false, told: .None, told_air: (MAX_AIR, false),
+        using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, false),
     }
 }
 
@@ -179,6 +192,8 @@ pub fn read_request(id: i32, mut r: std.bytes.Reader) -> Option<Request> fails {
         if read_varint(mut r)? == 0 { .Some(.Respawn) } else { .None }
     } else if id == vascular.ID_IN_PLAY_PLAYER_LOADED {
         .Some(.Loaded)
+    } else if id == vascular.ID_IN_PLAY_ATTACK {
+        .Some(.Attack { entity: read_varint(mut r)?.to_i64().to_i32() })
     } else {
         .None
     }
@@ -472,7 +487,7 @@ fn ready(c: Conn, w: World) -> bool {
 fn type_name(cause: Cause) -> str {
     match cause {
         .Fall => "fall", .Drown => "drown", .Starve => "starve", .Lava => "lava", .InFire => "in_fire", .OnFire => "on_fire",
-        .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world",
+        .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world", .Player => "player_attack",
     }
 }
 
@@ -489,6 +504,7 @@ fn message_of(cause: Cause, fell: f64) -> (str, str) {
         .HotFloor => ("death.attack.hotFloor", "discovered the floor was lava"),
         .InWall => ("death.attack.inWall", "suffocated in a wall"),
         .Void => ("death.attack.outOfWorld", "fell out of the world"),
+        .Player => ("death.attack.player", "was slain"),
     }
 }
 
@@ -538,40 +554,50 @@ fn absorb(mut c: Conn, mut w: World, cause: Cause, amount: f32) -> f32 {
 }
 
 pub fn hurt(mut c: Conn, mut w: World, cause: Cause, amount: f32) {
-    if c.vitals.mode != .Survival || c.vitals.dead() || !ready(c, w) || amount <= 0.0 { return }
+    let _ = hurt_by(mut c, mut w, cause, amount, .None)
+}
+
+/// Vanilla's `hurtServer`. `false` when nothing came of it.
+pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<Killer>) -> bool {
+    if c.vitals.mode != .Survival || c.vitals.dead() || !ready(c, w) || amount <= 0.0 { return false }
     let full = c.vitals.cooldown <= 10
     let taken = amount
     if !full {
-        if amount <= c.vitals.last_hurt { return }
+        if amount <= c.vitals.last_hurt { return false }
         taken = amount - c.vitals.last_hurt
     } else {
         c.vitals.cooldown = 20
     }
     c.vitals.last_hurt = amount
     taken = absorb(mut c, mut w, cause, taken)
-    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor { 0.1 } else { 0.0 }
+    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player { 0.1 } else { 0.0 }
     if taken > 0.0 {
         c.vitals.exhaust(tiring)
         c.vitals.health = std.f32.max(c.vitals.health - taken, 0.0)
     }
     if full {
+        // One more than the id, so that 0 is nobody.
+        let source: i32 = 0
+        if by is .Some(k) { source = k.entity.to_i32() + 1 }
         let body = std.bytes.Bytes.new()
         let one = vascular.DamageEvent {
-            entity_id: c.entity.to_i32(), source_type: (w.survival.damage_types.lookup(type_name(cause)) ?? 0).to_i32(), source_cause: 0,
-            source_direct: 0, position: .None,
+            entity_id: c.entity.to_i32(), source_type: (w.survival.damage_types.lookup(type_name(cause)) ?? 0).to_i32(), source_cause: source,
+            source_direct: source, position: .None,
         }
         one.encode_out_play_damage_event(mut body)
         w.tell_near(c.pose.x, c.pose.z, move body, -1)
     }
-    if c.vitals.dead() { die(mut c, mut w, cause) }
+    if c.vitals.dead() { die(mut c, mut w, cause, by) }
+    true
 }
 
-fn World.tell_death(mut w: World, name: str, cause: Cause, fell: f64) {
-    let (key, english) = message_of(cause, fell)
+/// `killer` is empty when nobody did it.
+fn death_text(name: str, cause: Cause, fell: f64, killer: str) -> vascular.Text {
     let text = vascular.Text.plain("")
-    text.translate = key.clone()
+    text.translate = message_of(cause, fell).0.clone()
     text.with.push(vascular.Text.plain(name))
-    w.talk.push(Talk { body: system_message(text), line: "$name $english" })
+    if !killer.is_empty() { text.with.push(vascular.Text.plain(killer)) }
+    text
 }
 
 /// Everything the player has goes on the ground, once: the bag is emptied in the same tick and
@@ -602,15 +628,17 @@ fn stop_digging(mut c: Conn, mut w: World) {
     c.vitals.digging.delayed = false
 }
 
-fn die(mut c: Conn, mut w: World, cause: Cause) {
-    let (key, _) = message_of(cause, c.vitals.fall)
-    let text = vascular.Text.plain("")
-    text.translate = key.clone()
-    text.with.push(vascular.Text.plain(c.name))
+fn die(mut c: Conn, mut w: World, cause: Cause, by: Option<Killer>) {
+    let fell = c.vitals.fall
+    let killer = ""
+    if by is .Some(k) { killer = k.name.clone() }
     let kill = std.bytes.Bytes.new()
-    vascular.CombatKill { player_id: c.entity.to_i32(), message: text.to_nbt() }.encode_out_play_player_combat_kill(mut kill)
+    let message = death_text(c.name, cause, fell, killer).to_nbt()
+    vascular.CombatKill { player_id: c.entity.to_i32(), message }.encode_out_play_player_combat_kill(mut kill)
     send(mut c, kill)
-    w.tell_death(c.name, cause, c.vitals.fall)
+    let line = "${c.name} ${message_of(cause, fell).1}"
+    if !killer.is_empty() { line = "$line by $killer" }
+    w.talk.push(Talk { body: system_message(death_text(c.name, cause, fell, killer)), line: move line })
     event(mut c, mut w, DEATH_EVENT)
     stop_digging(mut c, mut w)
     drop_everything(mut c, mut w)
@@ -684,6 +712,7 @@ fn travel(mut c: Conn, mut w: World, p: Pose, ground: bool, placed: bool) {
             dz = p.z - old.2
         }
         c.vitals.at = .Some((p.x, p.y, p.z))
+        c.vitals.step = dx * dx + dz * dz
     }
     if c.vitals.mode != .Survival || c.vitals.dead() {
         c.vitals.fall = 0.0
@@ -709,8 +738,7 @@ fn travel(mut c: Conn, mut w: World, p: Pose, ground: bool, placed: bool) {
     if c.vitals.gliding && dy > -0.5 && c.vitals.fall > 1.0 { c.vitals.fall = 1.0 }
     // shortcut: only the block at the feet's middle is looked at for ladders and webs.
     let inside = w.name_at(now.x.floor().to_i32(), now.y.floor().to_i32(), now.z.floor().to_i32())
-    if inside == "cobweb" || inside == "powder_snow" || inside == "sweet_berry_bush" || inside == "ladder" || inside == "scaffolding"
-        || inside == "vine" || inside.ends_with("_vines") || inside.ends_with("_vines_plant") { c.vitals.fall = 0.0 }
+    if inside == "cobweb" || inside == "powder_snow" || inside == "sweet_berry_bush" || climbs(inside) { c.vitals.fall = 0.0 }
     if ground {
         if c.vitals.fall > 0.0 {
             // Judged, and on death dropped, where it landed.
@@ -736,6 +764,8 @@ pub fn request(mut c: Conn, mut w: World, move ask: Request) {
         },
         .Respawn => respawn(mut c, mut w),
         .Loaded => c.vitals.grace = 0,
+        .Attack { entity } => attack(mut c, w, entity),
+        .Punch => c.vitals.attack_ticks = 0,
     }
 }
 
@@ -790,12 +820,16 @@ pub fn survive(mut c: Conn, mut w: World) {
         return
     }
     tick_using(mut c, mut w)
+    // Creative players hit too, so these come before the rest is skipped.
+    let held = c.bag.held(0)
+    let weapon = if held.is_empty() { 0 } else { held.item }
+    c.vitals.attack_ticks = if weapon != c.vitals.weapon { 0 } else { std.num.min(c.vitals.attack_ticks + 1, 1000) }
+    c.vitals.weapon = weapon
+    let loading = !ready(c, w)
+    if loading { c.vitals.grace = std.num.max(c.vitals.grace - 1, 0) }
     if c.vitals.mode != .Survival { return }
     tick_digging(mut c, mut w)
-    if !ready(c, w) {
-        c.vitals.grace = std.num.max(c.vitals.grace - 1, 0)
-        return
-    }
+    if loading { return }
     if c.vitals.cooldown > 0 { c.vitals.cooldown -= 1 }
     breathe_and_burn(mut c, mut w)
     if !c.vitals.dead() && c.vitals.digest() { hurt(mut c, mut w, .Starve, 1.0) }
