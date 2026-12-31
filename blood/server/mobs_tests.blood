@@ -7,7 +7,7 @@ fn alone(mut w: World, kind: Kind, x: f64, z: f64) -> i64 {
 fn health_of(w: World, id: i64) -> f32 { if w.herd.mobs.get_view(id) is .Some(m) { m.health } else { -1.0 } }
 
 fn settle(mut w: World, ticks: u64) {
-    let far: Vec<Prey> = [Prey { entity: 1, x: 8.0, y: 0.0, z: 8.0, eye: 1.6 }]
+    let far: Vec<Prey> = [Prey { entity: 1, x: 8.0, y: 0.0, z: 8.0, eye: 1.6, sneaking: false, attackable: false }]
     for _ in 0..ticks { w.tick_mobs([(0, 0)], far) }
 }
 
@@ -175,5 +175,70 @@ test "flowing water carries a mob and a shallow film does not float it" {
         assert !w.swimming(m)
         put(mut w, (6, 0, 0), state_of(w, "water", [("level", "0")]))
         assert w.swimming(m)
+    }
+}
+
+test "a zombie hunts a survival player, hits once a second and leaves a creative one" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        w.pulse.time = 18000
+        let id = alone(mut w, .Zombie, 0.5, 0.5)
+        let creative: Vec<Prey> = [Prey { entity: 1, x: 6.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: false }]
+        // With nobody to measure from, nothing despawns.
+        w.tick_mobs([(0, 0)], [])
+        assert w.herd.mobs.len() == 1
+        for _ in 0..100 { w.tick_mobs([(0, 0)], creative) }
+        assert w.bites.is_empty()
+        let players: Vec<Prey> = [Prey { entity: 1, x: 6.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true }]
+        for _ in 0..200 { w.tick_mobs([(0, 0)], players) }
+        assert w.herd.mobs.get_view(id) is .Some(m) && std.f64.abs(m.x - 6.5) < 1.8
+        assert w.bites.len() >= 5 && w.bites.len() <= 11 && w.bites[0].damage == 3.0
+    }
+}
+
+test "the sun burns a zombie in the open, not at night or under a roof" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let id = alone(mut w, .Zombie, 0.5, 0.5)
+        let .Some(m) = w.herd.mobs.remove(id) else { return }
+        let burned = 0u64
+        w.pulse.time = 18000
+        for _ in 0..200 { if w.sunburns(m) { burned += 1 } }
+        assert burned == 0
+        w.pulse.time = 6000
+        for _ in 0..200 { if w.sunburns(m) { burned += 1 } }
+        assert burned > 0
+        put(mut w, (0, 3, 0), state_of(w, "stone", []))
+        let under = 0u64
+        for _ in 0..200 { if w.sunburns(m) { under += 1 } }
+        assert under == 0
+    }
+}
+
+test "a creative player who is not flying falls into a critical hit" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let a = survivor()
+        a.vitals.mode = .Creative
+        a.pose.y = 1.2
+        travel(mut a, mut w, a.pose.clone(), false, true)
+        a.pose.y = 0.7
+        travel(mut a, mut w, a.pose.clone(), false, true)
+        assert a.vitals.fall > 0.4
+        a.flying = true
+        travel(mut a, mut w, a.pose.clone(), false, true)
+        assert a.vitals.fall == 0.0
+    }
+}
+
+test "an egg puts its mob down onto what it was used on" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        put(mut w, (0, 0, 0), state_of(w, "stone_slab", [("type", "bottom")]))
+        let a = survivor()
+        a.bag.menus[0].stacks[0] = item(w, "pig_spawn_egg", 2)
+        assert use_egg(mut a, mut w, 0, (0, 0, 0), (0, 1, 0))
+        assert w.herd.mobs.len() == 1
+        for id in w.herd.mobs.keys_view() { assert w.herd.mobs.get_view(id) is .Some(m) && m.y == 0.5 }
     }
 }

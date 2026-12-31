@@ -45,7 +45,7 @@ pub enum GameMode { Survival, Creative }
 pub fn GameMode.id(m: GameMode) -> i32 { if m == .Survival { 0 } else { 1 } }
 
 @derive(Copy, Eq)
-pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player }
+pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob }
 
 /// Who did it, for the damage packet and the death message.
 pub struct Killer {
@@ -487,6 +487,7 @@ fn type_name(cause: Cause) -> str {
     match cause {
         .Fall => "fall", .Drown => "drown", .Starve => "starve", .Lava => "lava", .InFire => "in_fire", .OnFire => "on_fire",
         .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world", .Player => "player_attack",
+        .Mob => "mob_attack",
     }
 }
 
@@ -504,6 +505,7 @@ fn message_of(cause: Cause, fell: f64) -> (str, str) {
         .InWall => ("death.attack.inWall", "suffocated in a wall"),
         .Void => ("death.attack.outOfWorld", "fell out of the world"),
         .Player => ("death.attack.player", "was slain"),
+        .Mob => ("death.attack.mob", "was slain"),
     }
 }
 
@@ -566,7 +568,7 @@ pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<
     c.vitals.last_hurt = last
     let taken = part
     taken = absorb(mut c, mut w, cause, taken)
-    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player { 0.1 } else { 0.0 }
+    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player || cause == .Mob { 0.1 } else { 0.0 }
     if taken > 0.0 {
         c.vitals.exhaust(tiring)
         c.vitals.health = std.f32.max(c.vitals.health - taken, 0.0)
@@ -587,12 +589,16 @@ pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<
     true
 }
 
-/// `killer` is empty when nobody did it.
+/// `killer` is empty when nobody did it, a player's name, or for a mob the key of its kind's name.
 fn death_text(name: str, cause: Cause, fell: f64, killer: str) -> vascular.Text {
     let text = vascular.Text.plain("")
     text.translate = message_of(cause, fell).0.clone()
     text.with.push(vascular.Text.plain(name))
-    if !killer.is_empty() { text.with.push(vascular.Text.plain(killer)) }
+    if !killer.is_empty() {
+        let who = vascular.Text.plain(if cause == .Mob { "" } else { killer })
+        if cause == .Mob { who.translate = killer.clone() }
+        text.with.push(move who)
+    }
     text
 }
 
@@ -633,7 +639,11 @@ fn die(mut c: Conn, mut w: World, cause: Cause, by: Option<Killer>) {
     vascular.CombatKill { player_id: c.entity.to_i32(), message }.encode_out_play_player_combat_kill(mut kill)
     send(mut c, kill)
     let line = "${c.name} ${message_of(cause, fell).1}"
-    if !killer.is_empty() { line = "$line by $killer" }
+    if !killer.is_empty() {
+        // The log has no translations.
+        let who = if cause != .Mob { killer } else if killer == "entity.minecraft.zombie" { "Zombie" } else { killer }
+        line = "$line by $who"
+    }
     w.talk.push(Talk { body: system_message(death_text(c.name, cause, fell, killer)), line: move line })
     event(mut c, mut w, DEATH_EVENT)
     stop_digging(mut c, mut w)
@@ -711,8 +721,14 @@ fn travel(mut c: Conn, mut w: World, p: Pose, ground: bool, placed: bool) {
         c.vitals.at = .Some((p.x, p.y, p.z))
         c.vitals.step = dx * dx + dz * dz
     }
-    if c.vitals.mode != .Survival || c.vitals.dead() {
+    if c.vitals.dead() || c.flying {
         c.vitals.fall = 0.0
+        return
+    }
+    if c.vitals.mode != .Survival {
+        // No damage, but a fall still makes a hit critical.
+        if dy < 0.0 { c.vitals.fall -= dy }
+        if ground || dy > 0.0 { c.vitals.fall = 0.0 }
         return
     }
     if was && !ground && dy > 0.0 { c.vitals.exhaust(if c.vitals.sprinting { 0.2 } else { 0.05 }) }

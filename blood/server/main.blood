@@ -36,7 +36,11 @@ fn prey(clients: Map<i32, Client>) -> Vec<Prey> {
     for fd in clients.keys_view() {
         if clients.get_view(fd) is .Some(client) {
             let c = client.conn
-            if c.state == .Play && !c.closing && !c.vitals.dead() { out.push(Prey { entity: c.entity, x: c.pose.x, y: c.pose.y, z: c.pose.z, eye: c.pose.y + (if c.pose.sneaking { SNEAKING_EYES } else { EYES }) }) }
+            if c.state == .Play && !c.closing { out.push(Prey {
+                entity: c.entity, x: c.pose.x, y: c.pose.y, z: c.pose.z, eye: c.pose.y + (if c.pose.sneaking { SNEAKING_EYES } else { EYES }),
+                sneaking: c.pose.sneaking, // The dead still keep monsters from despawning.
+                attackable: c.vitals.mode == .Survival && !c.vitals.dead(),
+            }) }
         }
     }
     out
@@ -371,6 +375,7 @@ fn serve(
             fight(mut clients, mut world)
             // After the hits, so a mob that dies and what it drops are saved together.
             world.tick_mobs(centers(clients), prey(clients))
+            maul(mut clients, mut world)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
                 if client.conn.state == .Play { client.conn.bag.sync(world.boxes, world.items, mut client.conn.outbox, client.conn.compressed) }
