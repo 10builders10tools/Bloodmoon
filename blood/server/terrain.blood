@@ -60,6 +60,10 @@ pub struct Made {
     /// The items that lay in it.
     ground: Vec<marrow.Tag>,
     ticks: Vec<marrow.Tag>,
+    /// Made just now, not loaded from disk.
+    fresh: bool,
+    /// The biome of every 4 by 4 by 4 blocks.
+    biomes: Vec<u16>,
 }
 
 pub fn chunk_key(at: (i64, i64)) -> u64 {
@@ -317,7 +321,7 @@ fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view
         put_values(mut part, biomes.view_of()[from..from + 4096], 1, 8)
         climate.push(move part)
     }
-    Made { at, blocks, parts, climate, boxes, ticks, ground }
+    Made { at, blocks, parts, climate, boxes, ticks, ground, fresh: saved.is_none(), biomes: biome_cells(biomes) }
 }
 
 /// Every chunk within `ring` of one in `around` that `have` lacks, each once.
