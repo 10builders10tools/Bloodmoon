@@ -10,6 +10,10 @@ const COLUMN_CELLS: u64 = 98304
 const KIND_AIR: u8 = 1
 const KIND_LIQUID: u8 = 2
 const KIND_MOTION: u8 = 4
+/// Stops motion and is not leaves.
+const KIND_NOT_LEAVES: u8 = 8
+/// Carved chunks (200 KB each) and decorations kept for their neighbours.
+const MAX_CARVED: u64 = 1024
 const BLOCK_DIRECT_BITS: u8 = 16
 
 /// What generating a chunk only reads, shared by the worker threads.
@@ -17,10 +21,30 @@ pub struct Generator {
     router: worldgen.Router,
     surface: worldgen.Surface,
     tree: worldgen.BiomeTree,
+    carvers: worldgen.Carvers,
+    features: worldgen.Features,
     /// Registry id of each biome in the tree.
     biome_ids: Vec<u16>,
     /// `KIND_*` bits per block state.
     kinds: Vec<u8>,
+}
+
+/// What was found so far and neighbours may need again.
+pub struct Known {
+    climates: Map<u64, Vec<u8>>,
+    /// Chunks with their caves, not decorated, columns bottom up.
+    carved: Map<u64, Vec<u16>>,
+    writes: Map<u64, Vec<worldgen.Write>>,
+}
+
+pub fn Known.new() -> Known { Known { climates: Map.new(), carved: Map.new(), writes: Map.new() } }
+
+/// Drops the oldest entries above `most`.
+fn keep_newest<V>(mut m: Map<u64, V>, most: u64) {
+    if m.len() <= most { return }
+    let old: Vec<u64> = []
+    for i in 0..m.len() - most { old.push(m.keys_view()[i]) }
+    for key in old { let _ = m.shift_remove(key) }
 }
 
 /// A generated chunk on its way to the world.
@@ -193,10 +217,8 @@ pub fn section_part(values: [u16], kinds: Vec<u8>) -> std.bytes.Bytes {
 pub fn put_column(mut out: std.bytes.Bytes, blocks: [u16], parts: Vec<std.bytes.Bytes>, climate: Vec<std.bytes.Bytes>, kinds: Vec<u8>) {
     put_varint(mut out, 3)
     put_heightmap(mut out, 1, heights(blocks, kinds, KIND_AIR, true))
-    // shortcut: 4 counts leaves and 5 does not, split them when trees are generated.
-    let motion = heights(blocks, kinds, KIND_MOTION, false)
-    put_heightmap(mut out, 4, motion)
-    put_heightmap(mut out, 5, motion)
+    put_heightmap(mut out, 4, heights(blocks, kinds, KIND_MOTION, false))
+    put_heightmap(mut out, 5, heights(blocks, kinds, KIND_NOT_LEAVES, false))
     let size: u64 = 0
     for part in parts { size += part.len() }
     for part in climate { size += part.len() }
@@ -209,9 +231,36 @@ pub fn put_column(mut out: std.bytes.Bytes, blocks: [u16], parts: Vec<std.bytes.
     put_varint(mut out, 0)
 }
 
-fn Generator.blocks(g: Generator, at: (i64, i64), move around: Vec<Vec<u8>>) -> Vec<u16> {
-    let columns = g.router.fill_chunk(at.0.to_i32(), at.1.to_i32())
-    g.router.build_surface_around(g.surface, move around, at.0.to_i32(), at.1.to_i32(), mut columns)
+fn cells<V: Clone>(m: Map<u64, Vec<V>>, at: (i64, i64)) -> Vec<Vec<V>> {
+    let out: Vec<Vec<V>> = []
+    for dx in -1i64..2 {
+        for dz in -1i64..2 { out.push(m.get_cloned(chunk_key((at.0 + dx, at.1 + dz))) ?? []) }
+    }
+    out
+}
+
+/// Terrain with its surface and caves, columns bottom up.
+fn Generator.carve(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
+    let (x, z) = (at.0.to_i32(), at.1.to_i32())
+    let columns = g.router.fill_chunk(x, z)
+    g.router.build_surface_around(g.surface, cells(known.climates, at), x, z, mut columns)
+    g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns)
+    columns
+}
+
+/// The blocks with everything that grew in this chunk and into it from its neighbours.
+fn finished(at: (i64, i64), known: Known) -> Vec<u16> {
+    let columns = known.carved.get_cloned(chunk_key(at)) ?? Vec.filled(COLUMN_CELLS, 0)
+    for dx in -1i64..2 {
+        for dz in -1i64..2 {
+            let .Some(writes) = known.writes.get_view(chunk_key((at.0 + dx, at.1 + dz))) else { continue }
+            for w in writes {
+                if chunk_at(w.x, w.z) != at { continue }
+                let column = ((w.z & 15) * 16 + (w.x & 15)).to_u64()
+                columns[(w.y - MIN_Y).to_u64() + column * HEIGHT] = w.state
+            }
+        }
+    }
     let out: Vec<u16> = Vec.with_capacity(COLUMN_CELLS)
     for y in 0..HEIGHT {
         for column in 0..256u64 { out.push(columns[y + column * HEIGHT]) }
@@ -220,15 +269,15 @@ fn Generator.blocks(g: Generator, at: (i64, i64), move around: Vec<Vec<u8>>) -> 
 }
 
 /// `saved` takes the place of the generated blocks.
-fn Generator.make(g: Generator, at: (i64, i64), move around: Vec<Vec<u8>>, saved: Option<view SavedChunk>) -> Made {
+fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view SavedChunk>) -> Made {
     let biomes: Vec<u16> = Vec.with_capacity(COLUMN_CELLS)
-    for id in g.surface.block_biomes(around, at.0.to_i32(), at.1.to_i32()) { biomes.push(g.biome_ids[id.to_u64()]) }
+    for id in g.surface.block_biomes(cells(known.climates, at), at.0.to_i32(), at.1.to_i32()) { biomes.push(g.biome_ids[id.to_u64()]) }
     let boxes: Vec<marrow.Tag> = []
     let blocks = if saved is .Some(s) {
         boxes = s.boxes.clone()
         s.blocks.clone()
     } else {
-        g.blocks(at, move around)
+        finished(at, known)
     }
     let parts: Vec<std.bytes.Bytes> = []
     let climate: Vec<std.bytes.Bytes> = []
@@ -265,25 +314,40 @@ fn keys<V>(m: Map<u64, V>) -> Set<u64> {
     out
 }
 
-/// Generates `wanted`. `climates` keeps the biomes found so far.
-fn Generator.build(g: Generator, mut climates: Map<u64, Vec<u8>>, wanted: Vec<(i64, i64)>, saved: Map<u64, SavedChunk>) -> Vec<Made> needs { std.tasks.Tasks } {
-    if climates.len() > MAX_CLIMATES { climates.clear() }
-    let lacking = missing_near(wanted, 1, keys(climates))
+/// Generates `wanted`, except for the blocks of those in `saved`.
+fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, saved: Map<u64, SavedChunk>) -> Vec<Made> needs { std.tasks.Tasks } {
+    keep_newest(mut known.climates, MAX_CLIMATES)
+    keep_newest(mut known.carved, MAX_CARVED)
+    keep_newest(mut known.writes, MAX_CARVED)
+    let fresh: Vec<(i64, i64)> = []
+    for at in wanted {
+        if !saved.contains(chunk_key(at)) { fresh.push(at) }
+    }
+    // A chunk needs the decorations of its neighbours, those need the caves of theirs, and so on.
+    let undecorated = missing_near(fresh, 1, keys(known.writes))
+    let uncarved = missing_near(undecorated, 1, keys(known.carved))
+    let around: Vec<(i64, i64)> = wanted.clone()
+    for at in uncarved { around.push(at) }
+    for at in undecorated { around.push(at) }
+    let lacking = missing_near(around, 1, keys(known.climates))
     let found = std.tasks.par_map(lacking, { at => g.router.fill_biomes(g.tree, at.0.to_i32(), at.1.to_i32()) })
-    for i in 0..lacking.len() { climates.insert(chunk_key(lacking[i]), found[i].clone()) }
-    let biomes = climates
-    std.tasks.par_map(wanted, { at =>
-        let around: Vec<Vec<u8>> = []
-        for dx in -1i64..2 {
-            for dz in -1i64..2 { around.push(biomes.get_cloned(chunk_key((at.0 + dx, at.1 + dz))) ?? []) }
-        }
-        g.make(at, move around, saved.get_view(chunk_key(at)))
+    for i in 0..lacking.len() { known.climates.insert(chunk_key(lacking[i]), std.mem.take(mut found[i])) }
+    let so_far = known
+    let carved = std.tasks.par_map(uncarved, { at => g.carve(at, so_far) })
+    for i in 0..uncarved.len() { known.carved.insert(chunk_key(uncarved[i]), std.mem.take(mut carved[i])) }
+    let so_far = known
+    let writes = std.tasks.par_map(undecorated, { at =>
+        // The sizes are always right, which is all it can refuse.
+        g.features.decorate(at.0.to_i32(), at.1.to_i32(), cells(so_far.carved, at), cells(so_far.climates, at)) catch { _ => [] }
     })
+    for i in 0..undecorated.len() { known.writes.insert(chunk_key(undecorated[i]), std.mem.take(mut writes[i])) }
+    let so_far = known
+    std.tasks.par_map(wanted, { at => g.make(at, so_far, saved.get_view(chunk_key(at))) })
 }
 
 /// Loads, generates and saves chunks until `jobs` closes and all of them are done.
 pub fn generate(g: Generator, dir: str, names: StateNames, jobs: std.sync.Channel<Job>, made: std.sync.Channel<Made>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let climates: Map<u64, Vec<u8>> = Map.new()
+    let known = Known.new()
     let store = Store.new(dir)
     let open = true
     while open {
@@ -308,7 +372,7 @@ pub fn generate(g: Generator, dir: str, names: StateNames, jobs: std.sync.Channe
             for at in wanted {
                 if store.load(at, names) is .Some(c) { saved.insert(chunk_key(at), move c) }
             }
-            let built = g.build(mut climates, wanted, saved)
+            let built = g.build(mut known, wanted, saved)
             while !built.is_empty() {
                 let one = try { built.pop()? } catch { NotFound { .. } => break }
                 let _ = made.try_send(move one)
@@ -319,7 +383,8 @@ pub fn generate(g: Generator, dir: str, names: StateNames, jobs: std.sync.Channe
 }
 
 /// Feet position on dry land near the origin, or on the sea without any nearby.
-pub fn Generator.spawn(g: Generator) -> (f64, f64, f64) {
+pub fn Generator.spawn(g: Generator) -> (f64, f64, f64) needs { std.tasks.Tasks } {
+    let known = Known.new()
     for ring in 0..8i64 {
         for dx in -ring..ring + 1 {
             for dz in -ring..ring + 1 {
@@ -327,15 +392,24 @@ pub fn Generator.spawn(g: Generator) -> (f64, f64, f64) {
                 let at = (dx * 4, dz * 4)
                 let columns = g.router.fill_chunk(at.0.to_i32(), at.1.to_i32())
                 // The column at 8, 8.
-                let y = HEIGHT
-                while y > 0 && (g.kinds[columns[y - 1 + 136 * HEIGHT].to_u64()] & KIND_AIR) != 0 { y -= 1 }
-                if y > 0 && (g.kinds[columns[y - 1 + 136 * HEIGHT].to_u64()] & KIND_LIQUID) == 0 {
+                if g.dry({ y => columns[y + 136 * HEIGHT] }) is .None { continue }
+                // Again with caves and trees.
+                let built = g.build(mut known, [at], Map.new())
+                if g.dry({ y => built[0].blocks[y * 256 + 136] }) is .Some(y) {
                     return (at.0.to_f64() * 16.0 + 8.5, y.to_f64() - 64.0, at.1.to_f64() * 16.0 + 8.5)
                 }
             }
         }
     }
     (8.5, 64.0, 8.5)
+}
+
+/// Height above the highest block of a column, when one can stand there.
+fn Generator.dry(g: Generator, block: |u64| -> u16) -> Option<u64> {
+    let y = HEIGHT
+    while y > 0 && (g.kinds[block(y - 1).to_u64()] & KIND_AIR) != 0 { y -= 1 }
+    if y == 0 || (g.kinds[block(y - 1).to_u64()] & KIND_NOT_LEAVES) == 0 || (g.kinds[block(y - 1).to_u64()] & KIND_LIQUID) != 0 { return .None }
+    .Some(y)
 }
 
 /// `biomes` are the registry ids by name.
@@ -353,6 +427,7 @@ pub fn load_terrain(assets: str, data_file: str, seed: u64, biomes: Map<str, u64
         if (s.flags & bloodmoon_data.FLAG_AIR) != 0 { kind = kind | KIND_AIR }
         if liquid { kind = kind | KIND_LIQUID }
         if liquid || (s.flags & bloodmoon_data.FLAG_SOLID) != 0 { kind = kind | KIND_MOTION }
+        if (kind & KIND_MOTION) != 0 && !game.data.blocks[s.block.to_u64()].name.ends_with("_leaves") { kind = kind | KIND_NOT_LEAVES }
         kinds.push(kind)
     }
     let .Some(light) = solar.Solar.new(light_states(game.data), -64, SECTIONS, true) else {
@@ -364,13 +439,15 @@ pub fn load_terrain(assets: str, data_file: str, seed: u64, biomes: Map<str, u64
         let router = worldgen.Router.load(dir, "overworld", seed)?
         let tree = worldgen.BiomeTree.load(dir, "$assets/multi_noise_biome_tree.json", "overworld")?
         let surface = worldgen.Surface.load(dir, "overworld", blocks, tree.names, seed)?
+        let carvers = worldgen.Carvers.load(dir, blocks, tree, seed)?
+        let features = worldgen.Features.load(dir, assets, tree, seed)?
         let ids: Vec<u16> = []
         for name in tree.names {
             let short = if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() }
             let .Some(id) = biomes.lookup(short) else { fail Bad { why: "no biome $name" } }
             ids.push(id.to_u16())
         }
-        let g = Generator { router, surface, tree, biome_ids: ids, kinds: kinds.clone() }
+        let g = Generator { router, surface, tree, carvers, features, biome_ids: ids, kinds: kinds.clone() }
         (g, World.new(move light, move kinds, move game.data, load_items(assets)?, dir_world.clone()))
     } catch {
         worldgen.DataError { what } => fail Bad { why: "terrain data: $what" }

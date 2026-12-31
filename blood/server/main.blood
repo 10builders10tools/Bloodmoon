@@ -313,6 +313,9 @@ fn serve(
 
 fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Bad, std.Malformed } {
     let args = parse_args(std.os.args())?
+    // Before any worker thread starts: one without this would let a stop signal kill the server unsaved.
+    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer std.sys.SignalWatcher.close(move signals) ?? ()
     let assets = load_assets(args.assets)?
     std.sys.Fs.make_dir_all(args.world)?
     let .Some(lock) = std.sys.Fs.try_lock_path("${args.world}/session.lock")? else {
@@ -325,8 +328,6 @@ fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Po
     let names = state_names(world.data)
     assets.spawn = generator.spawn()
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
-    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
-    defer std.sys.SignalWatcher.close(move signals) ?? ()
     let socket = std.sys.Net.listen(address, std.sys.ListenOptions { reuse_addr: true })?
     let listener_fd = std.os.into_raw(move socket)
     let listener = std.os.from_raw(listener_fd)
