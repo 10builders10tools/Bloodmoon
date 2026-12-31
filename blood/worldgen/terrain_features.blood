@@ -1,0 +1,254 @@
+namespace worldgen
+
+// Ores and blobs, disks, springs and underwater magma.
+
+// Whether an ore must hide because a face of it shows.
+fn Features.exposed(f: Features, area: Area, x: i32, y: i32, z: i32) -> bool {
+    let offsets: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)]
+    for i in 0..6u64 {
+        let o = offsets[i]
+        if f.palette.is_air(area.get(f.palette, x + o.0, y + o.1, z + o.2)) {
+            return true
+        }
+    }
+    false
+}
+
+fn Features.ore_block(f: Features, mut d: Deco, ore: u64, x: i32, y: i32, z: i32) {
+    for i in 0..f.ores[ore].targets.len() {
+        let rule = f.ores[ore].targets[i].rule
+        if !f.holds(d.area, rule, x, y, z) {
+            continue
+        }
+        let discard = f.ores[ore].discard
+        let hidden_only = !(discard <= 0.0) && (discard >= 1.0 || !(d.rand.float() >= discard))
+        if hidden_only && f.exposed(d.area, x, y, z) {
+            continue
+        }
+        d.area.set(f.palette, x, y, z, f.ores[ore].targets[i].state)
+        return
+    }
+}
+
+fn Features.ore_vein(f: Features, mut d: Deco, ore: u64, x: i32, y: i32, z: i32) {
+    let size = f.ores[ore].size
+    if size <= 0 {
+        return
+    }
+    let angle = d.rand.float() * PI
+    let spread = size.to_f32() / 8.0
+    let reach = ((size.to_f32() / 16.0 * 2.0 + 1.0) / 2.0).to_f64().ceil().to_i32()
+    let dx = std.f64.sin(angle.to_f64()) * spread.to_f64()
+    let dz = std.f64.cos(angle.to_f64()) * spread.to_f64()
+    let x1 = x.to_f64() + dx
+    let x2 = x.to_f64() - dx
+    let z1 = z.to_f64() + dz
+    let z2 = z.to_f64() - dz
+    let y1 = (y + d.rand.bounded(3) - 2).to_f64()
+    let y2 = (y + d.rand.bounded(3) - 2).to_f64()
+    let around = spread.to_f64().ceil().to_i32()
+    let x_start = x - around - reach
+    let y_start = y - 2 - reach
+    let z_start = z - around - reach
+    let across = 2 * (around + reach)
+    let covered = false
+    for px in x_start..=(x_start + across) {
+        for pz in z_start..=(z_start + across) {
+            if y_start <= d.area.top(H_OCEAN_WG, px, pz) {
+                covered = true
+            }
+        }
+    }
+    if !covered {
+        return
+    }
+
+    let count = size.to_u32().to_u64()
+    let cx: Vec<f64> = Vec.with_capacity(count)
+    let cy: Vec<f64> = Vec.with_capacity(count)
+    let cz: Vec<f64> = Vec.with_capacity(count)
+    let radius: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..size {
+        let along = (i.to_f32() / size.to_f32()).to_f64()
+        let wide = d.rand.double() * size.to_f64() / 16.0
+        let angle = PI * (i.to_f32() / size.to_f32())
+        radius.push(((table_sin(f.sin, angle).to_f64() + 1.0) * wide + 1.0) / 2.0)
+        cx.push(x1 + along * (x2 - x1))
+        cy.push(y1 + along * (y2 - y1))
+        cz.push(z1 + along * (z2 - z1))
+    }
+    // Spheres inside another one are dropped.
+    let length = std.f64.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1) + (z2 - z1) * (z2 - z1))
+    let gap = length / size.to_f64()
+    let widest = 0.0
+    for r in radius {
+        widest = std.num.max(widest, r)
+    }
+    for i in 0..count - 1 {
+        let mine = radius[i]
+        if mine <= 0.0 {
+            continue
+        }
+        for j in (i + 1)..count {
+            let other = radius[j]
+            if other <= 0.0 {
+                continue
+            }
+            let apart = (j - i).to_f64() * gap
+            let bigger = mine - other
+            if bigger * bigger > apart * apart {
+                if bigger <= 0.0 {
+                    radius[i] = -1.0
+                    break
+                }
+                radius[j] = -1.0
+            }
+            if apart > widest {
+                break
+            }
+        }
+    }
+
+    let side = (across + 1).to_u32().to_u64()
+    // Lowest and highest y of each column the spheres cover.
+    let low = Vec.filled<i32>(side * side, HEIGHT)
+    let high = Vec.filled<i32>(side * side, MIN_Y - 1)
+    for i in 0..count {
+        let r = radius[i]
+        if r < 0.0 {
+            continue
+        }
+        let px0 = std.num.max((cx[i] - r).floor().to_i32(), x_start)
+        let px1 = std.num.clamp((cx[i] + r).floor().to_i32(), px0, x_start + across)
+        let pz0 = std.num.max((cz[i] - r).floor().to_i32(), z_start)
+        let pz1 = std.num.clamp((cz[i] + r).floor().to_i32(), pz0, z_start + across)
+        for px in px0..=px1 {
+            let away_x = px.to_f64() + 0.5 - cx[i]
+            for pz in pz0..=pz1 {
+                let away_z = pz.to_f64() + 0.5 - cz[i]
+                let left = r * r - away_x * away_x
+                if !(left > 0.0) || !(left - away_z * away_z > 0.0) {
+                    continue
+                }
+                let half = std.f64.sqrt(left - away_z * away_z)
+                let bottom = std.num.max((cy[i] - 0.5 - half).floor().to_i32() + 1, MIN_Y)
+                let top = std.num.min((cy[i] - 0.5 + half).ceil().to_i32() - 1, MIN_Y + HEIGHT - 1)
+                if bottom > top || px - x_start > across || pz - z_start > across {
+                    continue
+                }
+                let at = (px - x_start).to_u32().to_u64() * side + (pz - z_start).to_u32().to_u64()
+                low[at] = std.num.min(low[at], bottom)
+                high[at] = std.num.max(high[at], top)
+            }
+        }
+    }
+    for gx in 0..=across {
+        for gz in 0..=across {
+            let at = gx.to_u32().to_u64() * side + gz.to_u32().to_u64()
+            for py in low[at]..=high[at] {
+                f.ore_block(mut d, ore, x_start + gx, py, z_start + gz)
+            }
+        }
+    }
+}
+
+fn Features.disk(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let radius = std.num.clamp(f.int_get(f.disks[at].radius, mut d.rand), 0, 16)
+    let top = y + f.disks[at].half_height
+    let bottom = y - f.disks[at].half_height - 1
+    for dx in -radius..=radius {
+        for dz in -radius..=radius {
+            if dx * dx + dz * dz > radius * radius {
+                continue
+            }
+            let py = top
+            while py > bottom {
+                if f.holds(d.area, f.disks[at].target, x + dx, py, z + dz) {
+                    if f.provide_state(mut d, f.disks[at].provider, x + dx, py, z + dz) is .Some(state) {
+                        d.area.set(f.palette, x + dx, py, z + dz, state)
+                    }
+                }
+                py -= 1
+            }
+        }
+    }
+}
+
+fn Features.spring(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let above = d.area.get(f.palette, x, y + 1, z)
+    let below = d.area.get(f.palette, x, y - 1, z)
+    let here = d.area.get(f.palette, x, y, z)
+    let block = f.palette.block
+    if !f.springs[at].valid[block[above.to_u64()].to_u64()] {
+        return
+    }
+    if f.springs[at].needs_below && !f.springs[at].valid[block[below.to_u64()].to_u64()] {
+        return
+    }
+    if !f.palette.is_air(here) && !f.springs[at].valid[block[here.to_u64()].to_u64()] {
+        return
+    }
+    let sides: [u16; 5] = [
+        d.area.get(f.palette, x - 1, y, z),
+        d.area.get(f.palette, x + 1, y, z),
+        d.area.get(f.palette, x, y, z - 1),
+        d.area.get(f.palette, x, y, z + 1),
+        below,
+    ]
+    let rocks: i32 = 0
+    let holes: i32 = 0
+    for i in 0..5u64 {
+        if f.springs[at].valid[block[sides[i].to_u64()].to_u64()] {
+            rocks += 1
+        }
+        if f.palette.is_air(sides[i]) {
+            holes += 1
+        }
+    }
+    if rocks == f.springs[at].rocks && holes == f.springs[at].holes {
+        d.area.set(f.palette, x, y, z, f.springs[at].state)
+    }
+}
+
+fn Features.wet_or_air(f: Features, state: u16) -> bool {
+    f.palette.is(state, "water") || f.palette.is(state, "air")
+}
+
+fn Features.magma(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    if !f.palette.is(d.area.get(f.palette, x, y, z), "water") {
+        return
+    }
+    let floor = y
+    for _ in 1..f.magmas[at].search {
+        if !f.palette.is(d.area.get(f.palette, x, floor, z), "water") {
+            break
+        }
+        floor -= 1
+    }
+    if f.palette.is(d.area.get(f.palette, x, floor, z), "water") {
+        return
+    }
+    let radius = f.magmas[at].radius
+    let chance = f.magmas[at].chance
+    let magma = f.palette.ids.lookup("magma_block") ?? 0
+    for dz in -radius..=radius {
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                if d.rand.float() >= chance {
+                    continue
+                }
+                let px = x + dx
+                let py = floor + dy
+                let pz = z + dz
+                if f.wet_or_air(d.area.get(f.palette, px, py, pz)) || f.wet_or_air(d.area.get(f.palette, px, py - 1, pz)) {
+                    continue
+                }
+                if f.wet_or_air(d.area.get(f.palette, px - 1, py, pz)) || f.wet_or_air(d.area.get(f.palette, px + 1, py, pz))
+                    || f.wet_or_air(d.area.get(f.palette, px, py, pz - 1)) || f.wet_or_air(d.area.get(f.palette, px, py, pz + 1)) {
+                    continue
+                }
+                d.area.set(f.palette, px, py, pz, f.palette.blocks[magma.to_u64()].default)
+            }
+        }
+    }
+}

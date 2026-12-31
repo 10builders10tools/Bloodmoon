@@ -419,6 +419,8 @@ struct Chunk {
     below: i32 = 0
     fluid: i32 = 0
     biome: i32 = -1
+    // The carvers run the rules without ore veins.
+    no_ore: bool = false
 }
 
 const VEIN_MIN_Y: i32 = -60
@@ -672,7 +674,7 @@ fn Surface.apply(s: Surface, r: Router, mut c: Chunk, at: u64) -> Option<u16> {
     let kind = s.rules[at].kind
     if kind == R_BLOCK { return .Some(s.rules[at].state) }
     if kind == R_BADLANDS { return .Some(s.band(c.x, c.y, c.z)) }
-    if kind == R_ORE_VEIN { return s.ore(r, mut c, at) }
+    if kind == R_ORE_VEIN { return if c.no_ore { .None } else { s.ore(r, mut c, at) } }
     if kind == R_CONDITION {
         if s.test(r, mut c, s.rules[at].condition) {
             return s.apply(r, mut c, s.rules[at].kids[0])
@@ -774,6 +776,17 @@ fn Surface.iceberg(s: Surface, mut c: Chunk, mut blocks: Vec<u16>, biome: u8, x:
     }
 }
 
+// What the rules keep per column.
+fn Surface.start_column(s: Surface, mut c: Chunk, x: i32, z: i32) {
+    c.x = x
+    c.z = z
+    let random = s.base.split_pos(x, 0, z)
+    let noise = s.sample(s.surface_noise, x.to_f64(), z.to_f64()).to_f64()
+    c.run_depth = (noise * 2.75 + 3.0 + random.next_f64() * 0.25).to_i32()
+    c.has_secondary = false
+    c.has_surface = false
+}
+
 /// The surface stage: applies the material rules to the noise stage blocks of one chunk.
 pub fn Router.build_surface(r: Router, s: Surface, tree: BiomeTree, chunk_x: i32, chunk_z: i32, mut blocks: Vec<u16>) {
     let around: Vec<Vec<u8>> = []
@@ -837,13 +850,7 @@ pub fn Router.build_surface_around(r: Router, s: Surface, move around: Vec<Vec<u
             }
             let top = height_of(c, x, z)
 
-            c.x = x
-            c.z = z
-            let random = s.base.split_pos(x, 0, z)
-            let noise = s.sample(s.surface_noise, x.to_f64(), z.to_f64()).to_f64()
-            c.run_depth = (noise * 2.75 + 3.0 + random.next_f64() * 0.25).to_i32()
-            c.has_secondary = false
-            c.has_surface = false
+            s.start_column(mut c, x, z)
 
             let above: i32 = 0
             let lowest = std.i32.MAX

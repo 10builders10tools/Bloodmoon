@@ -1,0 +1,152 @@
+namespace worldgen
+
+// Single blocks, block columns and the rules for where a plant survives.
+
+// Block tags the survival rules read, loaded with the features.
+const PLANT_TAGS: [str; 6] = [
+    "supports_sugar_cane", "supports_sugar_cane_adjacently", "supports_cactus", "supports_dry_vegetation",
+    "overrides_mushroom_light_requirement", "supports_vegetation",
+]
+
+const DOUBLE_PLANTS: [str; 9] = [
+    "tall_grass", "large_fern", "tall_seagrass", "small_dripleaf", "sunflower", "lilac", "rose_bush", "peony",
+    "pitcher_plant",
+]
+
+fn Features.tagged(f: Features, state: u16, tag: str) -> bool {
+    let .Some(at) = f.palette.tag_names.lookup(tag) else {
+        return false
+    }
+    f.palette.in_tag(state, at)
+}
+
+// `can_place_at` of the block behaviours the overworld features use.
+fn Features.survives(f: Features, area: Area, state: u16, x: i32, y: i32, z: i32) -> bool {
+    let p = f.palette
+    let name = p.names[p.block[state.to_u64()].to_u64()].clone()
+    let below = area.get(p, x, y - 1, z)
+    let offsets: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)]
+    if name == "sugar_cane" {
+        if p.is(below, "sugar_cane") {
+            return true
+        }
+        if !f.tagged(below, "supports_sugar_cane") {
+            return false
+        }
+        for i in 0..4u64 {
+            let side = area.get(p, x + offsets[i].0, y - 1, z + offsets[i].1)
+            // Water in a block counts as the block being next to water.
+            if (p.fluid[side.to_u64()] & (FLUID_WATER | FLUID_FLOWING_WATER)) != 0 || f.tagged(side, "supports_sugar_cane_adjacently") {
+                return true
+            }
+        }
+        return false
+    }
+    if name == "cactus" {
+        for i in 0..4u64 {
+            let side = area.get(p, x + offsets[i].0, y, z + offsets[i].1)
+            if p.has(side, FLAG_SOLID) || (p.fluid[side.to_u64()] & (FLUID_LAVA | FLUID_FLOWING_LAVA)) != 0 {
+                return false
+            }
+        }
+        let above = area.get(p, x, y + 1, z)
+        return (p.is(below, "cactus") || f.tagged(below, "supports_cactus")) && !p.has(above, FLAG_LIQUID)
+    }
+    if name == "cactus_flower" {
+        return p.is(below, "cactus") || p.is(below, "farmland") || p.sturdy(below, 1)
+    }
+    if name == "dead_bush" || name == "short_dry_grass" || name == "tall_dry_grass" {
+        return f.tagged(below, "supports_dry_vegetation")
+    }
+    if name == "brown_mushroom" || name == "red_mushroom" {
+        // shortcut: the light below 13 test is left out; decoration runs before light.
+        return f.tagged(below, "overrides_mushroom_light_requirement") || p.has(below, FLAG_FULL_CUBE)
+    }
+    if name == "leaf_litter" {
+        return p.sturdy(below, 1)
+    }
+    if name == "lily_pad" {
+        let water = (p.fluid[below.to_u64()] & FLUID_WATER) != 0 || p.is(below, "ice")
+        return water && p.fluid[area.get(p, x, y, z).to_u64()] == FLUID_NONE
+    }
+    if name == "seagrass" || name == "tall_seagrass" {
+        return p.sturdy(below, 1) && !p.is(below, "magma_block")
+    }
+    if name == "pumpkin" || name == "melon" || name == "moss_block" {
+        return true
+    }
+    f.tagged(below, "supports_vegetation")
+}
+
+fn Features.simple_block(f: Features, mut d: Deco, provider: u64, x: i32, y: i32, z: i32) {
+    let .Some(state) = f.provide_state(mut d, provider, x, y, z) else {
+        return
+    }
+    if !f.survives(d.area, state, x, y, z) {
+        return
+    }
+    let name = f.palette.names[f.palette.block[state.to_u64()].to_u64()].clone()
+    if is_double(name) {
+        let above = d.area.get(f.palette, x, y + 1, z)
+        // Tall seagrass stands in water, the others in air.
+        let wet = name == "tall_seagrass"
+        if !f.palette.is_air(above) && (wet != f.wet(above) || !f.palette.has(above, FLAG_REPLACEABLE)) {
+            return
+        }
+        d.area.set(f.palette, x, y, z, f.palette.with(state, "half", "lower"))
+        d.area.set(f.palette, x, y + 1, z, f.palette.with(state, "half", "upper"))
+        return
+    }
+    d.area.set(f.palette, x, y, z, state)
+}
+
+fn Features.column(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let heights: Vec<i32> = []
+    let total: i32 = 0
+    for i in 0..f.columns[at].heights.len() {
+        let h = std.num.clamp(f.int_get(f.columns[at].heights[i], mut d.rand), 0, HEIGHT)
+        heights.push(h)
+        total += h
+    }
+    if total == 0 {
+        return
+    }
+    let step = f.columns[at].step
+    for length in 0..total {
+        if !f.holds(d.area, f.columns[at].allowed, x, y + step * (length + 1), z) {
+            // Cut what does not fit, from the base when the tip matters.
+            let over = total - length
+            let keep_tip = f.columns[at].keep_tip
+            let count = heights.len()
+            for n in 0..count {
+                let i = if keep_tip { n } else { count - 1 - n }
+                let cut = std.num.min(over, heights[i])
+                heights[i] = heights[i] - cut
+                over -= cut
+            }
+            break
+        }
+    }
+    let py = y
+    for i in 0..heights.len() {
+        for _ in 0..heights[i] {
+            if f.provide_state(mut d, f.columns[at].providers[i], x, py, z) is .Some(state) {
+                d.area.set(f.palette, x, py, z, state)
+            }
+            py += step
+        }
+    }
+}
+
+fn Features.wet(f: Features, state: u16) -> bool {
+    (f.palette.fluid[state.to_u64()] & (FLUID_WATER | FLUID_FLOWING_WATER)) != 0
+}
+
+fn is_double(name: str) -> bool {
+    for i in 0..9u64 {
+        if DOUBLE_PLANTS[i] == name {
+            return true
+        }
+    }
+    false
+}
