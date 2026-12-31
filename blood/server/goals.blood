@@ -14,7 +14,7 @@ const HEAD_MOST: f32 = 75.0
 const STUCK_EVERY: i32 = 100
 
 @derive(Copy, Eq)
-pub enum Goal { Float, Attack, Stroll, LookAtPlayer, LookAround }
+pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Stroll, LookAtPlayer, LookAround }
 
 @derive(Copy)
 struct Rule {
@@ -34,6 +34,8 @@ pub struct Prey {
     sneaking: bool,
     /// In survival.
     attackable: bool,
+    /// Bit k: what they hold in a hand draws kind k.
+    tempts: u8,
 }
 
 /// A mob's hit on a player.
@@ -45,6 +47,7 @@ pub struct Bite {
     damage: f32,
     x: f64,
     z: f64,
+    arrow: bool,
 }
 
 pub struct Brain {
@@ -63,6 +66,18 @@ pub struct Brain {
     hit_wait: i32,
     pathed: (f64, f64, f64),
     raised: i32,
+    /// The bow: ticks in sight (below 0 out of sight), ticks of strafing (-1 for none), its
+    /// direction, ticks drawn (-1 not drawing), until the next draw, and this tick's sidestep.
+    seen: i32,
+    strafed: i32,
+    strafe_back: bool,
+    strafe_right: bool,
+    draw: i32,
+    draw_wait: i32,
+    strafe: (f64, f64),
+    /// Ticks left of running from what hurt it, and until it can be tempted again.
+    panic: i32,
+    calm: i32,
     rules: Vec<Rule>,
     /// Bit i: rule i is running.
     running: u32,
@@ -97,15 +112,23 @@ pub fn Brain.new(kind: Kind) -> Brain {
             Rule { priority: 3, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 7, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 8, flags: LOOK_FLAG, goal: .LookAtPlayer },
             Rule { priority: 8, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
         ]
+    } else if kind == .Skeleton {
+        [
+            Rule { priority: 3, flags: MOVE_FLAG, goal: .FleeSun }, Rule { priority: 4, flags: MOVE_FLAG | LOOK_FLAG, goal: .Bow },
+            Rule { priority: 5, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 6, flags: LOOK_FLAG, goal: .LookAtPlayer },
+            Rule { priority: 6, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
+        ]
     } else {
         [
-            Rule { priority: 0, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 5, flags: MOVE_FLAG, goal: .Stroll },
+            Rule { priority: 0, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 1, flags: MOVE_FLAG, goal: .Panic },
+            Rule { priority: if kind == .Pig { 4 } else { 3 }, flags: MOVE_FLAG | LOOK_FLAG, goal: .Tempt },
+            Rule { priority: 5, flags: MOVE_FLAG, goal: .Stroll },
             Rule { priority: 6, flags: LOOK_FLAG, goal: .LookAtPlayer }, Rule { priority: 7, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
         ]
     }
     Brain {
         hurt_by: -1, hurt_at: 0, answered: 0, target: -1, unseen: 0, memory: 0, asked: -20, path_wait: 0, hit_wait: 0,
-        pathed: (0.0, 0.0, 0.0), raised: 0, rules, running: 0, ticks: 0, path: [], next: 0, goal: (0, 0, 0), pace: 0.0, moving: 0, wanted: (0.0, 0.0, 0.0), jump: false,
+        pathed: (0.0, 0.0, 0.0), raised: 0, seen: 0, strafed: -1, strafe_back: false, strafe_right: false, draw: -1, draw_wait: -1, strafe: (0.0, 0.0), panic: 0, calm: 0, rules, running: 0, ticks: 0, path: [], next: 0, goal: (0, 0, 0), pace: 0.0, moving: 0, wanted: (0.0, 0.0, 0.0), jump: false,
         jump_delay: 0, look: (0.0, 0.0, 0.0), look_ticks: 0, watched: -1, look_time: 0, around: (0.0, 0.0), stuck_ticks: 0,
         stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0,
     }
@@ -130,7 +153,7 @@ fn Brain.look_at(mut b: Brain, x: f64, y: f64, z: f64) {
 
 fn follow_range(kind: Kind) -> f32 { if kind == .Zombie { 35.0 } else { 16.0 } }
 
-fn range_of(kind: Kind) -> f64 { if kind == .Zombie { 8.0 } else { 6.0 } }
+fn range_of(kind: Kind) -> f64 { if kind.monster() { 8.0 } else { 6.0 } }
 
 fn player_in(players: Vec<Prey>, entity: i64) -> Option<Prey> {
     for p in players { if p.entity == entity { return .Some(p) } }
@@ -214,6 +237,63 @@ const ATTACK_REACH: f64 = 0.828
 const SEEN_MEMORY: i32 = 30
 const HURT_MEMORY: i32 = 150
 
+/// How fast each animal flees and follows food, and how near it comes.
+fn panic_pace(kind: Kind) -> f64 { if kind == .Cow { 2.0 } else if kind == .Chicken { 1.4 } else { 1.25 } }
+
+fn tempt_pace(kind: Kind) -> f64 { if kind == .Pig { 1.2 } else if kind == .Cow { 1.25 } else if kind == .Sheep { 1.1 } else { 1.0 } }
+
+const TEMPT_RANGE: f64 = 10.0
+const TEMPT_STOP: f64 = 2.5
+/// Selector ticks it ignores food after giving up.
+const CALM_TICKS: i32 = 50
+
+/// The kinds the two items draw, as bits.
+pub fn tempting(data: bloodmoon_data.Data, menus: inventory.Items, main: inventory.Stack, off: inventory.Stack) -> u8 {
+    let bits = 0u8
+    for held in [main.dup(), off.dup()] {
+        if held.is_empty() { continue }
+        if tagged(data, "item", "minecraft:pig_food", held.item) || menus.list[held.item].name == "carrot_on_a_stick" { bits = bits | tempt_bit(.Pig) }
+        if tagged(data, "item", "minecraft:cow_food", held.item) { bits = bits | tempt_bit(.Cow) }
+        if tagged(data, "item", "minecraft:sheep_food", held.item) { bits = bits | tempt_bit(.Sheep) }
+        if tagged(data, "item", "minecraft:chicken_food", held.item) { bits = bits | tempt_bit(.Chicken) }
+    }
+    bits
+}
+
+fn tempt_bit(kind: Kind) -> u8 {
+    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0 }
+}
+
+/// The nearest player in range holding what draws this mob.
+fn tempter(m: Mob, players: Vec<Prey>) -> Option<Prey> {
+    let best: Option<Prey> = .None
+    let nearest = TEMPT_RANGE
+    for p in players {
+        let d = distance_to(m, p.x, p.y, p.z)
+        if (p.tempts & tempt_bit(m.kind)) != 0 && d <= nearest {
+            nearest = d
+            best = .Some(p)
+        }
+    }
+    best
+}
+
+/// The nearest water around the feet, by steps, as vanilla's `lookForWater`.
+fn World.water_near(w: World, m: Mob) -> Option<(i32, i32, i32)> {
+    let (x, y, z) = (m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32())
+    if !w.data.shape_lists[w.data.states[(w.block(x, y, z) ?? 0).to_u64()].collision.to_u64()].is_empty() { return .None }
+    for steps in 0i32..12 {
+        for dx in -5i32..6 {
+            for dz in -5i32..6 {
+                for dy in -1i32..2 {
+                    if apart(dx, 0) + apart(dy, 0) + apart(dz, 0) == steps && w.fluid(x + dx, y + dy, z + dz) == WATER { return .Some((x + dx, y + dy, z + dz)) }
+                }
+            }
+        }
+    }
+    .None
+}
+
 /// The hunted player, while there is one to hunt.
 fn quarry(m: Mob, players: Vec<Prey>) -> Option<Prey> {
     let .Some(p) = player_in(players, m.brain.target) else { return .None }
@@ -282,27 +362,116 @@ fn World.attack_tick(mut w: World, mut m: Mob, players: Vec<Prey>) {
         let body = std.bytes.Bytes.new()
         vascular.Animate { entity_id: m.entity.to_i32(), action: 0 }.encode_out_play_animate(mut body)
         m.news.push(move body)
-        w.bites.push(Bite { mob: m.entity, name: "entity.minecraft.${m.kind.name()}", target: p.entity, damage: ZOMBIE_DAMAGE, x: m.x, z: m.z })
+        w.bites.push(Bite { mob: m.entity, name: "entity.minecraft.${m.kind.name()}", target: p.entity, damage: ZOMBIE_DAMAGE, x: m.x, z: m.z, arrow: false })
     }
     m.brain.raised += 1
     m.aggressive = m.brain.raised >= 5 && m.brain.hit_wait < ATTACK_EVERY / 2
 }
 
+/// How near a skeleton stops to shoot, how long it draws, and waits after a shot.
+const BOW_RANGE: f64 = 15.0
+const DRAW_TICKS: i32 = 20
+const DRAW_EVERY: i32 = 40
+
+/// Vanilla's `RangedBowAttackGoal.tick`: in range and sight it stands, sidesteps and shoots.
+fn World.bow_tick(mut w: World, mut m: Mob, players: Vec<Prey>) {
+    let .Some(p) = quarry(m, players) else { return }
+    let far = distance_to(m, p.x, p.y, p.z)
+    let sees = w.sees_player(m, p)
+    if sees != (m.brain.seen > 0) { m.brain.seen = 0 }
+    m.brain.seen += if sees { 1 } else { -1 }
+    if far <= BOW_RANGE && m.brain.seen >= 20 {
+        m.brain.stop()
+        m.brain.strafed += 1
+    } else {
+        let _ = w.walk_to(mut m, block_of(p), 1.0)
+        m.brain.strafed = -1
+    }
+    if m.brain.strafed >= 20 {
+        if w.herd.chance() < 0.3 { m.brain.strafe_right = !m.brain.strafe_right }
+        if w.herd.chance() < 0.3 { m.brain.strafe_back = !m.brain.strafe_back }
+        m.brain.strafed = 0
+    }
+    if m.brain.strafed > -1 {
+        if far > BOW_RANGE * 0.866 { m.brain.strafe_back = false } else if far < BOW_RANGE * 0.5 { m.brain.strafe_back = true }
+        m.brain.strafe = (if m.brain.strafe_back { -0.5 } else { 0.5 }, if m.brain.strafe_right { 0.5 } else { -0.5 })
+        m.yaw = turned(m.yaw, facing(p.x - m.x, p.z - m.z), 30.0)
+    }
+    m.brain.look_at(p.x, p.eye, p.z)
+    if m.brain.draw >= 0 {
+        m.brain.draw += 1
+        if !sees && m.brain.seen < -60 {
+            m.brain.draw = -1
+        } else if sees && m.brain.draw >= DRAW_TICKS {
+            m.brain.draw = -1
+            m.brain.draw_wait = DRAW_EVERY
+            w.shoot(m, p)
+        }
+    } else {
+        m.brain.draw_wait -= 1
+        if m.brain.draw_wait <= 0 && m.brain.seen >= -60 { m.brain.draw = 0 }
+    }
+}
+
+/// Ten places around for one out of the sky's light.
+fn World.shade_near(mut w: World, m: Mob) -> Option<(i32, i32, i32)> {
+    for _ in 0..10 {
+        let x = m.x.floor().to_i32() + w.herd.below(20).to_i64().to_i32() - 10
+        let y = m.y.floor().to_i32() + w.herd.below(6).to_i64().to_i32() - 3
+        let z = m.z.floor().to_i32() + w.herd.below(20).to_i64().to_i32() - 10
+        if (w.light.light(solar.SKY, x, y, z) ?? 15) < 15 && malus(m.kind, w.path_at(x, y, z)) == 0.0
+            && w.has_flag(w.block(x, y - 1, z) ?? 0, bloodmoon_data.FLAG_SOLID) { return .Some((x, y, z)) }
+    }
+    .None
+}
+
 /// Ends what a goal had going.
 fn give_up(mut m: Mob, goal: Goal) {
-    if goal == .Stroll || goal == .Attack { m.brain.stop() }
-    if goal == .Attack { m.aggressive = false }
+    if goal == .Stroll || goal == .Attack || goal == .Panic || goal == .Tempt || goal == .FleeSun || goal == .Bow { m.brain.stop() }
+    if goal == .Tempt { m.brain.calm = CALM_TICKS }
+    if goal == .Attack || goal == .Bow { m.aggressive = false }
+    if goal == .Bow {
+        m.brain.seen = 0
+        m.brain.draw = -1
+        m.brain.draw_wait = -1
+        m.brain.strafed = -1
+    }
 }
 
 fn World.can_start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) -> bool {
     match goal {
         .Float => w.swimming(m),
+        .Panic => {
+            if m.brain.panic == 0 { return false }
+            let water: Option<(i32, i32, i32)> = if m.fire > 0 { w.water_near(m) } else { .None }
+            let to: Option<(i32, i32, i32)> = if water is .Some(at) { .Some(at) } else { w.random_spot(m, 5, 4, false) }
+            let .Some(spot) = to else { return false }
+            m.brain.goal = spot
+            m.brain.path.clear()
+            true
+        }
+        .Tempt => {
+            if m.brain.calm > 0 {
+                m.brain.calm -= 1
+                return false
+            }
+            tempter(m, players) is .Some(_)
+        }
         .Attack => {
             if m.brain.ticks - m.brain.asked < ATTACK_EVERY.to_i64() { return false }
             m.brain.asked = m.brain.ticks
             let .Some(p) = quarry(m, players) else { return false }
             w.walk_to(mut m, block_of(p), 1.0) || in_melee(m, p)
         }
+        .FleeSun => {
+            if m.fire <= 0 || m.brain.target >= 0 || w.pulse.time % DAY_TICKS >= DUSK { return false }
+            if (w.light.light(solar.SKY, m.x.floor().to_i32(), (m.y + m.eyes).floor().to_i32(), m.z.floor().to_i32()) ?? 0) < 15 { return false }
+            let .Some(to) = w.shade_near(m) else { return false }
+            m.brain.goal = to
+            m.brain.path.clear()
+            true
+        }
+        .Bow => quarry(m, players) is .Some(_),
         .Stroll => {
             // Asked every other tick, so half of vanilla's one in 120.
             if m.idle >= 100 || w.herd.below(60) != 0 { return false }
@@ -342,6 +511,18 @@ fn World.start(mut w: World, mut m: Mob, goal: Goal) {
             m.brain.pathed = (0.0, 0.0, 0.0)
             m.brain.raised = 0
         }
+        .Tempt => {}
+        .Bow => m.aggressive = true,
+        .FleeSun => {
+            let to = m.brain.goal
+            m.brain.path.clear()
+            let _ = w.walk_to(mut m, to, 1.0)
+        }
+        .Panic => {
+            let to = m.brain.goal
+            m.brain.path.clear()
+            let _ = w.walk_to(mut m, to, panic_pace(m.kind))
+        }
         .Stroll => {
             let to = m.brain.goal
             m.brain.path.clear()
@@ -359,8 +540,12 @@ fn World.start(mut w: World, mut m: Mob, goal: Goal) {
 fn keeps_on(m: Mob, goal: Goal, players: Vec<Prey>, swimming: bool) -> bool {
     match goal {
         .Float => swimming,
+        .Panic => m.brain.walking(),
+        .Tempt => tempter(m, players) is .Some(_),
         .Attack => quarry(m, players) is .Some(_) && m.brain.walking(),
         .Stroll => m.brain.walking(),
+        .FleeSun => m.brain.walking(),
+        .Bow => quarry(m, players) is .Some(_) || m.brain.walking(),
         .LookAtPlayer => {
             let .Some(p) = player_in(players, m.brain.watched) else { return false }
             distance_to(m, p.x, p.y, p.z) <= range_of(m.kind) && m.brain.look_time > 0
@@ -373,7 +558,16 @@ fn World.pursue(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
     match goal {
         .Float => if w.herd.chance() < 0.8 { m.brain.jump = true }
         .Attack => w.attack_tick(mut m, players),
+        .Panic => {}
+        .Tempt => {
+            if tempter(m, players) is .Some(p) {
+                m.brain.look_at(p.x, p.eye, p.z)
+                if distance_to(m, p.x, p.y, p.z) < TEMPT_STOP { m.brain.stop() } else { let _ = w.walk_to(mut m, block_of(p), tempt_pace(m.kind)) }
+            }
+        }
         .Stroll => {}
+        .FleeSun => {}
+        .Bow => w.bow_tick(mut m, players),
         .LookAtPlayer => {
             if player_in(players, m.brain.watched) is .Some(p) {
                 m.brain.look_at(p.x, p.eye, p.z)
@@ -423,7 +617,7 @@ fn World.select(mut w: World, mut m: Mob, players: Vec<Prey>) {
     }
     for i in 0..m.brain.rules.len() {
         let goal = m.brain.rules[i].goal
-        let always = goal == .Float || goal == .Attack || goal == .LookAround
+        let always = goal == .Float || goal == .Attack || goal == .Bow || goal == .LookAround
         if (m.brain.running & (1u32 << i.to_u32())) != 0 && (full || always) { w.pursue(mut m, goal, players) }
     }
 }
@@ -541,6 +735,7 @@ fn turn_head(mut m: Mob) {
 pub fn World.think(mut w: World, mut m: Mob, players: Vec<Prey>) -> (f64, bool) {
     m.brain.ticks += 1
     m.brain.jump = false
+    m.brain.strafe = (0.0, 0.0)
     w.select(mut m, players)
     w.follow(mut m)
     let drive = w.steer(mut m)

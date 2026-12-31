@@ -1,0 +1,83 @@
+/// Mobs and players pushing each other apart, as vanilla's `pushEntities`.
+namespace server
+
+/// Cells this wide hold every neighbour of a mob in the nine around its own.
+const PUSH_CELL: f64 = 2.0
+const PUSH_STRENGTH: f64 = 0.05
+/// Vanilla's `max_entity_cramming`, its damage and one chance in how many a tick.
+const CRAMMING: u64 = 24
+const CRAMMING_DAMAGE: f32 = 6.0
+const CRAMMING_ODDS: u64 = 4
+
+@derive(Copy)
+struct Body {
+    /// The mob, -1 for a player, who moves themself.
+    mob: i64,
+    x: f64,
+    y: f64,
+    z: f64,
+    width: f64,
+    height: f64,
+}
+
+fn cell_of(x: f64, z: f64) -> i64 {
+    let a = (x / PUSH_CELL).floor().to_i32().to_i64()
+    let b = (z / PUSH_CELL).floor().to_i32().to_i64()
+    (a << 32) ^ (b & 0xffffffff)
+}
+
+/// What `pushEntities` does to the mobs near players, on their speed for the next tick.
+fn World.push_mobs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey>) {
+    let bodies: Vec<Body> = []
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(m) && m.alive() && near_any((chunk_of(m.x), chunk_of(m.z)), centers) {
+            bodies.push(Body { mob: id, x: m.x, y: m.y, z: m.z, width: m.width, height: m.height })
+        }
+    }
+    let mobs = bodies.len()
+    for p in players {
+        bodies.push(Body { mob: -1, x: p.x, y: p.y, z: p.z, width: 2.0 * HALF_WIDTH, height: if p.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING } })
+    }
+    let cells: Map<i64, Vec<u32>> = Map.new()
+    for i in 0..bodies.len() {
+        let key = cell_of(bodies[i].x, bodies[i].z)
+        let list = cells.remove(key) ?? []
+        list.push(i.to_u32())
+        cells.insert(key, move list)
+    }
+    for i in 0..mobs {
+        let a = bodies[i]
+        let px = 0.0
+        let pz = 0.0
+        let touching = 0u64
+        for dx in -1i32..2 {
+            for dz in -1i32..2 {
+                let key = cell_of(a.x + dx.to_f64() * PUSH_CELL, a.z + dz.to_f64() * PUSH_CELL)
+                if cells.get_view(key) is .Some(list) {
+                    for other in list {
+                        let b = bodies[other.to_u64()]
+                        let reach = (a.width + b.width) / 2.0
+                        if other.to_u64() == i || std.f64.abs(b.x - a.x) >= reach || std.f64.abs(b.z - a.z) >= reach
+                            || a.y >= b.y + b.height || b.y >= a.y + a.height { continue }
+                        touching += 1
+                        let (x, z) = (b.x - a.x, b.z - a.z)
+                        let apart = std.num.max(std.f64.abs(x), std.f64.abs(z))
+                        if apart < 0.01 { continue }
+                        let root = std.f64.sqrt(apart)
+                        // Once in its own tick and once in the other's.
+                        let strength = 2.0 * PUSH_STRENGTH * std.num.min(1.0 / root, 1.0) / root
+                        px -= x * strength
+                        pz -= z * strength
+                    }
+                }
+            }
+        }
+        let crammed = touching >= CRAMMING && w.herd.below(CRAMMING_ODDS) == 0
+        if px == 0.0 && pz == 0.0 && !crammed { continue }
+        let .Some(m) = w.herd.mobs.remove(a.mob) else { continue }
+        m.vx += px
+        m.vz += pz
+        if crammed { let _ = m.hurt_by(mut w, .Cramming, CRAMMING_DAMAGE, .None) }
+        w.herd.mobs.insert(a.mob, move m)
+    }
+}

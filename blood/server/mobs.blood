@@ -24,6 +24,8 @@ const DATA_HEALTH: u8 = 9
 const DATA_WOOL: u8 = 18
 const TYPE_FLOAT: u64 = 3
 const DATA_MOB_FLAGS: u8 = 15
+const DATA_LIVING_FLAGS: u8 = 8
+const FLAG_USING_ITEM: u8 = 1
 const FLAG_AGGRESSIVE: u8 = 4
 const DAY_TICKS: u64 = 24000
 /// Vanilla's `monsters_burn` is off between these times of day.
@@ -33,27 +35,27 @@ const DAWN: u64 = 23460
 const EGG_TIME: i32 = 6000
 
 @derive(Copy, Eq)
-pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie }
+pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton }
 
 pub fn Kind.name(k: Kind) -> str {
-    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie" }
+    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton" }
 }
 
 pub fn kind_named(name: str) -> Option<Kind> {
     if name == "pig" { .Some(.Pig) } else if name == "cow" { .Some(.Cow) } else if name == "sheep" { .Some(.Sheep) }
-    else if name == "chicken" { .Some(.Chicken) } else if name == "zombie" { .Some(.Zombie) } else { .None }
+    else if name == "chicken" { .Some(.Chicken) } else if name == "zombie" { .Some(.Zombie) } else if name == "skeleton" { .Some(.Skeleton) } else { .None }
 }
 
 /// Vanilla's `createAttributes`: health and walking speed.
 pub fn Kind.health(k: Kind) -> f32 {
-    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0 }
+    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0 }
 }
 
 pub fn Kind.speed(k: Kind) -> f64 {
-    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23 }
+    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25 }
 }
 
-pub fn Kind.monster(k: Kind) -> bool { k == .Zombie }
+pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton }
 
 fn Kind.armor(k: Kind) -> f32 { if k == .Zombie { 2.0 } else { 0.0 } }
 
@@ -95,8 +97,8 @@ pub struct Mob {
     egg: i32,
     /// Raising its arms to strike.
     aggressive: bool,
-    /// Burning and aggressive as the clients were told.
-    shown: (bool, bool),
+    /// The pose as the clients were told it, see `look`.
+    shown: u8,
     /// Ticks nothing happened near it.
     idle: i32,
     /// On disk as it is now.
@@ -110,10 +112,11 @@ pub struct Mob {
 
 pub struct Herd {
     mobs: Map<i64, Mob>,
+    arrows: Vec<Arrow>,
     random: u64,
 }
 
-pub fn Herd.new() -> Herd { Herd { mobs: Map.new(), random: 2463534242 } }
+pub fn Herd.new() -> Herd { Herd { mobs: Map.new(), arrows: [], random: 2463534242 } }
 
 /// From 0 up to 1.
 fn Herd.chance(mut h: Herd) -> f64 {
@@ -135,13 +138,15 @@ fn Herd.wool(mut h: Herd) -> u8 {
 
 pub fn Mob.alive(m: Mob) -> bool { m.health > 0.0 }
 
+fn World.entity_type(w: World, name: str) -> Option<i32> {
+    for i in 0..w.data.entities.len() { if w.data.entities[i].name == name { return .Some(i.to_u32().to_i32()) } }
+    .None
+}
+
 /// Puts a new mob into the world. `.None` when the data does not have its type.
 pub fn World.spawn_mob(mut w: World, kind: Kind, x: f64, y: f64, z: f64) -> Option<i64> {
-    let name = kind.name()
-    let found: Option<u64> = .None
-    for i in 0..w.data.entities.len() { if w.data.entities[i].name == name { found = .Some(i) } }
-    let .Some(type_id) = found else { return .None }
-    let size = w.data.entities[type_id].size
+    let .Some(type_id) = w.entity_type(kind.name()) else { return .None }
+    let size = w.data.entities[type_id.to_i64().to_u64()].size
     let entity = w.ground.next
     w.ground.next += 1
     let uuid: [u8; 16] = [0; 16]
@@ -153,10 +158,10 @@ pub fn World.spawn_mob(mut w: World, kind: Kind, x: f64, y: f64, z: f64) -> Opti
     let color = if kind == .Sheep { w.herd.wool() } else { 0 }
     let egg = if kind == .Chicken { EGG_TIME + w.herd.below(EGG_TIME.to_u64()).to_i64().to_i32() } else { 0 }
     let mob = Mob {
-        entity, uuid, kind, type_id: type_id.to_i64().to_i32(), width: size.width.to_f64(), height: size.height.to_f64(),
+        entity, uuid, kind, type_id, width: size.width.to_f64(), height: size.height.to_f64(),
         eyes: size.eye_height.to_f64(), x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, yaw, head_yaw: yaw, ground: false,
         health: kind.health(), cooldown: 0, last_hurt: 0.0, fire: 0, fall: 0.0, dead_ticks: 0, credit: 0, looting: 0, smelts: false,
-        color, egg, aggressive: false, shown: (false, false), idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
+        color, egg, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
     }
     w.herd.mobs.insert(entity, move mob)
     .Some(entity)
@@ -274,12 +279,16 @@ fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
     let below = w.block(feet.0, (m.y - 0.5000001).floor().to_i32(), feet.2) ?? 0
     let slip = if m.ground { w.data.blocks[w.data.states[below.to_u64()].block.to_u64()].slipperiness.to_f64() } else { 1.0 }
     let grip = slip * 0.91
-    let speed = m.kind.speed() * drive
+    // A sidestep is slow and goes where the move control says, a walk goes ahead.
+    let strafing = m.brain.strafe.0 != 0.0
+    let speed = m.kind.speed() * (if strafing { 0.25 } else { drive })
+    let (ahead, side): (f64, f64) = if strafing { m.brain.strafe } else { (speed, 0.0) }
     if speed > 0.0 {
         let push = if fluid != 0 { 0.02 } else if m.ground { speed * 0.21600002 / (slip * slip * slip) } else { 0.02 }
         let angle = m.yaw.to_f64() * TURN / 360.0
-        m.vx -= std.f64.sin(angle) * push * speed
-        m.vz += std.f64.cos(angle) * push * speed
+        let (sin, cos) = (std.f64.sin(angle), std.f64.cos(angle))
+        m.vx += (side * cos - ahead * sin) * push
+        m.vz += (ahead * cos + side * sin) * push
     }
     // Nothing moves until there is ground to stand on.
     if !w.walk_mob(mut m) {
@@ -325,6 +334,14 @@ fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
 
 // ---- damage and death
 
+/// Ticks vanilla remembers what hurt a mob.
+const PANIC_TICKS: i32 = 40
+
+/// Vanilla's `panic_causes`, of those there are.
+fn panics(cause: Cause) -> bool {
+    cause == .Player || cause == .Mob || cause == .Cactus || cause == .HotFloor || cause == .InFire || cause == .Lava || cause == .OnFire || cause == .Arrow
+}
+
 /// Vanilla's immunity after a hit: what of `amount` counts, and whether it is a whole hit.
 pub fn soak(mut cooldown: i32, mut last: f32, amount: f32) -> Option<(f32, bool)> {
     let full = cooldown <= 10
@@ -353,6 +370,7 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
         damage = damage * (1.0 - share / 25.0)
     }
     m.health = std.f32.max(m.health - damage, 0.0)
+    if panics(cause) { m.brain.panic = PANIC_TICKS }
     m.kept = false
     m.idle = 0
     if by is .Some(k) {
@@ -489,11 +507,12 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
         return false
     }
     if m.cooldown > 0 { m.cooldown -= 1 }
+    if m.brain.panic > 0 { m.brain.panic -= 1 }
     if m.credit > 0 { m.credit -= 1 }
     m.idle += 1
     if w.despawns(mut m, players) { return false }
     let before = (m.x, m.y, m.z)
-    if m.kind == .Zombie && w.sunburns(m) { m.fire = std.num.max(m.fire, 160) }
+    if (m.kind == .Zombie || m.kind == .Skeleton) && w.sunburns(m) { m.fire = std.num.max(m.fire, 160) }
     w.weather_mob(mut m)
     if !m.alive() { return true }
     let (drive, jump) = w.think(mut m, players)
@@ -516,9 +535,7 @@ pub fn World.tick_mobs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey
     for id in ids {
         let .Some(m) = w.herd.mobs.remove(id) else { continue }
         let here = (chunk_of(m.x), chunk_of(m.z))
-        let active = false
-        for c in centers { active = active || near(here, c) }
-        if !active {
+        if !near_any(here, centers) {
             w.herd.mobs.insert(id, move m)
             continue
         }
@@ -534,12 +551,20 @@ pub fn World.tick_mobs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey
             continue
         }
         if (w.pulse.time.to_i64() + id) % MOB_SYNC == 0 { m.report() }
-        if m.shown.0 != (m.fire > 0) || m.shown.1 != m.aggressive {
-            m.shown = (m.fire > 0, m.aggressive)
+        if m.shown != m.look() {
+            m.shown = m.look()
             m.news.push(m.state())
         }
         w.herd.mobs.insert(id, move m)
     }
+    w.push_mobs(centers, players)
+    w.tick_arrows(centers, players)
+}
+
+/// Whether a chunk is near some player.
+fn near_any(chunk: (i64, i64), centers: Vec<(i64, i64)>) -> bool {
+    for c in centers { if near(chunk, c) { return true } }
+    false
 }
 
 // ---- what players see
@@ -581,6 +606,11 @@ fn Mob.appear(m: Mob) -> std.bytes.Bytes {
     body
 }
 
+/// What of a mob's state others see change: burning, striking, drawing a bow.
+fn Mob.look(m: Mob) -> u8 {
+    (if m.fire > 0 { 1 } else { 0 }) | (if m.aggressive { 2 } else { 0 }) | (if m.brain.draw >= 0 { 4 } else { 0 })
+}
+
 fn Mob.state(m: Mob) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
@@ -591,7 +621,12 @@ fn Mob.state(m: Mob) -> std.bytes.Bytes {
     body.push_byte(DATA_HEALTH)
     put_varint(mut body, TYPE_FLOAT)
     body.push_u32_be(m.health.to_bits())
-    if m.kind == .Zombie {
+    if m.kind == .Skeleton {
+        body.push_byte(DATA_LIVING_FLAGS)
+        put_varint(mut body, TYPE_BYTE)
+        body.push_byte(if m.brain.draw >= 0 { FLAG_USING_ITEM } else { 0 })
+    }
+    if m.kind.monster() {
         body.push_byte(DATA_MOB_FLAGS)
         put_varint(mut body, TYPE_BYTE)
         body.push_byte(if m.aggressive { FLAG_AGGRESSIVE } else { 0 })
@@ -617,9 +652,20 @@ pub fn show_mobs(mut c: Conn, w: World) {
             if c.mobs_shown.insert(id) {
                 send(mut c, m.appear())
                 send(mut c, m.state())
+                if m.kind == .Skeleton { if w.holding(m.entity, "bow") is .Some(body) { send(mut c, body) } }
             } else {
                 for body in m.news { send(mut c, body) }
             }
+        }
+    }
+    for one in w.herd.arrows {
+        if !near((chunk_of(one.x), chunk_of(one.z)), here) { continue }
+        let _ = present.insert(one.entity)
+        if c.mobs_shown.insert(one.entity) {
+            send(mut c, one.appear())
+            send(mut c, one.grounded())
+        } else {
+            for body in one.news { send(mut c, body) }
         }
     }
     let gone: Vec<i64> = []
@@ -646,6 +692,19 @@ pub fn World.clear_mob_news(mut w: World) {
         m.news.clear()
         w.herd.mobs.insert(id, move m)
     }
+    for i in 0..w.herd.arrows.len() { w.herd.arrows[i].news.clear() }
+}
+
+/// The equipment packet of a mob that holds one item.
+fn World.holding(w: World, entity: i64, name: str) -> Option<std.bytes.Bytes> {
+    let .Some(item) = w.items.menus.items.find(name) else { return .None }
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_EQUIPMENT)
+    vascular.put_var(mut body, entity.to_i32())
+    // The main hand, and nothing after it.
+    body.push_byte(0)
+    w.items.to_wire(inventory.Stack.of(item, 1)).put(mut body)
+    .Some(body)
 }
 
 // ---- saving

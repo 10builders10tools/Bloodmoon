@@ -1,0 +1,214 @@
+/// Arrows that mobs shoot. Nobody can pick them up.
+// shortcut: they are not saved, save them once players can shoot or pick them up.
+namespace server
+
+const ARROW_GRAVITY: f64 = 0.05
+const ARROW_DRAG: f64 = 0.99
+const ARROW_WATER_DRAG: f64 = 0.6
+/// Ticks an arrow stays in a block.
+const ARROW_LIFE: i32 = 1200
+/// How far around a box an arrow still hits it.
+const ARROW_REACH: f64 = 0.3
+/// Ticks between two positions sent.
+const ARROW_SYNC: i32 = 20
+/// Vanilla's speed of a skeleton's arrow, how much it aims up, and its spread on normal.
+const ARROW_POWER: f64 = 1.6
+const ARROW_LIFT: f64 = 0.2
+const ARROW_SPREAD: f64 = 0.103365
+/// Entity data: whether an arrow sticks in something.
+const DATA_IN_GROUND: u8 = 10
+const TYPE_BOOLEAN: u64 = 8
+
+pub struct Arrow {
+    entity: i64,
+    type_id: i32,
+    /// The mob that shot it, and the key of its name.
+    owner: i64,
+    shooter: str,
+    x: f64,
+    y: f64,
+    z: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    /// Damage for each block a tick of speed.
+    power: f64,
+    /// The block it sticks in.
+    stuck: Option<(i32, i32, i32)>,
+    time: i32,
+    /// Ticks in the block.
+    life: i32,
+    done: bool,
+    /// What the players who already see it have to hear.
+    news: Vec<std.bytes.Bytes>,
+}
+
+/// Vanilla's `triangle`: around `middle`, more often near.
+fn Herd.triangle(mut h: Herd, middle: f64, spread: f64) -> f64 {
+    let a = h.chance()
+    middle + spread * (a - h.chance())
+}
+
+/// Vanilla's `performRangedAttack` of a skeleton at a player.
+fn World.shoot(mut w: World, m: Mob, at: Prey) {
+    let .Some(type_id) = w.entity_type("arrow") else { return }
+    let from = m.y + m.eyes - 0.1
+    let (dx, dz) = (at.x - m.x, at.z - m.z)
+    let tall = if at.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+    let dy = at.y + tall / 3.0 - from + std.f64.sqrt(dx * dx + dz * dz) * ARROW_LIFT
+    let length = std.num.max(std.f64.sqrt(dx * dx + dy * dy + dz * dz), 0.000001)
+    let vx = (dx / length + w.herd.triangle(0.0, ARROW_SPREAD)) * ARROW_POWER
+    let vy = (dy / length + w.herd.triangle(0.0, ARROW_SPREAD)) * ARROW_POWER
+    let vz = (dz / length + w.herd.triangle(0.0, ARROW_SPREAD)) * ARROW_POWER
+    let power = w.herd.triangle(2.22, 0.57425)
+    let entity = w.ground.next
+    w.ground.next += 1
+    w.herd.arrows.push(Arrow {
+        entity, type_id, owner: m.entity, shooter: "entity.minecraft.${m.kind.name()}", x: m.x, y: from, z: m.z, vx, vy, vz,
+        power, stuck: .None, time: 0, life: 0, done: false, news: [],
+    })
+    w.sound("entity.skeleton.shoot", m.x, m.y, m.z)
+}
+
+/// Whether a point is inside a block's shape.
+fn World.solid_at(w: World, x: f64, y: f64, z: f64) -> Option<(i32, i32, i32)> {
+    let (bx, by, bz) = (x.floor().to_i32(), y.floor().to_i32(), z.floor().to_i32())
+    let state = w.block(bx, by, bz) ?? 0
+    for s in w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()] {
+        let b = w.data.shapes[s.to_u64()]
+        let (px, py, pz) = (x - bx.to_f64(), y - by.to_f64(), z - bz.to_f64())
+        if px >= b.min_x && px <= b.max_x && py >= b.min_y && py <= b.max_y && pz >= b.min_z && pz <= b.max_z { return .Some((bx, by, bz)) }
+    }
+    .None
+}
+
+fn within(x: f64, y: f64, z: f64, at: (f64, f64, f64), half: f64, height: f64) -> bool {
+    std.f64.abs(x - at.0) <= half + ARROW_REACH && std.f64.abs(z - at.2) <= half + ARROW_REACH && y >= at.1 - ARROW_REACH && y <= at.1 + height + ARROW_REACH
+}
+
+/// Hits the first mob or survival player there. `true` when there was one.
+fn World.arrow_hits(mut w: World, one: Arrow, at: (f64, f64, f64), players: Vec<Prey>) -> bool {
+    let speed = std.f64.sqrt(one.vx * one.vx + one.vy * one.vy + one.vz * one.vz)
+    let damage = (speed * one.power).ceil().to_f32()
+    for p in players {
+        let tall = if p.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+        if p.attackable && within(at.0, at.1, at.2, (p.x, p.y, p.z), HALF_WIDTH, tall) {
+            w.bites.push(Bite { mob: one.owner, name: one.shooter.clone(), target: p.entity, damage, x: at.0 - one.vx, z: at.2 - one.vz, arrow: true })
+            return true
+        }
+    }
+    let found: i64 = -1
+    for id in w.herd.mobs.keys_view() {
+        if id != one.owner && w.herd.mobs.get_view(id) is .Some(m) && m.alive() && within(at.0, at.1, at.2, (m.x, m.y, m.z), m.width / 2.0, m.height) {
+            found = id
+            break
+        }
+    }
+    let .Some(m) = w.herd.mobs.remove(found) else { return false }
+    let _ = m.hurt_by(mut w, .Arrow, damage, .None)
+    w.herd.mobs.insert(found, move m)
+    true
+}
+
+/// Vanilla's `AbstractArrow.tick`.
+fn World.tick_arrow(mut w: World, mut one: Arrow, players: Vec<Prey>) {
+    one.time += 1
+    if one.stuck is .Some(b) {
+        one.life += 1
+        if one.life >= ARROW_LIFE { one.done = true }
+        // The block it was in is gone: it falls.
+        if w.solid_at(one.x + one.vx, one.y + one.vy, one.z + one.vz) is .None {
+            one.stuck = .None
+            one.life = 0
+            one.vx = 0.0
+            one.vy = 0.0
+            one.vz = 0.0
+            one.news.push(one.grounded())
+        }
+        return
+    }
+    let wet = w.fluid(one.x.floor().to_i32(), one.y.floor().to_i32(), one.z.floor().to_i32()) == WATER
+    if wet {
+        one.vx = one.vx * ARROW_WATER_DRAG
+        one.vy = one.vy * ARROW_WATER_DRAG
+        one.vz = one.vz * ARROW_WATER_DRAG
+    }
+    let speed = std.f64.sqrt(one.vx * one.vx + one.vy * one.vy + one.vz * one.vz)
+    let steps = (speed * 10.0).ceil().to_i32().to_i64().to_u64() + 1
+    let part = 1.0 / steps.to_f64()
+    for _ in 0..steps {
+        let next = (one.x + one.vx * part, one.y + one.vy * part, one.z + one.vz * part)
+        // Unloaded land: it is gone, not flying through it.
+        if w.block(next.0.floor().to_i32(), 0, next.2.floor().to_i32()) is .None {
+            one.done = true
+            return
+        }
+        if w.solid_at(next.0, next.1, next.2) is .Some(b) {
+            // It stops short, and keeps the way to the block in its speed.
+            one.stuck = .Some(b)
+            one.vx = next.0 - one.x
+            one.vy = next.1 - one.y
+            one.vz = next.2 - one.z
+            one.news.push(position_sync(one.entity, (one.x, one.y, one.z), true))
+            one.news.push(motion(one.entity, (0.0, 0.0, 0.0)))
+            one.news.push(one.grounded())
+            w.sound("entity.arrow.hit", one.x, one.y, one.z)
+            return
+        }
+        one.x = next.0
+        one.y = next.1
+        one.z = next.2
+        if w.arrow_hits(one, next, players) {
+            one.done = true
+            return
+        }
+    }
+    if !wet {
+        one.vx = one.vx * ARROW_DRAG
+        one.vy = one.vy * ARROW_DRAG
+        one.vz = one.vz * ARROW_DRAG
+    }
+    one.vy -= ARROW_GRAVITY
+    if one.y < (MIN_Y - 64).to_f64() { one.done = true }
+    if one.time % ARROW_SYNC == 0 {
+        one.news.push(position_sync(one.entity, (one.x, one.y, one.z), false))
+        one.news.push(motion(one.entity, (one.vx, one.vy, one.vz)))
+    }
+}
+
+/// Moves the arrows near players. The others are dropped.
+fn World.tick_arrows(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey>) {
+    if w.herd.arrows.is_empty() { return }
+    let left: Vec<Arrow> = []
+    for one in move std.mem.replace(mut w.herd.arrows, []) {
+        if !near_any((chunk_of(one.x), chunk_of(one.z)), centers) { continue }
+        w.tick_arrow(mut one, players)
+        if !one.done { left.push(move one) }
+    }
+    w.herd.arrows = move left
+}
+
+fn Arrow.appear(one: Arrow) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let flat = std.f64.sqrt(one.vx * one.vx + one.vz * one.vz)
+    let yaw = (std.f64.atan2(one.vx, one.vz) * 360.0 / TURN).to_f32()
+    let pitch = (std.f64.atan2(one.vy, flat) * 360.0 / TURN).to_f32()
+    let speed = if one.stuck is .Some(_) { vascular.Vec3 { x: 0.0, y: 0.0, z: 0.0 } } else { vascular.Vec3 { x: one.vx, y: one.vy, z: one.vz } }
+    let new = vascular.AddEntity {
+        entity_id: one.entity.to_i32(), uuid: vascular.Uuid { hi: 2, lo: one.entity.to_u64() }, kind: one.type_id, x: one.x, y: one.y, z: one.z,
+        velocity: speed, pitch: turn_byte(pitch), yaw: turn_byte(yaw), head_yaw: turn_byte(yaw), data: one.owner.to_i32() + 1,
+    }
+    new.encode_out_play_add_entity(mut body)
+    body
+}
+
+fn Arrow.grounded(one: Arrow) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
+    vascular.put_var(mut body, one.entity.to_i32())
+    body.push_byte(DATA_IN_GROUND)
+    put_varint(mut body, TYPE_BOOLEAN)
+    body.push_byte(if one.stuck is .Some(_) { 1 } else { 0 })
+    body.push_byte(DATA_END)
+    body
+}

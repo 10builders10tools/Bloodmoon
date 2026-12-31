@@ -7,7 +7,7 @@ fn alone(mut w: World, kind: Kind, x: f64, z: f64) -> i64 {
 fn health_of(w: World, id: i64) -> f32 { if w.herd.mobs.get_view(id) is .Some(m) { m.health } else { -1.0 } }
 
 fn settle(mut w: World, ticks: u64) {
-    let far: Vec<Prey> = [Prey { entity: 1, x: 8.0, y: 0.0, z: 8.0, eye: 1.6, sneaking: false, attackable: false }]
+    let far: Vec<Prey> = [Prey { entity: 1, x: 8.0, y: 0.0, z: 8.0, eye: 1.6, sneaking: false, attackable: false, tempts: 0 }]
     for _ in 0..ticks { w.tick_mobs([(0, 0)], far) }
 }
 
@@ -183,13 +183,13 @@ test "a zombie hunts a survival player, hits once a second and leaves a creative
         let w = survival_world()?
         w.pulse.time = 18000
         let id = alone(mut w, .Zombie, 0.5, 0.5)
-        let creative: Vec<Prey> = [Prey { entity: 1, x: 6.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: false }]
+        let creative: Vec<Prey> = [Prey { entity: 1, x: 6.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: false, tempts: 0 }]
         // With nobody to measure from, nothing despawns.
         w.tick_mobs([(0, 0)], [])
         assert w.herd.mobs.len() == 1
         for _ in 0..100 { w.tick_mobs([(0, 0)], creative) }
         assert w.bites.is_empty()
-        let players: Vec<Prey> = [Prey { entity: 1, x: 6.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true }]
+        let players: Vec<Prey> = [Prey { entity: 1, x: 6.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true, tempts: 0 }]
         for _ in 0..200 { w.tick_mobs([(0, 0)], players) }
         assert w.herd.mobs.get_view(id) is .Some(m) && std.f64.abs(m.x - 6.5) < 1.8
         assert w.bites.len() >= 5 && w.bites.len() <= 11 && w.bites[0].damage == 3.0
@@ -240,5 +240,71 @@ test "an egg puts its mob down onto what it was used on" {
         assert use_egg(mut a, mut w, 0, (0, 0, 0), (0, 1, 0))
         assert w.herd.mobs.len() == 1
         for id in w.herd.mobs.keys_view() { assert w.herd.mobs.get_view(id) is .Some(m) && m.y == 0.5 }
+    }
+}
+
+test "a hurt animal runs, and one comes to the food it likes" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let cow = alone(mut w, .Cow, 0.5, 0.5)
+        let .Some(m) = w.herd.mobs.remove(cow) else { return }
+        let none: Vec<Prey> = []
+        for _ in 0..3 { w.travel_mob(mut m, 0.0, false) }
+        assert m.hurt_by(mut w, .Player, 1.0, .Some(Killer { entity: 1, name: "Alex", looting: 0, smelts: false }))
+        for _ in 0..30 {
+            let (drive, jump) = w.think(mut m, none)
+            w.travel_mob(mut m, drive, jump)
+        }
+        assert std.f64.abs(m.x - 0.5) + std.f64.abs(m.z - 0.5) > 2.0
+        let wheat = tempting(w.data, w.items.menus.items, item(w, "wheat", 1), inventory.Stack.empty())
+        assert wheat == 6
+        let farmer: Vec<Prey> = [Prey { entity: 1, x: 8.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: false, tempts: wheat }]
+        m.x = 0.5
+        m.z = 0.5
+        m.brain = Brain.new(.Cow)
+        for _ in 0..200 {
+            let (drive, jump) = w.think(mut m, farmer)
+            w.travel_mob(mut m, drive, jump)
+        }
+        assert std.f64.abs(m.x - 8.5) < 3.0 && std.f64.abs(m.z - 0.5) < 2.0
+    }
+}
+
+test "overlapping mobs push apart and too many are squished" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let a = alone(mut w, .Pig, 0.4, 0.5)
+        let b = alone(mut w, .Pig, 0.6, 0.5)
+        w.push_mobs([(0, 0)], [])
+        assert w.herd.mobs.get_view(a) is .Some(left) && left.vx < 0.0
+        assert w.herd.mobs.get_view(b) is .Some(right) && right.vx > 0.0
+        for _ in 0..30u64 { let _ = alone(mut w, .Pig, 4.5, 4.5) }
+        for _ in 0..40 { w.push_mobs([(0, 0)], []) }
+        let hurt = 0u64
+        for id in w.herd.mobs.keys_view() { if health_of(w, id) < 10.0 { hurt += 1 } }
+        assert hurt >= 25
+    }
+}
+
+test "a skeleton shoots a player it sees, and its arrow hurts once or sticks" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let id = alone(mut w, .Skeleton, 0.5, 0.5)
+        let .Some(m) = w.herd.mobs.remove(id) else { return }
+        let players: Vec<Prey> = [Prey { entity: 1, x: 8.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true, tempts: 0 }]
+        for _ in 0..200 {
+            let (drive, jump) = w.think(mut m, players)
+            w.travel_mob(mut m, drive, jump)
+            w.tick_arrows([(0, 0)], players)
+            if !w.bites.is_empty() { break }
+        }
+        assert w.bites.len() == 1
+        assert w.bites[0].arrow && w.bites[0].damage >= 2.0
+        assert w.herd.arrows.is_empty()
+        w.shoot(m, Prey { entity: 1, x: 8.5, y: -3.0, z: 0.5, eye: 0.0, sneaking: false, attackable: false, tempts: 0 })
+        for _ in 0..40 { w.tick_arrows([(0, 0)], []) }
+        assert w.herd.arrows.len() == 1 && w.herd.arrows[0].stuck is .Some(_)
+        for _ in 0..1200 { w.tick_arrows([(0, 0)], []) }
+        assert w.herd.arrows.is_empty()
     }
 }
