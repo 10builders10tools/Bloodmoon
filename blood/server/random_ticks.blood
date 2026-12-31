@@ -1,0 +1,47 @@
+/// Which blocks get a random tick: three in every section of the chunks near players.
+namespace server
+
+const RANDOM_TICK_SPEED: u64 = 3
+
+// shortcut: a section without a growing block is looked through too, count them per section if this shows.
+fn World.random_ticks(mut w: World, players: Vec<Pose>) {
+    if players.is_empty() { return }
+    let centers: Vec<(i64, i64)> = []
+    for p in players { centers.push((chunk_of(p.x), chunk_of(p.z))) }
+    // the chunks in a set order, so the same world does the same things
+    let done: Set<u64> = Set.new()
+    let found: Vec<placing.Pos> = []
+    let r = VIEW_DISTANCE.to_i64()
+    for c in centers {
+        for dx in -r..r + 1 {
+            for dz in -r..r + 1 {
+                let at = (c.0 + dx, c.1 + dz)
+                if !done.insert(chunk_key(at)) { continue }
+                w.pick(at, mut found)
+            }
+        }
+    }
+    for p in found {
+        w.pulse.random_tick(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p)
+    }
+    w.settle()
+}
+
+/// Draws the positions of one chunk, and keeps those that have something to do.
+fn World.pick(mut w: World, at: (i64, i64), mut found: Vec<placing.Pos>) {
+    let (cx, cz) = (at.0.to_i32(), at.1.to_i32())
+    let .Some(blocks) = w.light.blocks(cx, cz) else { return }
+    let random = w.random_at
+    for section in 0..SECTIONS {
+        for _ in 0..RANDOM_TICK_SPEED {
+            random = random.wrapping_mul(3).wrapping_add(1013904223)
+            let value = random >> 2
+            let (x, z, y) = (value & 15, (value >> 8) & 15, (value >> 16) & 15)
+            let cell = section * 4096 + (y * 256 + z * 16 + x).to_u64()
+            if w.pulse.grows(blocks[cell]) {
+                found.push(placing.Pos { x: cx * 16 + x.to_i32(), y: MIN_Y + (section.to_u32() * 16 + y).to_i32(), z: cz * 16 + z.to_i32() })
+            }
+        }
+    }
+    w.random_at = random
+}

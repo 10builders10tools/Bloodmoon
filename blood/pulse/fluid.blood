@@ -1,0 +1,459 @@
+/// Water and lava, vanilla's `FlowingFluid` and `LiquidBlock`.
+namespace pulse
+
+const WATER: u64 = 0
+const LAVA: u64 = 1
+const WATER_DELAY: u64 = 5
+const LAVA_DELAY: u64 = 30
+/// How far each looks for a way down, and how much it loses a block.
+const WATER_REACH: i32 = 4
+const LAVA_REACH: i32 = 2
+
+// What a block does when a fluid reaches it.
+const HOLDS_NOTHING: u8 = 0
+const WASHED_AWAY: u8 = 1
+const WATERLOGGABLE: u8 = 2
+/// Plants that are water themselves and take no more.
+const WATER_PLANT: u8 = 3
+const BUBBLES: u8 = 4
+
+const AROUND: [u8; 4] = [2, 5, 3, 4]
+/// The order of Java's `EnumMap`, in which fluid goes out.
+const BY_ORDINAL: [u8; 4] = [2, 3, 4, 5]
+
+@derive(Copy, Eq)
+struct Fluid {
+    /// `WATER` or `LAVA`; meaningless when the amount is 0.
+    kind: u64
+    /// 1 to 8, 0 for none.
+    amount: u8
+    falling: bool
+    source: bool
+}
+
+const DRY: Fluid = Fluid { kind: 0, amount: 0, falling: false, source: false }
+
+fn Fluid.is(f: Fluid, kind: u64) -> bool { f.amount > 0 && f.kind == kind }
+
+fn flowing(kind: u64, amount: u8, falling: bool) -> Fluid { Fluid { kind, amount, falling, source: false } }
+
+fn source(kind: u64) -> Fluid { Fluid { kind, amount: 8, falling: false, source: true } }
+
+fn fluid_delay(kind: u64) -> u64 { if kind == WATER { WATER_DELAY } else { LAVA_DELAY } }
+
+fn drop_off(kind: u64) -> u8 { if kind == WATER { 1 } else { 2 } }
+
+fn Engine.fluid(e: Engine, state: u16) -> Fluid {
+    let block = e.rules.block(state)
+    if block == e.water_block || block == e.lava_block {
+        let kind = if block == e.water_block { WATER } else { LAVA }
+        let level = (state - e.rules.default_state(block)).to_u64().to_u8()
+        if level == 0 { return source(kind) }
+        return if level >= 8 { flowing(kind, 8, true) } else { flowing(kind, 8 - level, false) }
+    }
+    let holds = e.info[block].holds
+    if holds == WATER_PLANT || holds == BUBBLES || e.rules.flag(state, bloodmoon_data.FLAG_WATERLOGGED) { return source(WATER) }
+    DRY
+}
+
+/// The liquid block of a fluid.
+fn Engine.liquid(e: Engine, f: Fluid) -> u16 {
+    let level: u8 = if f.source { 0 } else { 8 - f.amount + (if f.falling { 8 } else { 0 }) }
+    e.rules.default_state(if f.kind == WATER { e.water_block } else { e.lava_block }) + level.to_u16()
+}
+
+fn Engine.is_liquid(e: Engine, state: u16) -> bool {
+    let block = e.rules.block(state)
+    block == e.water_block || block == e.lava_block
+}
+
+fn Engine.schedule_fluid(mut e: Engine, p: placing.Pos, kind: u64, delay: u64) {
+    if e.fluids.add(p, kind, e.time + delay, NORMAL) { e.touch(p) }
+}
+
+/// Vanilla `LiquidBlock.shouldSpreadLiquid`: lava may harden, otherwise the fluid gets its tick.
+fn Engine.liquid_update<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let f = e.fluid(state)
+    if f.kind == LAVA {
+        let soul = e.rules.block(e.get(l, p.to(placing.DOWN))) == e.soul_soil
+        for d in [placing.UP, placing.NORTH, placing.SOUTH, placing.WEST, placing.EAST] {
+            let near = e.get(l, p.to(d))
+            if e.fluid(near).is(WATER) {
+                e.harden(l, p, if f.source { e.obsidian } else { e.cobblestone })
+                return
+            }
+            if soul && e.rules.block(near) == e.blue_ice {
+                e.harden(l, p, e.basalt)
+                return
+            }
+        }
+    } else {
+        for d in [placing.SOUTH, placing.WEST, placing.NORTH, placing.EAST] {
+            if e.rules.block(e.get(l, p.to(d))) == e.blue_ice {
+                let _ = e.set(l, p, e.rules.default_state(e.brittle_ice), UPDATE_ALL)
+                return
+            }
+        }
+    }
+    e.schedule_fluid(p, f.kind, fluid_delay(f.kind))
+}
+
+fn Engine.harden<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, block: u64) {
+    let _ = e.set(l, p, e.rules.default_state(block), UPDATE_ALL)
+    e.fizz(p)
+}
+
+fn Engine.fizz(mut e: Engine, p: placing.Pos) {
+    e.out.push(Out.Fizz { x: p.x, y: p.y, z: p.z })
+}
+
+/// The part of `updateShape` that fluids take.
+fn Engine.fluid_shape(mut e: Engine, p: placing.Pos, state: u16, neighbor: u16) {
+    let f = e.fluid(state)
+    if f.amount == 0 { return }
+    if !e.is_liquid(state) || f.source || e.fluid(neighbor).source { e.schedule_fluid(p, f.kind, fluid_delay(f.kind)) }
+}
+
+fn Engine.full_cube(e: Engine, boxes: [bloodmoon_data.Box3]) -> bool {
+    boxes.len() == 1 && boxes[0].min_x <= 0.0 && boxes[0].min_y <= 0.0 && boxes[0].min_z <= 0.0
+        && boxes[0].max_x >= 1.0 && boxes[0].max_y >= 1.0 && boxes[0].max_z >= 1.0
+}
+
+/// Vanilla `canPassThroughWall`: the two faces that meet must leave a gap.
+fn Engine.passes(e: Engine, dir: u8, from: u16, to: u16) -> bool {
+    let a = e.shapes[e.collision[from.to_u64()].to_u64()]
+    let b = e.shapes[e.collision[to.to_u64()].to_u64()]
+    if e.full_cube(a.view_of()) || e.full_cube(b.view_of()) { return false }
+    if a.is_empty() && b.is_empty() { return true }
+    // up, south and east are the higher side
+    let up = (dir & 1) == 1
+    let axis = dir / 2
+    !covered(if up { a.view_of() } else { b.view_of() }, if up { b.view_of() } else { a.view_of() }, axis)
+}
+
+/// A box's extent along `axis` (0 y, 1 z, 2 x), then across the face in the other two.
+fn spans(b: bloodmoon_data.Box3, axis: u8) -> [f64; 6] {
+    if axis == 0 { [b.min_y, b.max_y, b.min_x, b.max_x, b.min_z, b.max_z] }
+    else if axis == 1 { [b.min_z, b.max_z, b.min_x, b.max_x, b.min_y, b.max_y] }
+    else { [b.min_x, b.max_x, b.min_y, b.max_y, b.min_z, b.max_z] }
+}
+
+/// Whether the touching faces of `low` below and `high` above together fill the whole square.
+fn covered(low: [bloodmoon_data.Box3], high: [bloodmoon_data.Box3], axis: u8) -> bool {
+    let faces: Vec<[f64; 6]> = []
+    for b in low {
+        let s = spans(b, axis)
+        if s[1] >= 0.9999999 && s[1] <= 1.0000001 { faces.push(s) }
+    }
+    for b in high {
+        let s = spans(b, axis)
+        if s[0] <= 0.0000001 && s[0] >= -0.0000001 { faces.push(s) }
+    }
+    let us: Vec<f64> = [0.0, 1.0]
+    let vs: Vec<f64> = [0.0, 1.0]
+    for f in faces {
+        for u in [f[2], f[3]] { if u > 0.0 && u < 1.0 { us.push(u) } }
+        for v in [f[4], f[5]] { if v > 0.0 && v < 1.0 { vs.push(v) } }
+    }
+    // the middle of every piece the edges cut the square into
+    for u1 in us {
+        let u2: f64 = 1.0
+        for u in us { if u > u1 && u < u2 { u2 = u } }
+        if u1 >= 1.0 { continue }
+        let u = (u1 + u2) / 2.0
+        for v1 in vs {
+            let v2: f64 = 1.0
+            for v in vs { if v > v1 && v < v2 { v2 = v } }
+            if v1 >= 1.0 { continue }
+            let v = (v1 + v2) / 2.0
+            let filled = false
+            for f in faces { filled = filled || (u > f[2] && u < f[3] && v > f[4] && v < f[5]) }
+            if !filled { return false }
+        }
+    }
+    true
+}
+
+fn Engine.holds_any(e: Engine, state: u16) -> bool {
+    let holds = e.info[e.rules.block(state)].holds
+    holds == WASHED_AWAY || holds == WATERLOGGABLE || holds == WATER_PLANT
+}
+
+/// Vanilla `canHoldSpecificFluid`.
+fn Engine.holds(e: Engine, state: u16, f: Fluid) -> bool {
+    let holds = e.info[e.rules.block(state)].holds
+    if holds == WATER_PLANT { return false }
+    if holds != WATERLOGGABLE { return true }
+    f.is(WATER) && f.source && e.rules.get(state, placing.P_TYPE) != placing.V_DOUBLE
+}
+
+fn Engine.solid_ground(e: Engine, state: u16) -> bool { e.rules.flag(state, bloodmoon_data.FLAG_SOLID) }
+
+/// What the flowing fluid at `p`, a block of `state`, should now be.
+fn Engine.new_liquid<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, kind: u64) -> Fluid {
+    let highest: u8 = 0
+    let sources: u64 = 0
+    for d in AROUND {
+        let near = e.get(l, p.to(d))
+        let f = e.fluid(near)
+        if !f.is(kind) || !e.passes(d, state, near) { continue }
+        if f.source { sources += 1 }
+        highest = std.num.max(highest, f.amount)
+    }
+    // two sources make water endless
+    if sources >= 2 && kind == WATER {
+        let below = e.get(l, p.to(placing.DOWN))
+        let f = e.fluid(below)
+        if e.solid_ground(below) || (f.is(kind) && f.source) { return source(kind) }
+    }
+    let above = e.get(l, p.to(placing.UP))
+    if e.fluid(above).is(kind) && e.passes(placing.UP, state, above) { return flowing(kind, 8, true) }
+    if highest <= drop_off(kind) { return DRY }
+    flowing(kind, highest - drop_off(kind), false)
+}
+
+/// Vanilla `canBeReplacedWith`, of the fluid already there.
+fn Engine.gives_way<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, old: Fluid, kind: u64, dir: u8) -> bool {
+    if old.amount == 0 { return true }
+    if old.kind == WATER { return dir == placing.DOWN && kind != WATER }
+    // lava at least four ninths high lets water in
+    kind == WATER && (old.amount >= 4 || e.fluid(e.get(l, p.to(placing.UP))).is(LAVA))
+}
+
+fn Engine.maybe_passes(e: Engine, kind: u64, from: u16, dir: u8, to: u16) -> bool {
+    let f = e.fluid(to)
+    !(f.is(kind) && f.source) && e.holds_any(to) && e.passes(dir, from, to)
+}
+
+/// Whether fluid of `kind` in `top` can fall into `bottom`.
+fn Engine.water_hole(e: Engine, kind: u64, top: u16, bottom: u16) -> bool {
+    e.passes(placing.DOWN, top, bottom)
+        && (e.fluid(bottom).is(kind) || (e.holds_any(bottom) && e.holds(bottom, flowing(kind, 8, false))))
+}
+
+fn Engine.hole<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, kind: u64) -> bool {
+    e.water_hole(kind, e.get(l, p), e.get(l, p.to(placing.DOWN)))
+}
+
+/// Steps to the nearest way down, 1000 when there is none in reach.
+fn Engine.slope<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, pass: i32, from: u8, state: u16, kind: u64) -> i32 {
+    let lowest = 1000
+    for d in AROUND {
+        if d == from { continue }
+        let q = p.to(d)
+        let there = e.get(l, q)
+        if !e.maybe_passes(kind, state, d, there) || !e.holds(there, flowing(kind, 8, false)) { continue }
+        if e.hole(l, q, kind) { return pass }
+        if pass < (if kind == WATER { WATER_REACH } else { LAVA_REACH }) {
+            lowest = std.num.min(lowest, e.slope(l, q, pass + 1, placing.opposite(d), there, kind))
+        }
+    }
+    lowest
+}
+
+/// Vanilla `spreadTo`.
+fn Engine.spread_to<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, dir: u8, f: Fluid) {
+    let state = e.get(l, p)
+    if f.kind == LAVA && dir == placing.DOWN && e.fluid(state).is(WATER) {
+        if e.is_liquid(state) { let _ = e.set(l, p, e.rules.default_state(e.stone), UPDATE_ALL) }
+        e.fizz(p)
+        return
+    }
+    let holds = e.info[e.rules.block(state)].holds
+    if holds == WATERLOGGABLE {
+        if f.is(WATER) && f.source && !e.rules.flag(state, bloodmoon_data.FLAG_WATERLOGGED) {
+            let _ = e.set(l, p, e.rules.with_bool(state, placing.P_WATER, true), UPDATE_ALL)
+            e.schedule_fluid(p, WATER, WATER_DELAY)
+        }
+        return
+    }
+    if holds == WATER_PLANT { return }
+    // water leaves the drops behind, lava burns them
+    if !e.rules.is_air(state) && !e.is_liquid(state) {
+        if f.kind == LAVA { e.fizz(p) } else { e.out.push(Out.Dropped { x: p.x, y: p.y, z: p.z, state }) }
+    }
+    let _ = e.set(l, p, e.liquid(f), UPDATE_ALL)
+}
+
+fn Engine.spread_sides<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, f: Fluid, state: u16) {
+    if !f.falling && f.amount <= drop_off(f.kind) { return }
+    let kind = f.kind
+    let lowest = 1000
+    let found: [Fluid; 4] = [DRY, DRY, DRY, DRY]
+    for d in AROUND {
+        let q = p.to(d)
+        let there = e.get(l, q)
+        if !e.maybe_passes(kind, state, d, there) { continue }
+        let new = e.new_liquid(l, q, there, kind)
+        if !e.holds(there, new) { continue }
+        let distance = if e.hole(l, q, kind) { 0 } else { e.slope(l, q, 1, placing.opposite(d), there, kind) }
+        if distance < lowest { found = [DRY, DRY, DRY, DRY] }
+        if distance <= lowest {
+            if e.gives_way(l, q, e.fluid(there), kind, d) { found[(d - 2).to_u64()] = new }
+            lowest = distance
+        }
+    }
+    for d in BY_ORDINAL {
+        let new = found[(d - 2).to_u64()]
+        if new.amount > 0 { e.spread_to(l, p.to(d), d, new) }
+    }
+}
+
+fn Engine.spread<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, f: Fluid) {
+    if f.amount == 0 { return }
+    let below = p.to(placing.DOWN)
+    let there = e.get(l, below)
+    if e.maybe_passes(f.kind, state, placing.DOWN, there) {
+        let new = e.new_liquid(l, below, there, f.kind)
+        if e.gives_way(l, below, e.fluid(there), f.kind, placing.DOWN) && e.holds(there, new) {
+            e.spread_to(l, below, placing.DOWN, new)
+            let sources: u64 = 0
+            for d in AROUND {
+                let near = e.fluid(e.get(l, p.to(d)))
+                if near.is(f.kind) && near.source { sources += 1 }
+            }
+            if sources >= 3 { e.spread_sides(l, p, f, state) }
+            return
+        }
+    }
+    if f.source || !e.water_hole(f.kind, state, there) { e.spread_sides(l, p, f, state) }
+}
+
+fn Engine.fluid_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, kind: u64) {
+    let state = e.get(l, p)
+    let f = e.fluid(state)
+    if !f.is(kind) { return }
+    if !f.source {
+        let new = e.new_liquid(l, p, state, kind)
+        let delay = fluid_delay(kind)
+        // rising lava mostly takes four times as long
+        if kind == LAVA && new.amount > f.amount && !f.falling && !new.falling && !e.fluid(e.get(l, p.to(placing.UP))).is(LAVA)
+            && e.next_random() % 4 != 0 {
+            delay *= 4
+        }
+        if new.amount == 0 {
+            f = new
+            state = AIR
+            let _ = e.set(l, p, state, UPDATE_ALL)
+        } else if new != f {
+            f = new
+            state = e.liquid(new)
+            let _ = e.set(l, p, state, UPDATE_ALL)
+            e.schedule_fluid(p, kind, delay)
+        }
+    }
+    e.spread(l, p, state, f)
+}
+
+/// How high the fluid of a block stands when none is above it, and whether it is lava.
+pub fn Engine.fluid_height(e: Engine, state: u16) -> Option<(f64, bool)> {
+    let f = e.fluid(state)
+    if f.amount == 0 { return .None }
+    .Some((f.amount.to_f64() / 9.0, f.kind == LAVA))
+}
+
+/// Which way the fluid at `p` runs, as a unit vector, and how high it stands. It carries items.
+pub fn Engine.flow<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> Option<(f64, f64, f64, f64, bool)> {
+    let f = e.fluid(e.get(l, p))
+    if f.amount == 0 { return .None }
+    let own = f.amount.to_f64() / 9.0
+    let height = if e.fluid(e.get(l, p.to(placing.UP))).is(f.kind) { 1.0 } else { own }
+    let x: f64 = 0.0
+    let z: f64 = 0.0
+    for d in AROUND {
+        let q = p.to(d)
+        let there = e.get(l, q)
+        let near = e.fluid(there)
+        if near.amount > 0 && near.kind != f.kind { continue }
+        let distance: f64 = 0.0
+        if near.amount > 0 {
+            distance = own - near.amount.to_f64() / 9.0
+        } else if !e.info[e.rules.block(there)].stops {
+            let under = e.fluid(e.get(l, q.to(placing.DOWN)))
+            if under.is(f.kind) { distance = own - (under.amount.to_f64() / 9.0 - 8.0 / 9.0) }
+        }
+        x += (q.x - p.x).to_f64() * distance
+        z += (q.z - p.z).to_f64() * distance
+    }
+    let y: f64 = 0.0
+    if f.falling {
+        for d in AROUND {
+            let q = p.to(d)
+            if e.solid_face(l, q, d, f.kind) || e.solid_face(l, q.to(placing.UP), d, f.kind) {
+                // down the wall
+                let n = std.f64.sqrt(x * x + z * z)
+                if n > 0.0001 {
+                    x = x / n
+                    z = z / n
+                }
+                y = -6.0
+                break
+            }
+        }
+    }
+    let n = std.f64.sqrt(x * x + y * y + z * z)
+    if n > 0.0001 {
+        x = x / n
+        y = y / n
+        z = z / n
+    }
+    .Some((x, y, z, height, f.kind == LAVA))
+}
+
+fn Engine.solid_face<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, side: u8, kind: u64) -> bool {
+    let state = e.get(l, p)
+    if e.fluid(state).is(kind) { return false }
+    // ice lets the water past
+    e.rules.block(state) != e.ice && (e.sides[state.to_u64()] & (1u8 << side.to_u32().to_u8())) != 0
+}
+
+fn Engine.next_random(mut e: Engine) -> u64 {
+    let r = e.random
+    r = r ^ (r << 13)
+    r = r ^ (r >> 7)
+    r = r ^ (r << 17)
+    e.random = r
+    r
+}
+
+/// Vanilla `BucketItem.emptyContents` against the face of the block at `p`.
+pub fn Engine.pour<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, face: u8, lava: bool, sneaking: bool) -> bool {
+    let kind = if lava { LAVA } else { WATER }
+    // water goes into a block that can hold it, anything else beside the face
+    let into = kind == WATER && e.info[e.rules.block(e.get(l, p))].holds == WATERLOGGABLE
+    e.empty_at(l, if into { p } else { p.to(face) }, kind, face, into, sneaking)
+}
+
+fn Engine.empty_at<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, kind: u64, face: u8, clicked: bool, sneaking: bool) -> bool {
+    if !e.loaded(l, p) { return false }
+    let state = e.get(l, p)
+    let replaceable = e.rules.flag(state, bloodmoon_data.FLAG_REPLACEABLE) || !e.solid_ground(state)
+    let container = e.info[e.rules.block(state)].holds == WATERLOGGABLE && kind == WATER
+    let takes = replaceable || (container && e.holds(state, source(kind)))
+    if !(e.rules.is_air(state) || (takes && (!sneaking || !clicked))) {
+        return clicked && e.empty_at(l, p.to(face), kind, face, false, sneaking)
+    }
+    if container {
+        if !e.rules.flag(state, bloodmoon_data.FLAG_WATERLOGGED) && e.holds(state, source(kind)) {
+            let _ = e.set(l, p, e.rules.with_bool(state, placing.P_WATER, true), UPDATE_ALL)
+            e.schedule_fluid(p, WATER, WATER_DELAY)
+        }
+        return true
+    }
+    if replaceable && !e.is_liquid(state) && !e.rules.is_air(state) { e.destroy(l, p, UPDATE_LIMIT) }
+    e.set(l, p, e.liquid(source(kind)), UPDATE_ALL) || e.fluid(state).source
+}
+
+/// An empty bucket on the block at `p`. Whether it was lava, when it took something.
+pub fn Engine.scoop<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) -> Option<bool> {
+    let state = e.get(l, p)
+    let f = e.fluid(state)
+    if e.is_liquid(state) {
+        if !f.source { return .None }
+        let _ = e.set(l, p, AIR, UPDATE_ALL)
+        return .Some(f.kind == LAVA)
+    }
+    if !e.rules.flag(state, bloodmoon_data.FLAG_WATERLOGGED) { return .None }
+    let _ = e.set(l, p, e.rules.with_bool(state, placing.P_WATER, false), UPDATE_ALL)
+    .Some(false)
+}

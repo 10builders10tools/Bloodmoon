@@ -29,6 +29,8 @@ impl Level for Flat {
         level.filled.lookup(placing.key(placing.Pos { x, y, z })) ?? 0
     }
     fn viewers(level: Flat, x: i32, y: i32, z: i32) -> u64 { 0 }
+    // full daylight everywhere
+    fn light(level: Flat, x: i32, y: i32, z: i32) -> (u8, u8) { (0, 15) }
 }
 
 priv fn bed() -> Bed needs { std.sys.Fs } fails { bloodmoon_data.Bad, std.sys.IoError } {
@@ -151,7 +153,7 @@ test "ticks of one game tick run by priority, then in the order asked for" {
         b.engine.schedule(at(4, 1, 0), torch, 1, EXTREMELY_HIGH)
         // a second request for the same block changes nothing
         b.engine.schedule(at(1, 1, 0), torch, 5, EXTREMELY_HIGH)
-        let list = b.engine.ticks.lookup(1) ?? []
+        let list = b.engine.blocks.ticks.lookup(1) ?? []
         assert list.len() == 4 && b.engine.has_tick(at(1, 1, 0), torch)
         // unlit torches light up as their ticks run, so the writes show the order
         let unlit = b.engine.rules.with_bool(b.of("redstone_torch"), placing.P_LIT, false)
@@ -266,7 +268,7 @@ test "a plate holds while a player stands on it" {
     provide { std.sys.Host } {
         let b = bed()?
         assert b.place("stone_pressure_plate", 0, 0, 0)
-        b.stand([Body { x: 0.5, y: 1.0, z: 0.5 }])
+        b.stand([Body { x: 0.5, y: 1.0, z: 0.5, item: false }])
         assert b.on(at(0, 1, 0), placing.P_POWERED)
         b.run(50)
         assert b.on(at(0, 1, 0), placing.P_POWERED)
@@ -381,6 +383,7 @@ test "a piston does not move what cannot move or push into an unloaded chunk" {
         for block in ["obsidian", "anvil", "chest", "lodestone", "bedrock"] {
             let b = bed()?
             b.facing(at(0, 2, 0), "piston", placing.EAST)
+            b.lay(at(1, 1, 0), "stone")
             b.lay(at(1, 2, 0), block)
             b.lay(at(0, 2, -1), "redstone_block")
             b.run(3)
@@ -481,7 +484,7 @@ test "a player on tripwire powers both hooks, and they let go after" {
         b.engine.place(flat, placing.Set { x: 4, y: 1, z: 0, state: b.engine.rules.face_to(b.of("tripwire_hook"), placing.WEST) })
         b.apply()
         assert b.on(at(0, 1, 0), placing.P_ATTACHED) && b.on(at(2, 1, 0), placing.P_ATTACHED)
-        b.stand([Body { x: 2.5, y: 1.0, z: 0.5 }])
+        b.stand([Body { x: 2.5, y: 1.0, z: 0.5, item: false }])
         assert b.on(at(0, 1, 0), placing.P_POWERED) && b.on(at(4, 1, 0), placing.P_POWERED)
         b.stand([])
         b.run(21)
@@ -723,5 +726,193 @@ test "a wire network, a clock, repeaters and zero tick pistons keep their states
             assert repeaters(turns)?.hash() == golden[t][2]
             assert zero_tick_pistons(turns)?.hash() == golden[t][3]
         }
+    }
+}
+
+priv fn Bed.amount(b: Bed, p: placing.Pos) -> u8 { b.engine.fluid(b.get(p)).amount }
+
+priv fn Bed.fill(mut b: Bed, y: i32, reach: i32) {
+    for x in -reach..reach + 1 {
+        for z in -reach..reach + 1 { b.lay(at(x, y, z), "stone") }
+    }
+}
+
+test "water runs seven blocks, washes a torch away and dries without its source" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 3), "torch")
+        b.lay(at(0, 1, 0), "water")
+        b.run(60)
+        assert b.amount(at(7, 1, 0)) == 1 && b.amount(at(8, 1, 0)) == 0 && b.amount(at(3, 1, 4)) == 1
+        assert b.is(at(0, 1, 3), "water") && b.amount(at(0, 1, 3)) == 5
+        b.clear(at(0, 1, 0))
+        b.run(100)
+        assert b.amount(at(1, 1, 0)) == 0 && b.amount(at(7, 1, 0)) == 0
+    }
+}
+
+test "water turns to the hole it can reach and falls down it" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.fill(3, 8)
+        b.clear(at(3, 3, 0))
+        b.lay(at(0, 4, 0), "water")
+        b.run(40)
+        // only toward the hole, not the other way
+        assert b.amount(at(1, 4, 0)) == 7 && b.amount(at(-1, 4, 0)) == 0 && b.amount(at(0, 4, 1)) == 0
+        assert b.engine.fluid(b.get(at(3, 3, 0))).falling && b.engine.fluid(b.get(at(3, 1, 0))).falling
+    }
+}
+
+test "two sources make a third and lava hardens where water meets it" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "water")
+        b.lay(at(2, 1, 0), "water")
+        b.run(10)
+        assert b.engine.fluid(b.get(at(1, 1, 0))).source
+        b.lay(at(20, 1, 0), "lava")
+        b.lay(at(21, 1, 0), "water")
+        b.run(10)
+        assert b.is(at(20, 1, 0), "obsidian")
+        b.lay(at(30, 1, 0), "lava")
+        b.run(40)
+        assert b.amount(at(31, 1, 0)) == 6 && b.amount(at(34, 1, 0)) == 0
+        b.lay(at(33, 1, 0), "water")
+        b.run(60)
+        assert b.is(at(31, 1, 0), "cobblestone") || b.is(at(32, 1, 0), "cobblestone")
+        // from above it turns a pool to stone
+        b.lay(at(40, 1, 0), "water")
+        b.lay(at(40, 2, 0), "lava")
+        b.run(40)
+        assert b.is(at(40, 1, 0), "stone")
+    }
+}
+
+test "buckets fill and empty, and a slab holds water but flowing water does not enter it" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "oak_slab")
+        b.lay(at(-1, 1, 0), "water")
+        b.run(20)
+        assert !b.engine.rules.flag(b.get(at(0, 1, 0)), bloodmoon_data.FLAG_WATERLOGGED)
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        assert b.engine.pour(flat, at(0, 1, 0), placing.UP, false, false)
+        b.apply()
+        assert b.engine.rules.flag(b.get(at(0, 1, 0)), bloodmoon_data.FLAG_WATERLOGGED)
+        b.run(10)
+        // the waterlogged slab feeds its other side
+        assert b.amount(at(1, 1, 0)) == 7
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        let taken = b.engine.scoop(flat, at(0, 1, 0))
+        b.apply()
+        assert taken is .Some(false) && !b.engine.rules.flag(b.get(at(0, 1, 0)), bloodmoon_data.FLAG_WATERLOGGED)
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        let flowing = b.engine.scoop(flat, at(-2, 1, 0))
+        assert flowing is .None
+    }
+}
+
+test "a pending fluid tick survives saving, and water at the edge waits for its chunk" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(5, 1, 8), "water")
+        let saved = b.engine.saved_ticks()
+        assert saved.len() == 1 && saved[0].fluid && saved[0].delay == 5
+        let chunks: Set<(i32, i32)> = Set.new()
+        let _ = chunks.insert((0, 0))
+        b.engine.unload(chunks)
+        assert b.engine.saved_ticks().is_empty()
+        b.engine.restore_tick(saved[0])
+        let _ = b.gone.insert(chunk_key(16, 8))
+        b.run(60)
+        // five blocks from the unloaded chunk the ticks wait
+        assert b.amount(at(11, 1, 8)) == 2 && b.amount(at(12, 1, 8)) == 0 && !b.engine.saved_ticks().is_empty()
+        let _ = b.gone.remove(chunk_key(16, 8))
+        b.run(20)
+        assert b.amount(at(12, 1, 8)) == 1 && b.engine.saved_ticks().is_empty()
+    }
+}
+
+test "water washes a plant away with one drop and lava burns it with none" {
+    provide { std.sys.Host } {
+        for (liquid, drops) in [("water", 1u64), ("lava", 0u64)] {
+            let b = bed()?
+            b.lay(at(0, 1, 1), "torch")
+            b.lay(at(0, 1, 0), liquid)
+            b.run(120)
+            let dropped: u64 = 0
+            let broke: u64 = 0
+            for o in b.out {
+                if o is .Dropped { dropped += 1 }
+                if o is .Broke { broke += 1 }
+            }
+            assert b.is(at(0, 1, 1), liquid) && dropped == drops && broke == 0
+        }
+    }
+}
+
+/// Gives one block `times` random ticks.
+priv fn Bed.weather(mut b: Bed, p: placing.Pos, times: u64) {
+    for _ in 0..times {
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.random_tick(flat, p)
+        b.apply()
+    }
+}
+
+test "farmland gets wet near water, crops grow on it and it turns to dirt when dry and bare" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "farmland")
+        b.lay(at(3, 1, 0), "water")
+        b.lay(at(0, 2, 0), "wheat")
+        b.weather(at(0, 1, 0), 1)
+        assert b.engine.rules.index(b.get(at(0, 1, 0)), placing.P_MOISTURE) == 7
+        b.weather(at(0, 2, 0), 200)
+        assert b.engine.age(b.get(at(0, 2, 0))) == 7
+        b.lay(at(20, 1, 0), "farmland")
+        b.weather(at(20, 1, 0), 2)
+        assert b.is(at(20, 1, 0), "dirt")
+    }
+}
+
+test "grass spreads to lit dirt and dies under a block, cane grows three high" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "grass_block")
+        b.lay(at(1, 1, 0), "dirt")
+        b.weather(at(0, 1, 0), 200)
+        assert b.is(at(1, 1, 0), "grass_block")
+        b.lay(at(1, 2, 0), "stone")
+        b.weather(at(1, 1, 0), 1)
+        assert b.is(at(1, 1, 0), "dirt")
+        b.lay(at(5, 0, 0), "dirt")
+        b.lay(at(6, 0, 0), "water")
+        b.lay(at(5, 1, 0), "sugar_cane")
+        for _ in 0..3u64 {
+            b.weather(at(5, 1, 0), 16)
+            b.weather(at(5, 2, 0), 16)
+            b.weather(at(5, 3, 0), 16)
+        }
+        assert b.is(at(5, 3, 0), "sugar_cane") && b.is(at(5, 4, 0), "air")
+    }
+}
+
+test "leaves count their way to a log and decay without one" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 3, 0), "oak_log")
+        b.lay(at(1, 3, 0), "oak_leaves")
+        b.lay(at(2, 3, 0), "oak_leaves")
+        b.run(10)
+        assert b.engine.leaf_distance(b.get(at(1, 3, 0))) == 1 && b.engine.leaf_distance(b.get(at(2, 3, 0))) == 2
+        b.weather(at(2, 3, 0), 1)
+        assert b.is(at(2, 3, 0), "oak_leaves")
+        b.clear(at(0, 3, 0))
+        b.run(30)
+        b.weather(at(2, 3, 0), 1)
+        b.weather(at(1, 3, 0), 1)
+        assert b.is(at(2, 3, 0), "air") && b.is(at(1, 3, 0), "air")
     }
 }

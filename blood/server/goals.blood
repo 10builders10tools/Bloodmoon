@@ -167,12 +167,16 @@ fn World.random_spot(mut w: World, m: Mob, sideways: i32, updown: i32, land: boo
     best
 }
 
+/// Vanilla's `FloatGoal`: in water deeper than a small mob stands, or in any lava.
+fn World.swimming(w: World, m: Mob) -> bool {
+    let (depth, lava, _) = w.carried((m.x, m.y, m.z), (0.0, 0.0, 0.0))
+    if depth <= 0.0 { return false }
+    lava || depth > (if m.eyes < 0.4 { 0.0 } else { 0.4 }) || w.fluid(m.x.floor().to_i32(), m.y.floor().to_i32() + 1, m.z.floor().to_i32()) != 0
+}
+
 fn World.can_start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) -> bool {
     match goal {
-        .Float => {
-            let fluid = w.fluid(m.x.floor().to_i32(), (m.y + std.num.min(0.4, m.eyes)).floor().to_i32(), m.z.floor().to_i32())
-            fluid != 0
-        }
+        .Float => w.swimming(m),
         .Stroll => {
             // Asked every other tick, so half of vanilla's one in 120.
             if m.idle >= 100 || w.herd.below(60) != 0 { return false }
@@ -220,9 +224,9 @@ fn World.start(mut w: World, mut m: Mob, goal: Goal) {
     }
 }
 
-fn keeps_on(m: Mob, goal: Goal, players: Vec<Prey>, fluid: u8) -> bool {
+fn keeps_on(m: Mob, goal: Goal, players: Vec<Prey>, swimming: bool) -> bool {
     match goal {
-        .Float => fluid != 0,
+        .Float => swimming,
         .Stroll => m.brain.walking(),
         .LookAtPlayer => {
             let .Some(p) = player_in(players, m.brain.watched) else { return false }
@@ -254,10 +258,10 @@ fn World.pursue(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
 fn World.select(mut w: World, mut m: Mob, players: Vec<Prey>) {
     let full = (m.brain.ticks + m.entity) % 2 == 0
     if full {
-        let fluid = w.fluid(m.x.floor().to_i32(), (m.y + std.num.min(0.4, m.eyes)).floor().to_i32(), m.z.floor().to_i32())
+        let swimming = w.swimming(m)
         for i in 0..m.brain.rules.len() {
             let bit = 1u32 << i.to_u32()
-            if (m.brain.running & bit) != 0 && !keeps_on(m, m.brain.rules[i].goal, players, fluid) {
+            if (m.brain.running & bit) != 0 && !keeps_on(m, m.brain.rules[i].goal, players, swimming) {
                 m.brain.running = m.brain.running & ~bit
                 if m.brain.rules[i].goal == .Stroll { m.brain.stop() }
             }

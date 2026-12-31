@@ -158,3 +158,22 @@ test "animals stroll while a player is near" {
         assert moved >= 3
     }
 }
+
+test "flowing water carries a mob and a shallow film does not float it" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        // A source and its thinning flow toward +x.
+        put(mut w, (0, 0, 0), state_of(w, "water", [("level", "0")]))
+        for x in 1i32..5 { put(mut w, (x, 0, 0), state_of(w, "water", [("level", "$x")])) }
+        let pig = alone(mut w, .Pig, 2.5, 0.5)
+        let .Some(m) = w.herd.mobs.remove(pig) else { return }
+        for _ in 0..10 { w.travel_mob(mut m, 0.0, false) }
+        assert m.x > 2.6
+        // 0.22 deep, under the pig's 0.4 float line.
+        m.x = 6.5
+        put(mut w, (6, 0, 0), state_of(w, "water", [("level", "6")]))
+        assert !w.swimming(m)
+        put(mut w, (6, 0, 0), state_of(w, "water", [("level", "0")]))
+        assert w.swimming(m)
+    }
+}

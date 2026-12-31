@@ -14,11 +14,20 @@ fn World.mark_ticks(mut w: World) {
 
 fn World.block_name(w: World, block: u64) -> str { "$NAMESPACE${w.data.blocks[block].name}" }
 
+/// Vanilla keeps these ticks in a list of their own, `fluid_ticks`.
+pub fn is_fluid_tick(tag: view marrow.Tag) -> bool {
+    if tag is .Compound(f) {
+        let id = without_namespace(text_field(f, "i"))
+        return id == "water" || id == "lava"
+    }
+    false
+}
+
 /// The saved ticks of every chunk, by chunk key.
 fn World.tick_tags(w: World) -> Map<u64, Vec<marrow.Tag>> {
     let out: Map<u64, Vec<marrow.Tag>> = Map.new()
     for t in w.pulse.saved_ticks() {
-        let tick = marrow.Tick { x: t.pos.x, y: t.pos.y, z: t.pos.z, delay: t.delay, priority: t.priority, id: w.block_name(t.block) }
+        let tick = marrow.Tick { x: t.pos.x, y: t.pos.y, z: t.pos.z, delay: t.delay, priority: t.priority, id: if !t.fluid { w.block_name(t.block) } else if t.block == 0 { "${NAMESPACE}water" } else { "${NAMESPACE}lava" } }
         let key = chunk_key(chunk_at(t.pos.x, t.pos.z))
         let list = out.remove(key) ?? []
         list.push(tick.to_tag())
@@ -98,9 +107,16 @@ fn World.fill_ticks(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         let y = marrow.int_field(f, "y") ?? 0
         let z = marrow.int_field(f, "z") ?? 0
         if chunk_at(x, z) != at { continue }
-        let .Some(block) = w.block_ids.lookup(without_namespace(text_field(f, "i"))) else { continue }
+        let id = without_namespace(text_field(f, "i"))
+        let fluid = is_fluid_tick(tag)
+        let block: u64 = if fluid {
+            if id == "lava" { 1 } else { 0 }
+        } else {
+            let .Some(known) = w.block_ids.lookup(id) else { continue }
+            known.to_u64()
+        }
         w.pulse.restore_tick(pulse.SavedTick {
-            pos: placing.Pos { x, y, z }, block: block.to_u64(), delay: marrow.int_field(f, "t") ?? 0, priority: marrow.int_field(f, "p") ?? 0,
+            pos: placing.Pos { x, y, z }, fluid, block, delay: marrow.int_field(f, "t") ?? 0, priority: marrow.int_field(f, "p") ?? 0,
         })
     }
 }

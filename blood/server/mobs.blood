@@ -240,7 +240,11 @@ fn World.walk_mob(w: World, mut m: Mob) -> bool {
 /// Vanilla's `travel`: `drive` is how hard the mob walks where it looks, as a share of its speed.
 fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
     let feet = (m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32())
-    let fluid = w.fluid(feet.0, feet.1, feet.2)
+    let (depth, lava, (vx, vy, vz)) = w.carried((m.x, m.y, m.z), (m.vx, m.vy, m.vz))
+    let fluid = if depth <= 0.0 { 0 } else if lava { LAVA } else { WATER }
+    m.vx = vx
+    m.vy = vy
+    m.vz = vz
     let was = m.ground
     if m.brain.jump_delay > 0 { m.brain.jump_delay -= 1 }
     if jump {
@@ -386,9 +390,12 @@ fn World.weather_mob(mut w: World, mut m: Mob) {
         for y in m.y.floor().to_i32()..(m.y + m.height - 0.001).floor().to_i32() + 1 {
             for z in (m.z - half).floor().to_i32()..(m.z + half).floor().to_i32() + 1 {
                 let fluid = w.fluid(x, y, z)
-                if fluid == LAVA { lava = true }
-                if fluid == WATER { water = true }
-                if fluid != 0 { continue }
+                if fluid != 0 {
+                    if w.point_in(x.to_f64(), std.num.max(y.to_f64(), m.y), z.to_f64(), fluid) {
+                        if fluid == LAVA { lava = true } else { water = true }
+                    }
+                    continue
+                }
                 let name = w.name_at(x, y, z)
                 if name == "fire" { fire = std.f32.max(fire, 1.0) }
                 if name == "soul_fire" { fire = 2.0 }

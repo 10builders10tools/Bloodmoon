@@ -206,7 +206,9 @@ fn Features.spring(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
         }
     }
     if rocks == f.springs[at].rocks && holes == f.springs[at].holes {
+        let before = d.area.writes.len()
         d.area.set(f.palette, x, y, z, f.springs[at].state)
+        if d.area.writes.len() > before { d.area.writes[before].flows = true }
     }
 }
 
