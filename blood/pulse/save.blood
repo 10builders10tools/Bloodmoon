@@ -1,6 +1,12 @@
 /// What of the engine goes to disk with its chunk, and how it comes back.
 namespace pulse
 
+/// Goes on counting from a saved time, before anything is scheduled.
+pub fn Engine.start_at(mut e: Engine, time: u64) {
+    e.time = time
+    e.ran = time
+}
+
 @derive(Copy)
 pub struct SavedTick {
     pub pos: placing.Pos

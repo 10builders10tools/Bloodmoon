@@ -1,0 +1,45 @@
+/// The time of day, which also counts the world's ticks. Clients run their own clock between updates.
+namespace server
+
+/// Vanilla's file, but the seed's `level.dat` is never written again.
+const CLOCK_DIR: str = "data/minecraft"
+const CLOCK_FILE: str = "data/minecraft/world_clocks.dat"
+/// `minecraft:overworld` is the first clock in its registry.
+const OVERWORLD_CLOCK: i32 = 0
+const TIME_EVERY: u64 = 20
+
+fn set_time(time: u64) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let now = vascular.SetTime { game_time: time.to_i64(), clocks: [vascular.ClockUpdate { clock: OVERWORLD_CLOCK, ticks: time.to_i64(), partial: 0.0, rate: 1.0 }] }
+    now.encode_out_play_set_time(mut body)
+    body
+}
+
+fn write_time(dir: str, time: u64) needs { std.sys.Fs } fails { std.sys.IoError, marrow.Error } {
+    let clock: Vec<marrow.Field> = [field("total_ticks", .Long(time.to_i64()))]
+    let data: Vec<marrow.Field> = [field("DataVersion", .Int(marrow.MAX_DATA_VERSION)), field("minecraft:overworld", .Compound(clock))]
+    let bytes = marrow.encode("", [field("data", .Compound(data))])?
+    std.sys.Fs.make_dir_all("$dir/$CLOCK_DIR")?
+    std.sys.Fs.write_durable("$dir/$CLOCK_FILE", std.compress.gzip.compress_level(bytes, 6), .Stable)?
+}
+
+fn inner(fields: Vec<marrow.Field>, name: str) -> Option<Vec<marrow.Field>> {
+    let .Some(i) = marrow.find_field(fields, name) else { return .None }
+    if fields[i].tag is .Compound(f) { .Some(f.clone()) } else { .None }
+}
+
+/// The saved time. A lost clock is no reason to keep the world shut, so then it is morning.
+pub fn read_time(dir: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } {
+    let path = "$dir/$CLOCK_FILE"
+    try {
+        if !std.sys.Fs.exists(path)? { return 0 }
+        let doc = marrow.decode(marrow.decompress(.Gzip, std.sys.Fs.read(path)?)?)?
+        let clock = inner(inner(doc.root, "data") ?? [], "minecraft:overworld") ?? []
+        if marrow.find_field(clock, "total_ticks") is .Some(i) {
+            // Below the end, so it can still count on.
+            if clock[i].tag is .Long(t) { return std.num.clamp(t, 0, 9000000000000000000).to_u64() }
+        }
+    } catch { _ => {} }
+    std.sys.Stdio.eprintln("cannot read the time in $path, so the day starts anew")
+    0
+}

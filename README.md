@@ -22,6 +22,7 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Protection against seed crackers: every world has its own secret, so the same seed gives other land than in the official game. Keep `world/level.dat` private.
 - A render distance of 8 chunks
 - Redstone as in the official game: dust, torches, repeaters, comparators, pistons, rails, tripwire, doors and the other parts, saved with the world
+- Day and night
 - Chat, and messages when players join and leave
 - Online mode: Mojang accounts are checked, traffic is encrypted and players have their skins
 

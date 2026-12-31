@@ -361,6 +361,7 @@ fn serve(
             let news = world.take_news(mut view)
             let talk = std.mem.replace(mut world.talk, [])
             for one in talk { log(one.line) }
+            let clock: Option<std.bytes.Bytes> = if ticks % TIME_EVERY == 0 { .Some(set_time(world.pulse.time)) } else { .None }
             world.serve(mut view, requests)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
@@ -369,6 +370,7 @@ fn serve(
                 show_items(mut client.conn, world)
                 if client.conn.state == .Play && !client.conn.closing {
                     for one in talk { send(mut client.conn, one.body) }
+                    if clock is .Some(body) { send(mut client.conn, body) }
                 }
                 tick(mut client.conn, assets, mut view, now)
                 clients.insert(fd, move client)
@@ -414,6 +416,7 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
     let seed = world_seed(args.world, args.seed)?
     log("Preparing the world with seed ${seed.value}")
     let (generator, world) = load_terrain(args.assets, args.data, seed, assets.biomes, args.world)?
+    world.pulse.start_at(read_time(args.world))
     let names = state_names(world.data)
     assets.spawn = generator.spawn()
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?

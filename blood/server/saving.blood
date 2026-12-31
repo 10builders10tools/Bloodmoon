@@ -186,6 +186,7 @@ pub fn World.welcome(mut w: World, mut c: Conn, assets: Assets, now: u64) needs 
         return
     }
     join(mut c, assets, now)
+    send(mut c, set_time(w.pulse.time))
     w.announce("multiplayer.player.joined", c.name, "${c.name} joined the game")
 }
 
@@ -293,6 +294,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         w.ground.items[i].kept = true
     }
     let out = std.mem.replace(mut w.leaving, Batch.new())
+    out.time = w.pulse.time
     let edited: Vec<u64> = []
     for key in w.columns.keys_view() {
         if w.columns.get_view(key) is .Some(column) && column.edited { edited.push(key) }
