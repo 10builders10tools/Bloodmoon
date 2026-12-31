@@ -1,16 +1,11 @@
 /// What a dispenser does with an item: the behaviour the item names in the data.
-// shortcut: arrows are the only thing shot and no player can pick them up again, boats, minecarts, TNT,
+// shortcut: nothing is shot, boats, minecarts, TNT,
 // bottles, shears, fish buckets and the rest are thrown out as items. Add each with what it needs.
 namespace server
 
 const DISPENSER_SLOTS: u64 = 9
 const BONE_MEAL_EVENT: i32 = 1505
 const BONE_MEAL_PARTICLES: i32 = 15
-/// Vanilla's `ProjectileDispenseBehavior` for arrows.
-const SHOT_POWER: f64 = 1.1
-const SHOT_SPREAD: f64 = 0.103365
-const SHOT_DAMAGE: f64 = 2.0
-
 /// What became of the item.
 enum Used {
     /// Thrown out, as by a dropper.
@@ -138,22 +133,6 @@ fn World.hatch(mut w: World, front: (i32, i32, i32), name: str) -> Used {
     .One
 }
 
-fn World.shoot_arrow(mut w: World, at: (i32, i32, i32), d: (i32, i32, i32)) -> Used {
-    let .Some(type_id) = w.entity_type("arrow") else { return .Spit }
-    let (dx, dy, dz) = (d.0.to_f64(), d.1.to_f64(), d.2.to_f64())
-    let vx = (dx + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
-    let vy = (dy + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
-    let vz = (dz + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
-    let entity = w.ground.next
-    w.ground.next += 1
-    w.herd.arrows.push(Arrow {
-        entity, type_id, owner: -1, shooter: "entity.minecraft.arrow", x: at.0.to_f64() + 0.5 + 0.7 * dx,
-        y: at.1.to_f64() + 0.6 + 0.7 * dy, z: at.2.to_f64() + 0.5 + 0.7 * dz, vx, vy, vz,
-        power: SHOT_DAMAGE, stuck: .None, time: 0, life: 0, done: false, news: [],
-    })
-    .One
-}
-
 /// Uses the item in `slot` of the dispenser at `at` on the block it faces.
 fn World.use_item_of(mut w: World, at: (i32, i32, i32), slot: u64, facing: str) -> Used {
     let item = if w.boxes.items.get_view(box_key(at)) is .Some(stacks) { stacks[slot].dup() } else { return .Failed }
@@ -176,7 +155,8 @@ fn World.use_item_of(mut w: World, at: (i32, i32, i32), slot: u64, facing: str) 
         },
         "equipment" => w.equip(front, item),
         "spawn_egg" => w.hatch(front, name),
-        "default_projectile" => if name == "arrow" { w.shoot_arrow(at, toward(facing)) } else { .Spit },
+        // shortcut: nothing shot can be picked up, so arrows are thrown out until they can
+        "default_projectile" => .Spit,
         _ => .Spit,
     }
 }

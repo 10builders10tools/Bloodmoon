@@ -644,7 +644,7 @@ fn in_slot(w: World, at: (i32, i32, i32), slot: u64) -> str {
     out
 }
 
-test "a dispenser uses buckets, flint and steel, bone meal, armor, eggs and arrows" {
+test "a dispenser uses buckets, flint and steel, bone meal, armor and eggs" {
     provide { std.sys.Host } {
         let w = survival_world()?
         set_with(mut w, (4, 0, 4), "dispenser", [("facing", "east"), ("triggered", "false")])
@@ -661,7 +661,8 @@ test "a dispenser uses buckets, flint and steel, bone meal, armor, eggs and arro
         put(mut w, front, 0)
         assert dispense_one(mut w, "bone_meal") == 1
         assert dispense_one(mut w, "pig_spawn_egg") == 0 && w.herd.mobs.len() == 1
-        assert dispense_one(mut w, "arrow") == 0 && w.herd.arrows.len() == 1
+        assert dispense_one(mut w, "arrow") == 0 && w.herd.arrows.is_empty() && w.ground.items.len() == 1
+        w.ground.items.clear()
         assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.len() == 1
         w.ground.items.clear()
         w.wearers = [Wearer { entity: 1, x: 5.5, y: 0.0, z: 4.5, height: HEIGHT_STANDING, bare: [true, true, true, true] }]
