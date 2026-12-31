@@ -627,3 +627,47 @@ test "a shulker box carries its contents through breaking, pistons and a dispens
         assert count_all(w) == 1 && w.ground.items[0].stack.patch.len() == 1
     }
 }
+
+fn dispense_one(mut w: World, name: str) -> u64 {
+    let at: (i32, i32, i32) = (4, 0, 4)
+    w.boxes.items.insert(box_key(at), Vec.filled(9, inventory.Stack.empty()))
+    set_slot(mut w, at, 0, item(w, name, 1))
+    w.dispense(at)
+    slot_count(w, at, 0)
+}
+
+fn in_slot(w: World, at: (i32, i32, i32), slot: u64) -> str {
+    let out = ""
+    if w.boxes.items.get_view(box_key(at)) is .Some(stacks) {
+        if !stacks[slot].is_empty() { out = w.items.menus.items.list[stacks[slot].item].name.clone() }
+    }
+    out
+}
+
+test "a dispenser uses buckets, flint and steel, bone meal, armor, eggs and arrows" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        set_with(mut w, (4, 0, 4), "dispenser", [("facing", "east"), ("triggered", "false")])
+        let front: (i32, i32, i32) = (5, 0, 4)
+        // the water goes down and the empty bucket takes its place, then takes it up again
+        assert dispense_one(mut w, "water_bucket") == 1 && in_slot(w, (4, 0, 4), 0) == "bucket"
+        assert name_of(w, front) == "water"
+        w.dispense((4, 0, 4))
+        assert name_of(w, front) == "air" && in_slot(w, (4, 0, 4), 0) == "water_bucket"
+        assert dispense_one(mut w, "flint_and_steel") == 1 && name_of(w, front) == "fire" && w.ground.items.is_empty()
+        put(mut w, front, state_of(w, "wheat", [("age", "0")]))
+        assert dispense_one(mut w, "bone_meal") == 0 && property(w.data, w.block(5, 0, 4) ?? 0, "age") != "0"
+        // nothing to do it on: it stays
+        put(mut w, front, 0)
+        assert dispense_one(mut w, "bone_meal") == 1
+        assert dispense_one(mut w, "pig_spawn_egg") == 0 && w.herd.mobs.len() == 1
+        assert dispense_one(mut w, "arrow") == 0 && w.herd.arrows.len() == 1
+        assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.len() == 1
+        w.ground.items.clear()
+        w.wearers = [Wearer { entity: 1, x: 5.5, y: 0.0, z: 4.5, height: HEIGHT_STANDING, bare: [true, true, true, true] }]
+        assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.is_empty()
+        assert w.worn.len() == 1 && w.worn[0].1 == FIRST_ARMOR + 3
+        // the head is taken now
+        assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.len() == 1
+    }
+}
