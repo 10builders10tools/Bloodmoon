@@ -1,6 +1,6 @@
 /// Vanilla's `FireBlock`: burning down, spreading, and lava setting things alight.
-// shortcut: there is no weather and no biome here, so no rain puts fire out and none burns faster. TNT does
-// not burn until explosions exist. Add each with what it needs.
+// shortcut: there is no weather and no biome here, so no rain puts fire out and nothing burns faster. TNT stays
+// as it is until there is primed TNT. Add each with what it needs.
 namespace pulse
 
 const FIRE_MAX_AGE: u16 = 15
