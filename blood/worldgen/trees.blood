@@ -683,10 +683,10 @@ fn Features.on_ground(f: Features, mut d: Deco, mut g: Grown, tree: u64, at: u64
     let z1 = logs[0].2
     for p in logs {
         if p.1 == y {
-            x0 = std.num.min(x0, p.0.clone())
-            x1 = std.num.max(x1, p.0.clone())
-            z0 = std.num.min(z0, p.2.clone())
-            z1 = std.num.max(z1, p.2.clone())
+            x0 = std.num.min(x0, p.0)
+            x1 = std.num.max(x1, p.0)
+            z0 = std.num.min(z0, p.2)
+            z1 = std.num.max(z1, p.2)
         }
     }
     let radius = f.trees[tree].decorators[at].radius
@@ -754,12 +754,12 @@ fn Features.update_leaves(f: Features, mut d: Deco, logs: Vec<(i32, i32, i32)>, 
     for p in leaves { all.push((p.0, p.1, p.2)) }
     for p in decorations { all.push((p.0, p.1, p.2)) }
     for p in all {
-        low[0] = std.num.min(low[0], p.0.clone())
-        low[1] = std.num.min(low[1], p.1.clone())
-        low[2] = std.num.min(low[2], p.2.clone())
-        high[0] = std.num.max(high[0], p.0.clone())
-        high[1] = std.num.max(high[1], p.1.clone())
-        high[2] = std.num.max(high[2], p.2.clone())
+        low[0] = std.num.min(low[0], p.0)
+        low[1] = std.num.min(low[1], p.1)
+        low[2] = std.num.min(low[2], p.2)
+        high[0] = std.num.max(high[0], p.0)
+        high[1] = std.num.max(high[1], p.1)
+        high[2] = std.num.max(high[2], p.2)
     }
     let span: Vec<u64> = []
     for i in 0..3u64 {
@@ -795,7 +795,8 @@ fn Features.update_leaves(f: Features, mut d: Deco, logs: Vec<(i32, i32, i32)>, 
             if value == "" || f.palette.value(state, "persistent") == "" || f.tagged(state, "prevents_nearby_leaf_decay") {
                 continue
             }
-            if (std.num.parse_i64(value) catch { _ => 0 }) < reached.to_i64() {
+            // A distance is a single digit.
+            if value.byte(0).to_i32() - 48 < reached {
                 continue
             }
             d.area.set(f.palette, x, y, z, f.palette.with(state, "distance", "$reached"))

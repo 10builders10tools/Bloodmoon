@@ -282,6 +282,7 @@ fn Palette.value(p: Palette, state: u16, property: str) -> str {
 }
 
 /// One block that decorating a chunk changes.
+@derive(Copy)
 pub struct Write { pub x: i32, pub y: i32, pub z: i32, pub state: u16 }
 
 struct Area {

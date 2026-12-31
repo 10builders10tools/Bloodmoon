@@ -794,7 +794,7 @@ fn Features.named(mut f: Features, name: str, depth: u64) -> u64 needs { std.sys
 }
 
 /// `fill_placed`, leaving an empty feature and a note when it needs something not written.
-fn Features.load_placed(mut f: Features, at: u64, label: str, c: std.json.Cursor, depth: u64) needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+fn Features.load_placed(mut f: Features, at: u64, label: str, c: std.json.Cursor, depth: u64) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
     try {
         f.fill_placed(at, c, depth)?
     } catch {

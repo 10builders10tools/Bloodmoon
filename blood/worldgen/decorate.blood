@@ -260,10 +260,10 @@ fn Features.modify(f: Features, mut d: Deco, placed: u64, top: u64, index: u64, 
         let depth = d.area.top(H_SURFACE, x, z) - d.area.top(H_OCEAN, x, z)
         count = if depth <= f.placed[placed].modifiers[index].high { 1 } else { 0 }
     } else if kind == M_SURFACE_THRESHOLD {
-        let top = d.area.top(f.placed[placed].modifiers[index].heightmap, x, z)
+        let surface = d.area.top(f.placed[placed].modifiers[index].heightmap, x, z)
         let low = f.placed[placed].modifiers[index].low
         let high = f.placed[placed].modifiers[index].high
-        count = if top + low <= y && y <= top + high { 1 } else { 0 }
+        count = if surface + low <= y && y <= surface + high { 1 } else { 0 }
     } else if kind == M_NOISE_COUNT {
         let factor = f.placed[placed].modifiers[index].factor
         let noise = simplex_sum(f.foliage, x.to_f64() / factor, z.to_f64() / factor)

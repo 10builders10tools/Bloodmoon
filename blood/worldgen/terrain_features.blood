@@ -82,7 +82,7 @@ fn Features.ore_vein(f: Features, mut d: Deco, ore: u64, x: i32, y: i32, z: i32)
     let gap = length / size.to_f64()
     let widest = 0.0
     for r in radius {
-        widest = std.num.max(widest, r.clone())
+        widest = std.num.max(widest, r)
     }
     for i in 0..count - 1 {
         let mine = radius[i]
