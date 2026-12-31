@@ -33,7 +33,7 @@ fn small_world() -> World fails { Bad } {
     let .Some(light) = solar.Solar.new(tables, -64, SECTIONS, true) else { fail Bad { why: "light tables" } }
     let table = inventory.Items.new()
     try { table.add(1, inventory.Item { name: "stone", max: 64 })? } catch { inventory.BadData { .. } => {} }
-    let items = ItemRules { menus: inventory.Rules { items: table, recipes: inventory.Recipes.new() }, names: [], ids: Map.new(), screens: Map.new() }
+    let items = ItemRules { menus: inventory.Rules { items: table, recipes: inventory.Recipes.new() }, names: [], ids: Map.new(), screens: Map.new(), burn: [] }
     let w = World.new(move light, [KIND_AIR, KIND_MOTION], move data, move items, "")
     let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
     for i in 0..64 * 256u64 { blocks[i] = 1 }

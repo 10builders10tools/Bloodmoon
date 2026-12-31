@@ -1,0 +1,271 @@
+/// Furnaces, blast furnaces and smokers: vanilla's `AbstractFurnaceBlockEntity`.
+// shortcut: no experience is kept or given for what was cooked, add it with experience.
+namespace server
+
+const INPUT: u64 = 0
+const FUEL: u64 = 1
+const OUTPUT: u64 = 2
+const FURNACE_SLOTS: u64 = 3
+
+@derive(Copy)
+struct Furnace {
+    at: (i32, i32, i32)
+    /// Ticks the burning fuel has left and had.
+    lit: u64
+    lit_total: u64
+    /// How far the item being cooked is, of how much.
+    done: u64
+    total: u64
+    /// 2 in a blast furnace or smoker.
+    speed: u64
+    /// The item in the input slot last time, and its recipe.
+    input: u64
+    recipe: u64
+}
+
+const NO_RECIPE: u64 = 0xFFFFFFFF
+
+pub struct Furnaces {
+    list: Vec<Furnace>,
+    /// Box key to place in `list`.
+    index: Map<u64, u64>,
+}
+
+pub fn Furnaces.new() -> Furnaces { Furnaces { list: [], index: Map.new() } }
+
+fn cooker_of(o: Opens) -> inventory.Cooker {
+    match o {
+        .BlastFurnace => .Blasting,
+        .Smoker => .Smoking,
+        _ => .Smelting,
+    }
+}
+
+fn World.is_furnace(w: World, at: (i32, i32, i32)) -> bool {
+    let kind = w.opens(at)
+    kind == .Furnace || kind == .BlastFurnace || kind == .Smoker
+}
+
+fn World.add_furnace(mut w: World, at: (i32, i32, i32)) {
+    let key = box_key(at)
+    if !w.boxes.items.contains(key) { w.boxes.items.insert(key, Vec.filled(FURNACE_SLOTS, inventory.Stack.empty())) }
+    if w.furnaces.index.contains(key) { return }
+    w.furnaces.index.insert(key, w.furnaces.list.len())
+    w.furnaces.list.push(Furnace { at, lit: 0, lit_total: 0, done: 0, total: 0, speed: 1, input: 0, recipe: NO_RECIPE })
+}
+
+/// Another block took its place: nothing of the old fire carries over.
+fn World.reset_furnace(mut w: World, at: (i32, i32, i32)) {
+    let .Some(i) = w.furnaces.index.lookup(box_key(at)) else { return }
+    w.furnaces.list[i] = Furnace { at, lit: 0, lit_total: 0, done: 0, total: 0, speed: 1, input: 0, recipe: NO_RECIPE }
+}
+
+fn World.drop_furnaces(mut w: World) {
+    let left: Vec<Furnace> = []
+    w.furnaces.index = Map.new()
+    for f in std.mem.replace(mut w.furnaces.list, []) {
+        if !w.is_furnace(f.at) { continue }
+        w.furnaces.index.insert(box_key(f.at), left.len())
+        left.push(f)
+    }
+    w.furnaces.list = move left
+}
+
+/// Whether one more result of the recipe fits into the output slot.
+fn World.has_room(w: World, key: u64, recipe: u64) -> bool {
+    let .Some(stacks) = w.boxes.items.get_view(key) else { return false }
+    let result = w.items.menus.recipes.cooking[recipe].result.dup()
+    let out = stacks[OUTPUT].dup()
+    out.is_empty() || (out.same(result) && out.count + result.count <= out.max_size(w.items.menus.items))
+}
+
+/// Takes one fuel; what it leaves behind stays in the slot or drops.
+fn World.burn_fuel(mut w: World, f: Furnace) {
+    let key = box_key(f.at)
+    let .Some(stacks) = w.boxes.items.remove(key) else { return }
+    let item = stacks[FUEL].item
+    let remainder = w.items.menus.items.find(w.items.menus.items.list[item].remainder) ?? 0
+    stacks[FUEL].shrink(1)
+    let spilled: Vec<inventory.Stack> = []
+    if remainder != 0 {
+        if stacks[FUEL].is_empty() {
+            stacks[FUEL] = inventory.Stack.of(remainder, 1)
+        } else {
+            spilled.push(inventory.Stack.of(remainder, 1))
+        }
+    }
+    w.boxes.items.insert(key, move stacks)
+    w.spill(f.at, spilled)
+}
+
+fn World.cook(mut w: World, f: Furnace) {
+    let key = box_key(f.at)
+    let .Some(stacks) = w.boxes.items.remove(key) else { return }
+    let result = w.items.menus.recipes.cooking[f.recipe].result.dup()
+    if stacks[OUTPUT].is_empty() {
+        stacks[OUTPUT] = move result
+    } else {
+        stacks[OUTPUT] = stacks[OUTPUT].with_count(stacks[OUTPUT].count + result.count)
+    }
+    // a wet sponge fills a bucket waiting in the fuel slot
+    if w.items.menus.items.list[stacks[INPUT].item].name == "wet_sponge" && !stacks[FUEL].is_empty()
+        && w.items.menus.items.list[stacks[FUEL].item].name == "bucket" {
+        stacks[FUEL] = inventory.Stack.of(w.items.menus.items.find("water_bucket") ?? 0, 1)
+    }
+    stacks[INPUT].shrink(1)
+    w.boxes.items.insert(key, move stacks)
+}
+
+/// One tick of one furnace. True when its items changed.
+fn World.tick_furnace(mut w: World, mut f: Furnace) -> bool {
+    let key = box_key(f.at)
+    let (input, fuel) = if w.boxes.items.get_view(key) is .Some(stacks) {
+        (if stacks[INPUT].is_empty() { 0 } else { stacks[INPUT].item }, if stacks[FUEL].is_empty() { 0 } else { stacks[FUEL].item })
+    } else {
+        return false
+    }
+    if input != f.input {
+        // another item starts over
+        f.input = input
+        f.recipe = if input == 0 { NO_RECIPE } else { w.items.menus.recipes.cooking_for(cooker_of(w.opens(f.at)), input) ?? NO_RECIPE }
+        f.done = 0
+        f.total = if f.recipe == NO_RECIPE { 0 } else { w.cook_time(f) }
+    }
+    let was_lit = f.lit > 0
+    if f.lit > 0 { f.lit -= 1 }
+    let lit = f.lit > 0
+    let changed = false
+    if lit || (fuel != 0 && input != 0) {
+        if input == 0 {
+            f.done = 0
+        } else if f.recipe != NO_RECIPE {
+            if w.has_room(key, f.recipe) {
+                if !lit && fuel != 0 {
+                    let burn = if fuel < w.items.burn.len() { w.items.burn[fuel] } else { 0 }
+                    let fast = w.opens(f.at) != .Furnace
+                    f.speed = if fast { 2 } else { 1 }
+                    f.lit = if fast { burn / 2 } else { burn }
+                    f.lit_total = f.lit
+                    if f.total > 0 && f.done < f.total {
+                        let total = w.cook_time(f)
+                        f.done = (f.done * total + f.total - 1) / f.total
+                        f.total = total
+                    }
+                    if f.lit > 0 {
+                        w.burn_fuel(f)
+                        lit = true
+                        changed = true
+                    }
+                }
+                if lit {
+                    f.done += 1
+                    if f.done >= f.total {
+                        f.done = 0
+                        f.total = w.cook_time(f)
+                        w.cook(f)
+                        changed = true
+                    }
+                } else {
+                    f.done = 0
+                }
+            } else {
+                f.done = 0
+            }
+        }
+    } else if f.done > 0 {
+        // the heat goes, and the progress with it
+        f.done = f.done - std.num.min(f.done, 2)
+    }
+    if was_lit != lit {
+        let p = placing.Pos { x: f.at.0, y: f.at.1, z: f.at.2 }
+        w.pulse.set_lit(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p, lit)
+        w.settle()
+    }
+    // progress is saved with the items, in one piece
+    if was_lit || lit || f.done > 0 { let _ = w.boxes.changed.insert(key) }
+    changed
+}
+
+fn World.cook_time(w: World, f: Furnace) -> u64 {
+    (w.items.menus.recipes.cooking[f.recipe].ticks + f.speed - 1) / f.speed
+}
+
+/// Runs the furnaces near players, once a tick.
+fn World.tick_furnaces(mut w: World, centers: Vec<(i64, i64)>) {
+    let gone = false
+    for i in 0..w.furnaces.list.len() {
+        let f = w.furnaces.list[i]
+        if !w.is_furnace(f.at) {
+            gone = true
+            continue
+        }
+        let here = chunk_at(f.at.0, f.at.2)
+        let active = false
+        for c in centers { active = active || near(here, c) }
+        if !active { continue }
+        let changed = w.tick_furnace(mut f)
+        w.furnaces.list[i] = f
+        if changed {
+            let _ = w.boxes.changed.insert(box_key(f.at))
+            w.contents_changed([f.at])
+        }
+    }
+    if gone { w.drop_furnaces() }
+}
+
+/// What a window of the furnace at `at` shows as its bars.
+fn World.furnace_bars(w: World, at: (i32, i32, i32)) -> Option<Vec<u64>> {
+    let i = w.furnaces.index.lookup(box_key(at)) ?? return .None
+    let f = w.furnaces.list[i]
+    .Some([f.lit, f.lit_total, f.done, f.total])
+}
+
+/// Sends the bars that moved.
+fn show_furnace(mut c: Conn, w: World) {
+    if c.closing || c.state != .Play || c.bag.window == 0 || c.bag.parts.len() != 1 { return }
+    let .Some(now) = w.furnace_bars(c.bag.parts[0]) else { return }
+    for i in 0..now.len() {
+        if i < c.bag.bars.len() && c.bag.bars[i] == now[i] { continue }
+        let body = std.bytes.Bytes.new()
+        let data = vascular.ContainerData { window: c.bag.window, property: i.to_u32().to_i32().to_i16(), value: std.num.min(now[i], 32767).to_u32().to_i32().to_i16() }
+        data.encode_out_play_container_set_data(mut body)
+        send(mut c, body)
+    }
+    c.bag.bars = move now
+}
+
+fn World.furnace_tag(w: World, at: (i32, i32, i32), mut fields: Vec<marrow.Field>) {
+    let .Some(i) = w.furnaces.index.lookup(box_key(at)) else { return }
+    let f = w.furnaces.list[i]
+    fields.push(field("lit_time_remaining", .Int(f.lit.to_u32().to_i32())))
+    fields.push(field("lit_total_time", .Int(f.lit_total.to_u32().to_i32())))
+    fields.push(field("cooking_time_spent", .Int(f.done.to_u32().to_i32())))
+    fields.push(field("cooking_total_time", .Int(f.total.to_u32().to_i32())))
+    fields.push(field("speed_multiplier", .Float(f.speed.to_u32().to_i32().to_f32())))
+}
+
+fn World.fill_furnace(mut w: World, at: (i32, i32, i32), fields: Vec<marrow.Field>) {
+    w.add_furnace(at)
+    let .Some(i) = w.furnaces.index.lookup(box_key(at)) else { return }
+    let f = w.furnaces.list[i]
+    f.lit = saved_ticks_of(fields, "lit_time_remaining")
+    f.lit_total = saved_ticks_of(fields, "lit_total_time")
+    f.done = saved_ticks_of(fields, "cooking_time_spent")
+    f.total = saved_ticks_of(fields, "cooking_total_time")
+    if marrow.find_field(fields, "speed_multiplier") is .Some(k) {
+        if fields[k].tag is .Float(s) { f.speed = if s >= 2.0 { 2 } else { 1 } }
+    }
+    // what is in the input slot was being cooked already
+    if w.boxes.items.get_view(box_key(at)) is .Some(stacks) {
+        if !stacks[INPUT].is_empty() {
+            f.input = stacks[INPUT].item
+            f.recipe = w.items.menus.recipes.cooking_for(cooker_of(w.opens(at)), f.input) ?? NO_RECIPE
+            if f.recipe != NO_RECIPE && f.total == 0 { f.total = w.cook_time(f) }
+        }
+    }
+    w.furnaces.list[i] = f
+}
+
+fn saved_ticks_of(fields: Vec<marrow.Field>, name: str) -> u64 {
+    std.num.clamp(marrow.int_field(fields, name) ?? 0, 0, 1000000).to_u32().to_u64()
+}

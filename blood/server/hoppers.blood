@@ -70,8 +70,9 @@ fn World.is_bare(w: World, parts: Vec<(i32, i32, i32)>) -> bool {
 }
 
 /// Puts as much of `stack` into the container as fits, slot by slot, and leaves the rest in it.
-fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.Stack) -> bool {
+fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.Stack, side: u8) -> bool {
     w.make_boxes(parts)
+    let furnace = w.is_furnace(parts[0])
     let bare = w.is_bare(parts)
     let moved = false
     for p in parts {
@@ -80,8 +81,11 @@ fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.
         let stacks = w.boxes.items.remove(key) ?? continue
         for i in 0..stacks.len() {
             if stack.is_empty() { break }
+            if furnace && !w.fits(i, stack, stacks[FUEL], side) { continue }
             if stacks[i].is_empty() {
-                stacks[i] = stack.split(stack.max_size(w.items.menus.items))
+                // an empty bucket waits alone in the fuel slot
+                let most = if furnace && i == FUEL && w.item_name(stack.item) == "bucket" { 1 } else { stack.max_size(w.items.menus.items) }
+                stacks[i] = stack.split(most)
                 moved = true
             } else if stacks[i].same(stack) && stacks[i].count < stacks[i].max_size(w.items.menus.items) {
                 let n = std.num.min(stack.count, stacks[i].max_size(w.items.menus.items) - stacks[i].count)
@@ -104,14 +108,39 @@ fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.
     moved
 }
 
+fn World.item_name(w: World, item: u64) -> str { w.items.menus.items.list[item].name.clone() }
+
+/// Vanilla's furnace faces: the top fills the input, the sides and bottom the fuel.
+fn World.fits(w: World, slot: u64, stack: inventory.Stack, fuel: inventory.Stack, side: u8) -> bool {
+    if side == placing.UP { return slot == INPUT }
+    if slot != FUEL { return false }
+    let name = w.item_name(stack.item)
+    w.items.menus.items.list[stack.item].fuel || (name == "bucket" && !(!fuel.is_empty() && w.item_name(fuel.item) == "bucket"))
+}
+
+/// The slots that can be drawn from below a container.
+fn World.out_slots(w: World, at: (i32, i32, i32)) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if w.is_furnace(at) {
+        out.push(OUTPUT)
+        // only buckets leave the fuel slot again
+        if w.boxes.items.get_view(box_key(at)) is .Some(stacks) {
+            if !stacks[FUEL].is_empty() && w.item_name(stacks[FUEL].item).ends_with("bucket") && w.item_name(stacks[FUEL].item) != "lava_bucket" { out.push(FUEL) }
+        }
+        return out
+    }
+    for i in 0..w.slots(at) { out.push(i) }
+    out
+}
+
 /// Moves one item from a slot of `from` into the container at `to`.
-fn World.move_one(mut w: World, from: (i32, i32, i32), slot: u64, to: Vec<(i32, i32, i32)>) -> bool {
+fn World.move_one(mut w: World, from: (i32, i32, i32), slot: u64, to: Vec<(i32, i32, i32)>, side: u8) -> bool {
     let key = box_key(from)
     let one = inventory.Stack.empty()
     if w.boxes.items.get_view(key) is .Some(stacks) {
         if !stacks[slot].is_empty() { one = stacks[slot].with_count(1) }
     }
-    if one.is_empty() || !w.put_in(to, mut one) { return false }
+    if one.is_empty() || !w.put_in(to, mut one, side) { return false }
     // the target may be the same box, so it is looked up again
     if w.boxes.items.remove(key) is .Some(stacks) {
         stacks[slot].shrink(1)
@@ -129,8 +158,10 @@ fn World.eject(mut w: World, at: (i32, i32, i32)) -> bool {
     let to = beside_named(at, facing)
     let parts = w.container_at(to)
     if parts.is_empty() { return false }
+    // the face of the target the item goes in by
+    let side = placing.opposite(side_of(facing))
     for slot in 0..w.slots(at) {
-        if w.move_one(at, slot, parts) {
+        if w.move_one(at, slot, parts, side) {
             w.contents_changed(parts)
             return true
         }
@@ -144,8 +175,8 @@ fn World.suck(mut w: World, at: (i32, i32, i32), lying: Map<u64, Vec<u64>>) -> b
     let parts = w.container_at(above)
     if !parts.is_empty() {
         for p in parts {
-            for slot in 0..w.slots(p) {
-                if w.move_one(p, slot, [at]) {
+            for slot in w.out_slots(p) {
+                if w.move_one(p, slot, [at], placing.UP) {
                     w.contents_changed(parts)
                     return true
                 }
@@ -167,7 +198,7 @@ fn World.suck(mut w: World, at: (i32, i32, i32), lying: Map<u64, Vec<u64>>) -> b
             if x + half <= at.0.to_f64() || x - half >= at.0.to_f64() + 1.0 { continue }
             if z + half <= at.2.to_f64() || z - half >= at.2.to_f64() + 1.0 { continue }
             let rest = w.ground.items[i].stack.dup()
-            if !w.put_in([at], mut rest) { continue }
+            if !w.put_in([at], mut rest, placing.UP) { continue }
             w.ground.items[i].kept = false
             w.ground.items[i].stack = rest.dup()
             if !rest.is_empty() {
@@ -234,6 +265,11 @@ fn beside_named(at: (i32, i32, i32), facing: str) -> (i32, i32, i32) {
     (at.0 + d.0, at.1 + d.1, at.2 + d.2)
 }
 
+fn side_of(facing: str) -> u8 {
+    if facing == "down" { placing.DOWN } else if facing == "up" { placing.UP } else if facing == "north" { placing.NORTH }
+    else if facing == "south" { placing.SOUTH } else if facing == "west" { placing.WEST } else { placing.EAST }
+}
+
 fn toward(facing: str) -> (i32, i32, i32) {
     if facing == "down" { (0, -1, 0) } else if facing == "up" { (0, 1, 0) } else if facing == "north" { (0, 0, -1) }
     else if facing == "south" { (0, 0, 1) } else if facing == "west" { (-1, 0, 0) } else { (1, 0, 0) }
@@ -263,7 +299,7 @@ fn World.dispense(mut w: World, at: (i32, i32, i32)) {
     if kind == .Dropper {
         let parts = w.container_at(beside_named(at, facing))
         if !parts.is_empty() {
-            if w.move_one(at, slot, parts) {
+            if w.move_one(at, slot, parts, placing.opposite(side_of(facing))) {
                 w.contents_changed(parts)
                 w.contents_changed([at])
             }
