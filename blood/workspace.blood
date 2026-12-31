@@ -1,1 +1,9 @@
-Workspace { members: ["data", "inventory", "marrow", "placing", "server", "solar", "vascular", "worldgen"] }
+Workspace {
+    members: ["data", "inventory", "marrow", "placing", "server", "solar", "vascular", "worldgen"]
+    // What the HTTPS client behind the session server check may reach.
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

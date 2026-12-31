@@ -20,6 +20,9 @@ pub const MAX_PENDING: u64 = 64
 /// Finished chunks kept for the next player, about 20 KB each.
 pub const MAX_FRAMES: u64 = 2048
 const FLYING: u8 = 2
+/// The login option that switches encryption on.
+const ENCRYPTION: u8 = 1
+const PROTOCOL_ERROR: str = "Protocol error"
 pub const WORLD_BORDER: f64 = 30000000.0
 
 @derive(Copy, Eq)
@@ -27,6 +30,12 @@ pub enum State {
     Handshake,
     Status,
     Login,
+    /// The encryption request is out.
+    Key,
+    /// The session server is being asked.
+    Authenticating,
+    /// Waits for the client to switch encryption on.
+    Applying,
     LoginSent,
     Config,
     ConfigSent,
@@ -107,6 +116,18 @@ pub struct Conn {
     window_at: (i32, i32, i32),
     center: Option<(i64, i64)>,
     chunks: Vec<(i64, i64)>,
+    /// The server's public key, when players are checked against Mojang.
+    online: Option<[u8; 44]>,
+    /// This connection's part of the key derivation.
+    salt: u64,
+    /// The client's answer to the encryption request, until a thread takes it on.
+    claim: Option<Claim>,
+    /// The ciphers to switch to, then the ones in use.
+    agreed: Option<Link>,
+    link: Option<Link>,
+    /// How much of `outbox` is encrypted already.
+    sealed: u64,
+    skin: Option<Skin>,
 }
 
 pub fn Conn.new(now: u64) -> Conn {
@@ -139,7 +160,39 @@ pub fn Conn.new(now: u64) -> Conn {
         window_at: (0, 0, 0),
         center: .None,
         chunks: [],
+        online: .None,
+        salt: 0,
+        claim: .None,
+        agreed: .None,
+        link: .None,
+        sealed: 0,
+        skin: .None,
     }
+}
+
+/// Encrypts what has been queued since the last call; to be called before sending.
+pub fn Conn.seal(mut c: Conn) {
+    let end = c.outbox.len()
+    let link = std.mem.replace(mut c.link, .None)
+    let .Some(one) = move link else { return }
+    one.outbound.encrypt(mut c.outbox.slice_mut(c.sealed, end))
+    c.sealed = end
+    c.link = .Some(move one)
+}
+
+/// Drops the bytes the socket has taken.
+pub fn Conn.sent(mut c: Conn, n: u64) {
+    c.outbox.consume(n)
+    c.sealed -= std.num.min(c.sealed, n)
+}
+
+/// Decrypts the bytes of `inbox` from `from` on, which have just arrived.
+pub fn Conn.open(mut c: Conn, from: u64) {
+    let link = std.mem.replace(mut c.link, .None)
+    let .Some(one) = move link else { return }
+    let end = c.inbox.len()
+    one.inbound.decrypt(mut c.inbox.slice_mut(from, end))
+    c.link = .Some(move one)
 }
 
 fn send(mut c: Conn, body: std.bytes.Bytes) {
@@ -156,10 +209,9 @@ fn packet(id: u64) -> std.bytes.Bytes {
 pub fn kick(mut c: Conn, assets: Assets, reason: str) {
     if c.closing { return }
     c.closing = true
-    if c.state == .Login || c.state == .LoginSent {
-        let body = packet(assets.ids.login_disconnect)
-        put_string(mut body, "{\"text\":\"$reason\"}")
-        send(mut c, body)
+    // Not while applying: the client may be encrypting already and could not read a reason.
+    if c.state == .Login || c.state == .Key || c.state == .Authenticating || c.state == .LoginSent {
+        login_disconnect(mut c, assets, "{\"text\":\"$reason\"}")
     } else if c.state == .Config || c.state == .ConfigSent || c.state == .Entering || c.state == .Play {
         let id = if c.state == .Play || c.state == .Entering { assets.ids.play_disconnect } else { assets.ids.config_disconnect }
         let body = packet(id)
@@ -168,6 +220,40 @@ pub fn kick(mut c: Conn, assets: Assets, reason: str) {
         body.push_u16_be(reason.len().to_u16())
         body.push_str(reason)
         send(mut c, body)
+    }
+}
+
+fn login_disconnect(mut c: Conn, assets: Assets, text: str) {
+    let body = packet(assets.ids.login_disconnect)
+    put_string(mut body, text)
+    send(mut c, body)
+}
+
+/// Passes on what the session server said.
+pub fn admit(mut c: Conn, assets: Assets, move outcome: Outcome) {
+    if c.closing || c.state != .Authenticating { return }
+    match move outcome {
+        .Passed { profile, link } => {
+            let Profile { uuid, name, skin } = move profile
+            c.uuid = uuid
+            c.name = move name
+            c.skin = move skin
+            c.agreed = .Some(move link)
+            let apply = std.bytes.Bytes.new()
+            vascular.put_var(mut apply, vascular.ID_OUT_LOGIN_APPLY_OPTIONS)
+            apply.push_byte(ENCRYPTION)
+            send(mut c, apply)
+            c.state = .Applying
+        },
+        .Protocol => kick(mut c, assets, PROTOCOL_ERROR),
+        .Unverified => {
+            c.closing = true
+            login_disconnect(mut c, assets, "{\"translate\":\"multiplayer.disconnect.unverified_username\"}")
+        },
+        .Unavailable => {
+            c.closing = true
+            login_disconnect(mut c, assets, "{\"translate\":\"multiplayer.disconnect.authservers_down\"}")
+        },
     }
 }
 
@@ -184,7 +270,7 @@ pub fn receive(mut c: Conn, assets: Assets, players: u64, now: u64) fails { Bad 
         match c.state {
             .Handshake => handshake(mut c, assets, id, mut r)?,
             .Status => status(mut c, assets, id, mut r, players)?,
-            .Login | .LoginSent => login(mut c, assets, id, mut r)?,
+            .Login | .Key | .Authenticating | .Applying | .LoginSent => login(mut c, assets, id, mut r)?,
             .Config | .ConfigSent => config(mut c, assets, id, players),
             .Entering => {},
             .Play => play(mut c, assets, id, mut r)?,
@@ -253,21 +339,31 @@ fn login(mut c: Conn, assets: Assets, id: u64, mut r: std.bytes.Reader) fails { 
             kick(mut c, assets, "Invalid characters in username")
             return
         }
-        c.uuid = offline_uuid(name)
         c.name = move name
-        let compression = packet(assets.ids.setup_compression)
-        put_varint(mut compression, THRESHOLD)
-        send(mut c, compression)
-        let success = packet(assets.ids.login_finished)
-        for b in c.uuid { success.push_byte(b) }
-        put_string(mut success, c.name)
-        // No profile properties, then a session id that is unused offline.
-        put_varint(mut success, 0)
-        for b in c.uuid { success.push_byte(b) }
-        // Option 2: compression starts when the client acknowledges this packet.
-        success.push_byte(2)
-        send(mut c, success)
-        c.state = .LoginSent
+        if c.online is .Some(key) {
+            let request = std.bytes.Bytes.new()
+            vascular.put_var(mut request, vascular.ID_OUT_LOGIN_KEY)
+            request.push_u64_be(c.salt)
+            put_string(mut request, SERVER_NAME)
+            put_varint(mut request, PUBLIC_KEY_LEN)
+            request.push_bytes(key)
+            // Ask the session server.
+            request.push_byte(1)
+            send(mut c, request)
+            c.state = .Key
+        } else {
+            c.uuid = offline_uuid(c.name)
+            finish_login(mut c, assets)
+        }
+    } else if id == vascular.ID_IN_LOGIN_KEY.to_u64() && c.state == .Key {
+        c.claim = .Some(read_claim(mut r)?)
+        c.state = .Authenticating
+    } else if id == vascular.ID_IN_LOGIN_OPTIONS_APPLIED.to_u64() && c.state == .Applying && r.remaining() == 0 {
+        c.link = std.mem.replace(mut c.agreed, .None)
+        // What was queued before goes out as it is; anything after this packet is encrypted.
+        c.sealed = c.outbox.len()
+        c.open(0)
+        finish_login(mut c, assets)
     } else if id == assets.ids.in_login_acknowledged && c.state == .LoginSent {
         c.compressed = true
         c.state = .Config
@@ -286,6 +382,35 @@ fn login(mut c: Conn, assets: Assets, id: u64, mut r: std.bytes.Reader) fails { 
     } else {
         fail Bad { why: "unexpected login packet" }
     }
+}
+
+/// Every fault in the client's answer says the same thing.
+fn read_claim(mut r: std.bytes.Reader) -> Claim fails { Bad } {
+    let bad = Bad { why: PROTOCOL_ERROR }
+    let len = try { read_varint(mut r)? } catch { Bad { .. } => fail Bad { why: PROTOCOL_ERROR } }
+    if len != PUBLIC_KEY_LEN || r.remaining() != PUBLIC_KEY_LEN + SIGNATURE_LEN { fail bad }
+    let client_key: Vec<u8> = []
+    let signature: Vec<u8> = []
+    for _ in 0..PUBLIC_KEY_LEN { client_key.push(r.u8() ?? 0) }
+    for _ in 0..SIGNATURE_LEN { signature.push(r.u8() ?? 0) }
+    Claim { client_key, signature }
+}
+
+/// Turns compression on and tells the player who they are.
+fn finish_login(mut c: Conn, assets: Assets) {
+    let compression = packet(assets.ids.setup_compression)
+    put_varint(mut compression, THRESHOLD)
+    send(mut c, compression)
+    let success = packet(assets.ids.login_finished)
+    for b in c.uuid { success.push_byte(b) }
+    put_string(mut success, c.name)
+    put_properties(mut success, c.skin)
+    // A session id that the client only uses for telemetry.
+    for b in c.uuid { success.push_byte(b) }
+    // Option 2: compression starts when the client acknowledges this packet.
+    success.push_byte(2)
+    send(mut c, success)
+    c.state = .LoginSent
 }
 
 /// Client information, plugin messages and the like need no answer.

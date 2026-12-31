@@ -1,0 +1,175 @@
+/// The question to Mojang's session server: did this player sign in to join this server? It runs
+/// on threads of its own, so a slow answer never holds up the tick.
+namespace server
+
+pub const MOJANG: str = "https://sessionserver.mojang.com"
+/// Threads that ask, and logins that may wait for one of them.
+pub const ASKERS: u64 = 4
+pub const MAX_WAITING: u64 = 32
+/// Vanilla waits about this long for an answer.
+const TIMEOUT_MS: u64 = 5000
+/// A profile with its signed skin is a few KB.
+const MAX_ANSWER: u64 = 65536
+/// The protocol's own limits on a profile property.
+const MAX_SKIN_VALUE: u64 = 32767
+const MAX_SKIN_SIGNATURE: u64 = 1024
+const HEX: str = "0123456789ABCDEF"
+
+/// Where to ask. Only the stand-in of the tests is ever anything but Mojang over TLS.
+pub struct SessionServer {
+    url: str,
+    /// Allows plain HTTP to an address on this machine.
+    standin: bool,
+}
+
+/// The signed `textures` property, passed on to clients as it came.
+pub struct Skin {
+    value: str,
+    signature: str,
+}
+
+pub struct Profile {
+    uuid: [u8; 16],
+    name: str,
+    skin: Option<Skin>,
+}
+
+/// What a client answered the encryption request with.
+pub struct Claim {
+    client_key: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+pub struct Ticket {
+    fd: i32,
+    entity: i64,
+    name: str,
+    salt: u64,
+    claim: Claim,
+}
+
+pub enum Outcome {
+    Passed { profile: Profile, link: Link },
+    /// The client's half of the key exchange is wrong.
+    Protocol,
+    /// Mojang does not know of this login.
+    Unverified,
+    Unavailable,
+}
+
+pub struct Verdict {
+    fd: i32,
+    entity: i64,
+    outcome: Outcome,
+}
+
+@derive(std.Json)
+priv struct Property {
+    name: str,
+    value: str,
+    signature: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Answer {
+    id: str,
+    name: str,
+    properties: Vec<Property> = [],
+}
+
+/// A name may hold characters that mean something in a query.
+pub fn has_joined_url(base: str, name: str, digest: str) -> str {
+    // A name that got this far is ASCII, so any byte of it can be cut out.
+    let escaped = ""
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_' {
+            escaped.push(name[i..i + 1])
+        } else {
+            let high = (b >> 4).to_u64()
+            let low = (b & 15).to_u64()
+            escaped.push("%")
+            escaped.push(HEX[high..high + 1])
+            escaped.push(HEX[low..low + 1])
+        }
+    }
+    "$base/session/minecraft/hasJoined?username=$escaped&serverId=$digest"
+}
+
+fn hex_digit(b: u8) -> u8 fails { Bad } {
+    if b >= '0' && b <= '9' { return b - '0' }
+    if b >= 'a' && b <= 'f' { return b - 'a' + 10 }
+    if b >= 'A' && b <= 'F' { return b - 'A' + 10 }
+    fail Bad { why: "bad id" }
+}
+
+/// Reads a `hasJoined` answer. Its name and id are the player's from now on.
+pub fn parse_profile(json: str) -> Profile fails { Bad } {
+    let answer = try { std.json.decode<Answer>(json)? } catch { _ => fail Bad { why: "not a profile" } }
+    if answer.id.len() != 32 || !valid_name(answer.name) { fail Bad { why: "not a profile" } }
+    let uuid: [u8; 16] = [0; 16]
+    for i in 0..16u64 { uuid[i] = hex_digit(answer.id.byte(2 * i))? * 16 + hex_digit(answer.id.byte(2 * i + 1))? }
+    let skin: Option<Skin> = .None
+    for p in answer.properties {
+        let signature = p.signature.clone() ?? ""
+        if p.name == "textures" && p.value.len() <= MAX_SKIN_VALUE && signature.len() <= MAX_SKIN_SIGNATURE {
+            skin = .Some(Skin { value: p.value.clone(), signature })
+        }
+    }
+    Profile { uuid, name: answer.name.clone(), skin }
+}
+
+fn ask(server: SessionServer, name: str, move secrets: Secrets) -> Outcome needs { http.Client } {
+    let Secrets { link, digest } = move secrets
+    let request = http.ClientRequest.get(has_joined_url(server.url, name, digest))
+        .with_timeout(http.ClientTimeout { total_ms: TIMEOUT_MS })
+        .with_max_response_bytes(MAX_ANSWER)
+    // 204 says the player did not join; any failure to get an answer is not the player's fault.
+    try {
+        let response = http.Client.execute(request)?
+        if response.status == 204 {
+            Outcome.Unverified
+        } else if response.status != 200 {
+            Outcome.Unavailable
+        } else {
+            try {
+                let profile = parse_profile(std.text.from_utf8_slice(response.body)?)?
+                Outcome.Passed { profile: move profile, link: move link }
+            } catch {
+                Bad { .. } => Outcome.Unavailable,
+                std.Malformed { .. } => Outcome.Unavailable,
+            }
+        }
+    } catch {
+        // Not shown: the error holds the whole question.
+        http.ClientError.Request { .. } => Outcome.Unavailable,
+        http.ClientError.Response { .. } => Outcome.Unavailable,
+    }
+}
+
+/// Answers tickets until the channel closes.
+pub fn vet(
+    keys: KeyPair,
+    protocol: u64,
+    server: SessionServer,
+    tickets: std.sync.Channel<Ticket>,
+    verdicts: std.sync.Channel<Verdict>,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
+    let config = http.ClientFetchConfig { allow_http: server.standin, allow_private_ips: server.standin }
+    provide { http.DnsLookup, http.ClientFetch(config) } {
+        loop {
+            let ticket = try { tickets.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+            let Ticket { fd, entity, name, salt, claim } = move ticket
+            let outcome = try {
+                let secrets = agree(keys, salt, protocol, name, claim.client_key, claim.signature)?
+                ask(server, name, move secrets)
+            } catch {
+                Bad { .. } => Outcome.Protocol,
+            }
+            if outcome is .Unverified { std.sys.Stdio.eprintln("Username '$name' tried to join with an invalid session") }
+            if outcome is .Unavailable { std.sys.Stdio.eprintln("no usable answer from the session server") }
+            let _ = verdicts.try_send(Verdict { fd, entity, outcome: move outcome })
+            continue
+        }
+    }
+}

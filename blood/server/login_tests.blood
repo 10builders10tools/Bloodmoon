@@ -1,0 +1,186 @@
+namespace server
+
+fn online_key() -> [u8; 44] {
+    let key: [u8; 44] = [0; 44]
+    for i in 0..44u64 { key[i] = i.to_u8() }
+    key
+}
+
+/// A connection that has said its name to a server in online mode.
+fn asked(assets: Assets) -> Conn fails { Bad } {
+    let c = Conn.new(0)
+    c.online = .Some(online_key())
+    c.salt = 0x0102030405060708
+    c.inbox.push_bytes(handshake_bytes(2).view_of())
+    put_hello(mut c.inbox)
+    receive(mut c, assets, 0, 0)?
+    c
+}
+
+fn put_hello(mut out: std.bytes.Bytes) {
+    for b in [0x15u8, 0x00, 0x03, 'B', 'o', 'b'] { out.push_byte(b) }
+    for _ in 0..16 { out.push_byte(0) }
+}
+
+fn put_key(mut out: std.bytes.Bytes, key_len: u64, signature_len: u64) {
+    let body = std.bytes.Bytes.new()
+    body.push_byte(1)
+    body.push_byte(key_len.to_u8())
+    for _ in 0..key_len { body.push_byte(7) }
+    for _ in 0..signature_len { body.push_byte(9) }
+    put_frame(mut out, body.view_of(), false)
+}
+
+fn refusal(mut c: Conn, assets: Assets) -> str {
+    try {
+        receive(mut c, assets, 0, 0)?
+        ""
+    } catch {
+        Bad { why } => why,
+    }
+}
+
+fn some_link() -> Link {
+    Link { inbound: Cfb8.new([1; 16], [2; 16]), outbound: Cfb8.new([3; 16], [4; 16]) }
+}
+
+fn passed() -> Outcome {
+    let skin = Skin { value: "v", signature: "s" }
+    let uuid: [u8; 16] = [5; 16]
+    Outcome.Passed { profile: Profile { uuid, name: "Robert", skin: .Some(move skin) }, link: some_link() }
+}
+
+test "online login: encryption is asked for, switched on and then used both ways" {
+    let assets = test_assets()
+    let c = asked(assets)?
+    assert c.state == .Key
+    let want: Vec<u8> = [62, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, 6, 's', 'e', 'r', 'v', 'e', 'r', 44]
+    for b in online_key() { want.push(b) }
+    want.push(1)
+    assert c.outbox.view_of() == want.view_of()
+    c.outbox.clear()
+
+    put_key(mut c.inbox, PUBLIC_KEY_LEN, SIGNATURE_LEN)
+    receive(mut c, assets, 0, 0)?
+    assert c.state == .Authenticating
+    assert c.claim.is_some() && c.outbox.is_empty()
+
+    admit(mut c, assets, passed())
+    assert c.state == .Applying
+    let apply: Vec<u8> = [2, 0x06, 1]
+    assert c.outbox.view_of() == apply.view_of()
+
+    // The answer is still plain. The login acknowledgement behind it is not.
+    c.inbox.push_byte(1)
+    c.inbox.push_byte(0x05)
+    let ack: Vec<u8> = [1, 0x03]
+    let client = some_link()
+    client.inbound.encrypt(mut ack)
+    c.inbox.push_bytes(ack.view_of())
+    receive(mut c, assets, 0, 0)?
+    assert c.state == .Config
+    assert c.name == "Robert" && c.uuid[0] == 5
+
+    // What was queued before the switch stays plain, and each byte is encrypted once.
+    c.seal()
+    c.seal()
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(c.outbox.view_of())
+    assert out.view_of()[0..3] == apply.view_of()
+    out.consume(3)
+    client.outbound.decrypt(mut out.slice_mut(0, out.len()))
+    // Set compression with the threshold of 256.
+    let compression: Vec<u8> = [3, 0x03, 0x80, 0x02]
+    assert out.view_of()[0..4] == compression.view_of()
+    out.consume(4)
+    let .Some(finished) = take_frame(mut out, false, 1000)? else { fail Bad { why: "no login finished" } }
+    let body: Vec<u8> = [0x02]
+    for _ in 0..16 { body.push(5) }
+    for b in [6u8, 'R', 'o', 'b', 'e', 'r', 't', 1, 8, 't', 'e', 'x', 't', 'u', 'r', 'e', 's', 1, 'v', 1, 1, 's'] { body.push(b) }
+    for _ in 0..16 { body.push(5) }
+    body.push(2)
+    assert finished.view_of() == body.view_of()
+
+    // Sent bytes leave the encrypted part behind them in step.
+    let left = c.outbox.len()
+    c.sent(5)
+    assert c.sealed == left - 5 && c.outbox.len() == left - 5
+}
+
+test "a key answer of the wrong shape says nothing about what was wrong" {
+    let assets = test_assets()
+    for (key_len, signature_len) in [(43u64, 32u64), (45, 32), (44, 31), (44, 33), (0, 0), (127, 0)] {
+        let c = asked(assets)?
+        put_key(mut c.inbox, key_len, signature_len)
+        assert refusal(mut c, assets) == "Protocol error"
+        assert c.claim.is_none()
+    }
+    // A length that is not even a VarInt.
+    let c = asked(assets)?
+    for b in [6u8, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff] { c.inbox.push_byte(b) }
+    assert refusal(mut c, assets) == "Protocol error"
+}
+
+test "login packets are taken once and in order" {
+    let assets = test_assets()
+    // A second hello.
+    let c = asked(assets)?
+    put_hello(mut c.inbox)
+    assert refusal(mut c, assets) != ""
+    // The answer twice, or anything else while the session server is asked.
+    let c = asked(assets)?
+    put_key(mut c.inbox, PUBLIC_KEY_LEN, SIGNATURE_LEN)
+    put_key(mut c.inbox, PUBLIC_KEY_LEN, SIGNATURE_LEN)
+    assert refusal(mut c, assets) != ""
+    // Options applied or login acknowledged before their turn.
+    for id in [0x03u8, 0x05] {
+        let c = asked(assets)?
+        c.inbox.push_byte(1)
+        c.inbox.push_byte(id)
+        assert refusal(mut c, assets) != ""
+    }
+    // The offline server never takes a key.
+    let c = Conn.new(0)
+    c.inbox.push_bytes(handshake_bytes(2).view_of())
+    put_key(mut c.inbox, PUBLIC_KEY_LEN, SIGNATURE_LEN)
+    assert refusal(mut c, assets) != ""
+}
+
+test "a failed check disconnects and lets nobody in" {
+    let assets = test_assets()
+    for outcome_number in 0..3 {
+        let c = asked(assets)?
+        put_key(mut c.inbox, PUBLIC_KEY_LEN, SIGNATURE_LEN)
+        receive(mut c, assets, 0, 0)?
+        c.outbox.clear()
+        let outcome = if outcome_number == 0 { Outcome.Protocol } else if outcome_number == 1 { Outcome.Unverified } else { Outcome.Unavailable }
+        admit(mut c, assets, move outcome)
+        assert c.closing && c.state == .Authenticating && !c.outbox.is_empty()
+        // A late second verdict changes nothing.
+        admit(mut c, assets, passed())
+        assert c.state == .Authenticating && c.name == "Bob"
+    }
+}
+
+/// Nothing from the network may trap during the encryption steps either.
+test "random input during encryption only fails" (seed: u64) {
+    let assets = test_assets()
+    let x = seed + 1
+    let refused: u64 = 0
+    for round in 0..300 {
+        let c = asked(assets)?
+        if round % 3 > 0 {
+            put_key(mut c.inbox, PUBLIC_KEY_LEN, SIGNATURE_LEN)
+            receive(mut c, assets, 0, 0)?
+        }
+        if round % 3 == 2 { admit(mut c, assets, passed()) }
+        let len = round % 90 + 1
+        c.inbox.push_byte(len.to_u8())
+        for _ in 0..len {
+            x = scramble(x)
+            c.inbox.push_byte(((x >> 33) % 256).to_u8())
+        }
+        try { receive(mut c, assets, 0, 0)? } catch { Bad { .. } => refused += 1 }
+    }
+    assert refused > 0
+}

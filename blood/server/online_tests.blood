@@ -1,0 +1,36 @@
+namespace server
+
+test "a profile is taken from the answer" {
+    let p = parse_profile("{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"name\":\"Notch\",\"properties\":[{\"name\":\"other\",\"value\":\"x\"},{\"name\":\"textures\",\"value\":\"e30=\",\"signature\":\"c2ln\"}],\"profileActions\":[]}")?
+    assert p.name == "Notch"
+    assert p.uuid[0] == 0x06 && p.uuid[15] == 0xf5
+    let .Some(skin) = p.skin else { fail Bad { why: "no skin" } }
+    assert skin.value == "e30=" && skin.signature == "c2ln"
+    let p = parse_profile("{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"name\":\"Notch\"}")?
+    assert p.skin.is_none()
+}
+
+fn unreadable(json: str) -> bool {
+    try {
+        let _ = parse_profile(json)?
+        false
+    } catch {
+        Bad { .. } => true,
+    }
+}
+
+test "a broken answer is no profile" {
+    for json in [
+        "", "{}", "[]", "not json", "{\"id\":\"069a79f444e94726a5befca90e38aaf5\"}",
+        "{\"id\":\"069a\",\"name\":\"Notch\"}",
+        "{\"id\":\"z69a79f444e94726a5befca90e38aaf5\",\"name\":\"Notch\"}",
+        "{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"name\":\"\"}",
+        "{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"name\":\"abcdefghijklmnopq\"}",
+        "{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"name\":\"a b\"}",
+        "{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"name\":\"Notch\",\"properties\":{}}",
+    ] { assert unreadable(json) }
+}
+
+test "a name cannot add to the question" {
+    assert has_joined_url(MOJANG, "a&ip=1#_Z9", "ABC") == "https://sessionserver.mojang.com/session/minecraft/hasJoined?username=a%26ip%3D1%23_Z9&serverId=ABC"
+}
