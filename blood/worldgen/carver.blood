@@ -1,0 +1,545 @@
+namespace worldgen
+
+// Caves and canyons, mirroring generation/carver.
+
+const CARVER_RANGE: i32 = 8
+// Tunnels live at most this many steps.
+const CARVER_DISTANCE: i32 = 112
+const CARVE_MIN_Y: i32 = MIN_Y + 1
+// The top seven blocks of the world are never carved.
+const CARVE_MAX_Y: i32 = MIN_Y + HEIGHT - 1 - 7
+const PI: f32 = 3.1415927
+const SIN_SCALE: f64 = 10430.378350470453
+
+const P_CONSTANT: u64 = 0
+const P_UNIFORM: u64 = 1
+const P_TRAPEZOID: u64 = 2
+
+@derive(Copy)
+struct FloatRange { kind: u64 = 0, low: f32 = 1.0, high: f32 = 1.0, plateau: f32 = 0.0 }
+
+struct CarverConfig {
+    canyon: bool = false
+    probability: f32 = 0.0
+    y_min: i32 = 0
+    y_max: i32 = 0
+    count_min: i32 = 0
+    count_max: i32 = 0
+    thickness: FloatRange = FloatRange {}
+    // Radius factor across; canyons also use it per step.
+    horizontal: FloatRange = FloatRange {}
+    vertical: FloatRange = FloatRange {}
+    // Height to width of a tunnel.
+    scale: FloatRange = FloatRange {}
+    floor: FloatRange = FloatRange {}
+    room: FloatRange = FloatRange {}
+    weird: bool = false
+    rotation: FloatRange = FloatRange {}
+    distance: FloatRange = FloatRange {}
+    smoothness: i32 = 1
+    base_factor: f32 = 1.0
+    center_factor: f32 = 0.0
+}
+
+/// The carvers of a dimension, loaded once and only read.
+pub struct Carvers {
+    configs: Vec<CarverConfig> = []
+    // Config indices per biome id.
+    by_biome: Vec<Vec<u64>> = []
+    // Set when every biome of the dimension has the same list.
+    uniform: bool = true
+    any_biome: u64 = 0
+    sin: Vec<f32> = []
+    seed: u64
+    bedrock: u16
+    dirt: u16
+    grass: u16
+    mycelium: u16
+}
+
+// The blocks of one chunk the carvers mean to clear, laid out like the blocks.
+struct Mask {
+    chunk_x: i32
+    chunk_z: i32
+    cut: Vec<bool>
+    any: bool = false
+}
+
+fn bounded(c: std.json.Cursor) -> f32 fails { std.json.Bad, DataError } {
+    let v = c.as_f64()?
+    if !(v.abs() <= 1000.0) {
+        fail DataError { what: "carver number out of range" }
+    }
+    v.to_f32()
+}
+
+fn float_range(c: std.json.Cursor) -> FloatRange fails { std.json.Bad, DataError } {
+    if !(c.kind()? is .Object) {
+        let v = bounded(c)?
+        return FloatRange { kind: P_CONSTANT, low: v, high: v }
+    }
+    let type_name = short(need(c, ["type"])?.as_str()?)
+    if type_name == "uniform" {
+        return FloatRange { kind: P_UNIFORM, low: bounded(need(c, ["min_inclusive"])?)?, high: bounded(need(c, ["max_exclusive"])?)? }
+    }
+    if type_name == "trapezoid" {
+        return FloatRange { kind: P_TRAPEZOID, low: bounded(need(c, ["min"])?)?, high: bounded(need(c, ["max"])?)?, plateau: bounded(need(c, ["plateau"])?)? }
+    }
+    fail DataError { what: "unsupported float provider $type_name" }
+}
+
+fn FloatRange.get(f: FloatRange, mut random: LegacyRandom) -> f32 {
+    if f.kind == P_CONSTANT {
+        return f.low
+    }
+    if f.kind == P_UNIFORM {
+        return random.next_f32() * (f.high - f.low) + f.low
+    }
+    let range = f.high - f.low
+    let start = (range - f.plateau) / 2.0
+    let end = range - start
+    let first = f.low + random.next_f32() * end
+    first + random.next_f32() * start
+}
+
+fn carver_config(c: std.json.Cursor) -> CarverConfig fails { std.json.Bad, DataError } {
+    let type_name = short(need(c, ["type"])?.as_str()?)
+    let y = need(c, ["y"])?
+    if short(need(y, ["type"])?.as_str()?) != "uniform" {
+        fail DataError { what: "unsupported carver height provider" }
+    }
+    let out = CarverConfig {
+        probability: bounded(need(c, ["probability"])?)?,
+        y_min: anchor(need(y, ["min_inclusive"])?)?,
+        y_max: anchor(need(y, ["max_inclusive"])?)?,
+    }
+    if type_name == "cave" {
+        let count = need(c, ["count"])?
+        if short(need(count, ["type"])?.as_str()?) != "very_biased_to_bottom" {
+            fail DataError { what: "unsupported cave count provider" }
+        }
+        out.count_min = integer(count, "min_inclusive")?
+        out.count_max = integer(count, "max_inclusive")?
+        if out.count_min < 0 || out.count_max > 256 {
+            fail DataError { what: "cave count out of range" }
+        }
+        out.thickness = float_range(need(c, ["thickness"])?)?
+        out.horizontal = float_range(need(c, ["horizontal_radius_multiplier"])?)?
+        out.vertical = float_range(need(c, ["vertical_radius_multiplier"])?)?
+        out.floor = float_range(need(c, ["floor_level"])?)?
+        out.room = float_range(need(c, ["room_vertical_radius_multiplier"])?)?
+        if field(c, ["start_vertical_radius_multiplier"])? is .Some(v) {
+            out.scale = float_range(v)?
+        }
+        if field(c, ["weird_thickness_bias"])? is .Some(v) {
+            out.weird = v.as_bool()?
+        }
+    } else if type_name == "canyon" {
+        out.canyon = true
+        let shape = need(c, ["shape"])?
+        out.rotation = float_range(need(c, ["vertical_rotation"])?)?
+        out.scale = float_range(need(shape, ["y_scale"])?)?
+        out.thickness = float_range(need(shape, ["thickness"])?)?
+        out.distance = float_range(need(shape, ["distance_factor"])?)?
+        out.horizontal = float_range(need(shape, ["horizontal_radius_factor"])?)?
+        out.smoothness = integer(shape, "width_smoothness")?
+        out.base_factor = bounded(need(shape, ["vertical_radius_default_factor"])?)?
+        out.center_factor = bounded(need(shape, ["vertical_radius_center_factor"])?)?
+        if out.smoothness < 1 || out.distance.high > 1.0 {
+            fail DataError { what: "canyon shape out of range" }
+        }
+    } else {
+        fail DataError { what: "unsupported carver $type_name" }
+    }
+    out
+}
+
+/// Reads the carvers of every biome `tree` can pick, from `biome` and `carver`.
+pub fn Carvers.load(dir: str, blocks_file: str, tree: BiomeTree, seed: u64) -> Carvers needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let states = block_states(blocks_file)?
+    let out = Carvers {
+        seed,
+        bedrock: state_of(states, "bedrock")?,
+        dirt: state_of(states, "dirt")?,
+        grass: state_of(states, "grass_block")?,
+        mycelium: state_of(states, "mycelium")?,
+    }
+    for i in 0..65536u32 {
+        out.sin.push(std.f64.sin(i.to_f64() / SIN_SCALE).to_f32())
+    }
+    out.sin[0] = 0.0
+    out.sin[16384] = 1.0
+    out.sin[32768] = 0.0
+    out.sin[49152] = -1.0
+
+    let used: Set<u8> = Set.new()
+    for node in 0..tree.nodes.len() {
+        if tree.nodes[node].children.is_empty() {
+            let _ = used.insert(tree.nodes[node].biome)
+            out.any_biome = tree.nodes[node].biome.to_u64()
+        }
+    }
+    let names: Vec<str> = []
+    for id in 0..tree.names.len() {
+        let list: Vec<u64> = []
+        if id < 256 && used.contains(id.to_u8()) {
+            let text = std.sys.Fs.read_text("$dir/biome/${safe_name(tree.names[id])?}.json")?
+            let root = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+            if field(root, ["carvers"])? is .Some(found) {
+                let wanted: Vec<str> = []
+                if found.kind()? is .Str {
+                    wanted.push(short(found.as_str()?))
+                } else {
+                    let entries = found
+                    while entries.next_elem()? is .Some(name) {
+                        wanted.push(short(name.as_str()?))
+                    }
+                }
+                for name in wanted {
+                    let at: u64 = 0
+                    while at < names.len() && names[at] != name {
+                        at += 1
+                    }
+                    if at == names.len() {
+                        let file = std.sys.Fs.read_text("$dir/carver/${safe_name(name)?}.json")?
+                        out.configs.push(carver_config(std.json.Cursor.new(std.bytes.of_str(file).view_of()))?)
+                        names.push(name.clone())
+                    }
+                    list.push(at)
+                }
+            }
+        }
+        out.by_biome.push(move list)
+    }
+    for id in used.items_view() {
+        if out.by_biome[id.to_u64()] != out.by_biome[out.any_biome] {
+            out.uniform = false
+        }
+    }
+    out
+}
+
+@overflow(wrap)
+fn large_feature_seed(seed: u64, index: u64, chunk_x: i32, chunk_z: i32) -> u64 {
+    let base = seed + index
+    let random = legacy(base)
+    let x_scale = random.next_i64()
+    let z_scale = random.next_i64()
+    ((chunk_x.to_i64() * x_scale) ^ (chunk_z.to_i64() * z_scale)).to_u64() ^ base
+}
+
+// Vanilla looks angles up in a table.
+fn Carvers.sine(c: Carvers, v: f32) -> f32 {
+    let wide = v.to_f64()
+    if wide >= 0.0 {
+        return c.sin[((wide * SIN_SCALE + 0.5).to_i64() & 65535).to_u64()]
+    }
+    -c.sin[((-wide * SIN_SCALE + 0.5).to_i64() & 65535).to_u64()]
+}
+
+fn Carvers.cosine(c: Carvers, v: f32) -> f32 {
+    let wide = v.to_f64().abs()
+    c.sin[((wide * SIN_SCALE + 16384.0 + 0.5).to_i64() & 65535).to_u64()]
+}
+
+fn can_reach(mask: Mask, x: f64, z: f64, step: i32, total: i32, thickness: f32) -> bool {
+    let xd = x - (mask.chunk_x * 16 + 8).to_f64()
+    let zd = z - (mask.chunk_z * 16 + 8).to_f64()
+    let remaining = (total - step).to_f64()
+    let reach = (thickness + 2.0 + 16.0).to_f64()
+    xd * xd + zd * zd - remaining * remaining <= reach * reach
+}
+
+/// Marks an ellipsoid. `widths` is the canyon wall profile per height, empty for caves,
+/// which have a flat floor instead.
+fn ellipsoid(mut mask: Mask, x: f64, y: f64, z: f64, horizontal: f64, vertical: f64, floor: f64, widths: [f32]) {
+    let start_x = mask.chunk_x * 16
+    let start_z = mask.chunk_z * 16
+    let max_delta = 16.0 + horizontal * 2.0
+    if (x - (start_x + 8).to_f64()).abs() > max_delta || (z - (start_z + 8).to_f64()).abs() > max_delta {
+        return
+    }
+    let low_x = std.num.max(std.f64.floor(x - horizontal).to_i32() - start_x - 1, 0)
+    let high_x = std.num.clamp(std.f64.floor(x + horizontal).to_i32() - start_x, 0, 15)
+    let low_z = std.num.max(std.f64.floor(z - horizontal).to_i32() - start_z - 1, 0)
+    let high_z = std.num.clamp(std.f64.floor(z + horizontal).to_i32() - start_z, 0, 15)
+    let low_y = std.num.max(std.f64.floor(y - vertical).to_i32() - 1, CARVE_MIN_Y)
+    let high_y = std.num.min(std.f64.floor(y + vertical).to_i32() + 1, CARVE_MAX_Y)
+
+    for lx in low_x..=high_x {
+        let xd = ((start_x + lx).to_f64() + 0.5 - x) / horizontal
+        for lz in low_z..=high_z {
+            let zd = ((start_z + lz).to_f64() + 0.5 - z) / horizontal
+            if xd * xd + zd * zd < 1.0 {
+                for world_y in low_y + 1..=high_y {
+                    let yd = (world_y.to_f64() - 0.5 - y) / vertical
+                    let skip = if widths.len() == 0 {
+                        yd <= floor || xd * xd + yd * yd + zd * zd >= 1.0
+                    } else {
+                        let index = world_y - MIN_Y
+                        index == 0 || (xd * xd + zd * zd) * widths[(index - 1).to_u64()].to_f64() + yd * yd / 6.0 >= 1.0
+                    }
+                    if !skip {
+                        mask.cut[block_at(start_x + lx, world_y, start_z + lz)] = true
+                        mask.any = true
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The shape a tunnel keeps over its whole length.
+@derive(Copy)
+struct Tunnel {
+    horizontal: f64
+    vertical: f64
+    floor: f64
+}
+
+fn Carvers.tunnel(c: Carvers, mut mask: Mask, t: Tunnel, seed: i64, start: (f64, f64, f64), thickness: f32, heading: (f32, f32), from: i32, total: i32, scale: f64) {
+    let random = legacy(seed.to_u64())
+    let split = random.next_bounded(total / 2) + total / 4
+    let steep = random.next_bounded(6) == 0
+    let (x, y, z) = start
+    let (turn, pitch) = heading
+    let turn_change: f32 = 0.0
+    let pitch_change: f32 = 0.0
+    for step in from..total {
+        let radius = 1.5 + (c.sine(PI * step.to_f32() / total.to_f32()) * thickness).to_f64()
+        let cos = c.cosine(pitch)
+        x += (c.cosine(turn) * cos).to_f64()
+        y += c.sine(pitch).to_f64()
+        z += (c.sine(turn) * cos).to_f64()
+        pitch = pitch * (if steep { 0.92 } else { 0.7 }) + pitch_change * 0.1
+        turn += turn_change * 0.1
+        let a = random.next_f32()
+        let b = random.next_f32()
+        pitch_change = pitch_change * 0.9 + (a - b) * random.next_f32() * 2.0
+        let d = random.next_f32()
+        let e = random.next_f32()
+        turn_change = turn_change * 0.75 + (d - e) * random.next_f32() * 4.0
+
+        if step == split && thickness > 1.0 {
+            for side in [-1.0f32, 1.0] {
+                let branch = random.next_i64()
+                let width = random.next_f32() * 0.5 + 0.5
+                c.tunnel(mut mask, t, branch, (x, y, z), width, (turn + side * (PI / 2.0), pitch / 3.0), step, total, 1.0)
+            }
+            return
+        }
+        if random.next_bounded(4) != 0 {
+            if !can_reach(mask, x, z, step, total, thickness) {
+                return
+            }
+            ellipsoid(mut mask, x, y, z, radius * t.horizontal, radius * scale * t.vertical, t.floor, [])
+        }
+    }
+}
+
+fn Carvers.cave(c: Carvers, mut mask: Mask, at: u64, mut random: LegacyRandom, source_x: i32, source_z: i32) {
+    let bound = random.next_bounded(std.num.max(c.configs[at].count_max - c.configs[at].count_min + 1, 1)) + 1
+    let lower = random.next_bounded(bound) + 1
+    let count = c.configs[at].count_min + random.next_bounded(lower)
+    for _ in 0..count {
+        let x = (source_x * 16 + random.next_bounded(16)).to_f64()
+        let y = carver_y(c.configs[at], mut random).to_f64()
+        let z = (source_z * 16 + random.next_bounded(16)).to_f64()
+        let horizontal = c.configs[at].horizontal.get(mut random).to_f64()
+        let vertical = c.configs[at].vertical.get(mut random).to_f64()
+        let scale = c.configs[at].scale.get(mut random).to_f64()
+        let floor = c.configs[at].floor.get(mut random).to_f64()
+
+        let tunnels: i32 = 1
+        if random.next_bounded(4) == 0 {
+            let room = c.configs[at].room.get(mut random).to_f64()
+            let thickness = 1.0 + random.next_f32() * 6.0
+            let radius = 1.5 + (c.sine(PI / 2.0) * thickness).to_f64()
+            ellipsoid(mut mask, x + 1.0, y, z, radius, radius * room, floor, [])
+            tunnels = 1 + random.next_bounded(4)
+        }
+        for _ in 0..tunnels {
+            let turn = random.next_f32() * PI * 2.0
+            let pitch = (random.next_f32() - 0.5) / 4.0
+            let thickness = c.configs[at].thickness.get(mut random)
+            if c.configs[at].weird && random.next_bounded(10) == 0 {
+                let a = random.next_f32()
+                thickness *= a * random.next_f32() * 3.0 + 1.0
+            }
+            let total = CARVER_DISTANCE - random.next_bounded(CARVER_DISTANCE / 4)
+            let seed = random.next_i64()
+            c.tunnel(mut mask, Tunnel { horizontal, vertical, floor }, seed, (x, y, z), thickness, (turn, pitch), 0, total, scale)
+        }
+    }
+}
+
+fn carver_y(config: CarverConfig, mut random: LegacyRandom) -> i32 {
+    if config.y_min > config.y_max {
+        return config.y_min
+    }
+    random.next_bounded(config.y_max - config.y_min + 1) + config.y_min
+}
+
+fn Carvers.canyon(c: Carvers, mut mask: Mask, at: u64, mut start: LegacyRandom, source_x: i32, source_z: i32) {
+    let x = (source_x * 16 + start.next_bounded(16)).to_f64()
+    let y = carver_y(c.configs[at], mut start).to_f64()
+    let z = (source_z * 16 + start.next_bounded(16)).to_f64()
+    let turn = start.next_f32() * PI * 2.0
+    let pitch = c.configs[at].rotation.get(mut start)
+    let scale = c.configs[at].scale.get(mut start).to_f64()
+    let thickness = c.configs[at].thickness.get(mut start)
+    let total = (CARVER_DISTANCE.to_f32() * c.configs[at].distance.get(mut start)).to_i32()
+    let random = legacy(start.next_i64().to_u64())
+
+    let widths: Vec<f32> = []
+    let width: f32 = 1.0
+    for level in 0..HEIGHT {
+        if level == 0 || random.next_bounded(c.configs[at].smoothness) == 0 {
+            let a = random.next_f32()
+            width = 1.0 + a * random.next_f32()
+        }
+        widths.push(width * width)
+    }
+
+    let turn_change: f32 = 0.0
+    let pitch_change: f32 = 0.0
+    for step in 0..total {
+        let horizontal = 1.5 + (c.sine(step.to_f32() * PI / total.to_f32()) * thickness).to_f64()
+        let vertical = horizontal * scale
+        horizontal *= c.configs[at].horizontal.get(mut random).to_f64()
+        let middle = 1.0 - (0.5 - step.to_f32() / total.to_f32()).abs() * 2.0
+        let factor = c.configs[at].base_factor + c.configs[at].center_factor * middle
+        vertical = factor.to_f64() * vertical * (random.next_f32() * (1.0 - 0.75) + 0.75).to_f64()
+
+        let cos = c.cosine(pitch)
+        let sin = c.sine(pitch)
+        x += (c.cosine(turn) * cos).to_f64()
+        y += sin.to_f64()
+        z += (c.sine(turn) * cos).to_f64()
+        pitch = pitch * 0.7 + pitch_change * 0.05
+        turn += turn_change * 0.05
+        let a = random.next_f32()
+        let b = random.next_f32()
+        pitch_change = pitch_change * 0.8 + (a - b) * random.next_f32() * 2.0
+        let d = random.next_f32()
+        let e = random.next_f32()
+        turn_change = turn_change * 0.5 + (d - e) * random.next_f32() * 4.0
+
+        if random.next_bounded(4) != 0 {
+            if !can_reach(mask, x, z, step, total, thickness) {
+                return
+            }
+            ellipsoid(mut mask, x, y, z, horizontal, vertical, 0.0, widths.view_of())
+        }
+    }
+}
+
+fn Router.carver_biome(r: Router, tree: BiomeTree, mut s: State, chunk_x: i32, chunk_z: i32) -> u64 {
+    let point = r.climate_at(mut s, chunk_x * 16, 0, chunk_z * 16)
+    point.push(0)
+    let last = LastLeaf {}
+    tree.find(mut last, move point).to_u64()
+}
+
+/// The carver stage of one chunk, after the surface stage. `biomes` are those of the chunk,
+/// as `fill_biomes` gives them.
+pub fn Router.carve(r: Router, s: Surface, carvers: Carvers, tree: BiomeTree, chunk_x: i32, chunk_z: i32, biomes: Vec<u8>, mut blocks: Vec<u16>) {
+    let mask = Mask { chunk_x, chunk_z, cut: Vec.filled<bool>(blocks.len(), false) }
+    let climate = r.climate.state()
+    for dx in -CARVER_RANGE..=CARVER_RANGE {
+        for dz in -CARVER_RANGE..=CARVER_RANGE {
+            let source_x = chunk_x + dx
+            let source_z = chunk_z + dz
+            let biome = if carvers.uniform { carvers.any_biome } else { r.carver_biome(tree, mut climate, source_x, source_z) }
+            for index in 0..carvers.by_biome[biome].len() {
+                let at = carvers.by_biome[biome][index]
+                let random = legacy(large_feature_seed(carvers.seed, index, source_x, source_z))
+                if random.next_f32() > carvers.configs[at].probability {
+                    continue
+                }
+                if carvers.configs[at].canyon {
+                    carvers.canyon(mut mask, at, mut random, source_x, source_z)
+                } else {
+                    carvers.cave(mut mask, at, mut random, source_x, source_z)
+                }
+            }
+        }
+    }
+    if mask.any {
+        r.apply_mask(s, carvers, mask, biomes, mut blocks)
+    }
+}
+
+fn Router.apply_mask(r: Router, s: Surface, carvers: Carvers, mask: Mask, biomes: Vec<u8>, mut blocks: Vec<u16>) {
+    // The Rust code wraps biome lookups outside the chunk back into it.
+    let around: Vec<Vec<u8>> = []
+    for _ in 0..9u64 {
+        around.push(biomes.clone())
+    }
+    let heights: Vec<i32> = []
+    for column in 0..256u64 {
+        let top = HEIGHT - 1
+        while top >= 0 && blocks[top.to_u64() + column * 384] == AIR {
+            top -= 1
+        }
+        heights.push(top + MIN_Y)
+    }
+    let c = Chunk {
+        start_x: mask.chunk_x * 16,
+        start_z: mask.chunk_z * 16,
+        around,
+        present: [],
+        heights,
+        terrain: r.surface.state(),
+        vein: r.vein.state(),
+        toggle: [],
+        ore_random: r.ore_random,
+        no_ore: true,
+    }
+    let t = Terrain { noise: r.noise.state(), surface: r.surface.state() }
+    let a = r.aquifer(mut t, mask.chunk_x, mask.chunk_z, r.aquifer_random)
+
+    for lx in 0..16i32 {
+        for lz in 0..16i32 {
+            let x = c.start_x + lx
+            let z = c.start_z + lz
+            let y = CARVE_MIN_Y
+            while y <= CARVE_MAX_Y {
+                if !mask.cut[block_at(x, y, z)] {
+                    y += 1
+                    continue
+                }
+                let top = y
+                while top < CARVE_MAX_Y && mask.cut[block_at(x, top + 1, z)] {
+                    top += 1
+                }
+                // Each run of marked blocks is cleared from its top down.
+                let grass = false
+                let at_y = top
+                while at_y >= y {
+                    let current = blocks[block_at(x, at_y, z)]
+                    if current != carvers.bedrock {
+                        grass = grass || current == carvers.grass || current == carvers.mycelium
+                        if r.aquifer_block(mut t, mut a, x, at_y, z, 0.0) is .Some(state) {
+                            place(mut c, mut blocks, x, at_y, z, state)
+                            let below = at_y - 1
+                            if grass && inside(below) && blocks[block_at(x, below, z)] == carvers.dirt {
+                                s.start_column(mut c, x, z)
+                                c.above = 1
+                                c.below = 1
+                                c.y = below
+                                c.fluid = if state == s.water || state == s.lava { below + 1 } else { std.i32.MIN }
+                                c.biome = -1
+                                if s.apply(r, mut c, s.root) is .Some(found) {
+                                    place(mut c, mut blocks, x, below, z, found)
+                                }
+                            }
+                        }
+                    }
+                    at_y -= 1
+                }
+                y = top + 1
+            }
+        }
+    }
+}
