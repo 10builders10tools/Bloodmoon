@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.18"
+pub const VERSION: str = "0.0.19"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -34,6 +34,7 @@ struct Client {
 }
 
 /// The players mobs can see.
+// shortcut: monsters see invisible players as well as others, shorten their range for it.
 fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
     let out: Vec<Prey> = []
     for fd in clients.keys_view() {

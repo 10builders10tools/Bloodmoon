@@ -1,0 +1,357 @@
+/// Status effects: what a player has of them, what they do each tick and what the client is told.
+namespace server
+
+/// Vanilla's names, in the order of its registry, so the place is the id on the wire.
+const EFFECT_NAMES: [str; 41] = [
+    "speed", "slowness", "haste", "mining_fatigue", "strength", "instant_health", "instant_damage", "jump_boost", "nausea", "regeneration",
+    "resistance", "fire_resistance", "water_breathing", "invisibility", "blindness", "night_vision", "hunger", "weakness", "poison", "wither",
+    "health_boost", "absorption", "saturation", "glowing", "levitation", "luck", "unluck", "slow_falling", "conduit_power", "dolphins_grace",
+    "bad_omen", "hero_of_the_village", "darkness", "trial_omen", "raid_omen", "wind_charged", "weaving", "oozing", "infested",
+    "breath_of_the_nautilus", "freezing",
+]
+const SPEED: u64 = 0
+const SLOWNESS: u64 = 1
+const HASTE: u64 = 2
+const MINING_FATIGUE: u64 = 3
+const STRENGTH: u64 = 4
+const INSTANT_HEALTH: u64 = 5
+const INSTANT_DAMAGE: u64 = 6
+const JUMP_BOOST: u64 = 7
+const REGENERATION: u64 = 9
+const RESISTANCE: u64 = 10
+const FIRE_RESISTANCE: u64 = 11
+const WATER_BREATHING: u64 = 12
+const INVISIBILITY: u64 = 13
+const HUNGER: u64 = 16
+const WEAKNESS: u64 = 17
+const POISON: u64 = 18
+const WITHER: u64 = 19
+const ABSORPTION: u64 = 21
+const SATURATION: u64 = 22
+const GLOWING: u64 = 23
+const LEVITATION: u64 = 24
+const SLOW_FALLING: u64 = 27
+const CONDUIT_POWER: u64 = 28
+/// Kept per player, hidden ones included, so no file or potion can grow without end.
+const MAX_EFFECTS: u64 = 128
+const MAX_AMPLIFIER: i32 = 255
+
+// Vanilla's registry ids.
+const ATTRIBUTE_ATTACK_SPEED: i32 = 5
+const ATTRIBUTE_MAX_ABSORPTION: i32 = 22
+const ATTRIBUTE_MOVEMENT_SPEED: i32 = 26
+const DATA_ABSORPTION: u8 = 17
+const FLAG_INVISIBLE: u8 = 32
+const FLAG_GLOWING: u8 = 64
+
+@derive(Copy)
+pub struct Effect {
+    id: u64,
+    amplifier: i32,
+    /// Ticks left, -1 for no end.
+    duration: i32,
+    ambient: bool,
+    particles: bool,
+    icon: bool,
+}
+
+fn effect(id: u64, amplifier: i32, duration: i32) -> Effect { Effect { id, amplifier, duration, ambient: false, particles: true, icon: true } }
+
+fn effect_id(name: str) -> Option<u64> {
+    let bare = without_namespace(name)
+    for i in 0..EFFECT_NAMES.len() { if EFFECT_NAMES[i] == bare { return .Some(i) } }
+    .None
+}
+
+fn instant(id: u64) -> bool { id == INSTANT_HEALTH || id == INSTANT_DAMAGE || id == SATURATION }
+
+/// Whether `a` ticks last longer than `b`.
+fn outlasts(a: i32, b: i32) -> bool { a != b && (a == -1 || (b != -1 && a > b)) }
+
+/// The strongest one of an effect. Weaker ones that last longer wait underneath, as vanilla's hidden ones.
+fn Vitals.effect(v: Vitals, id: u64) -> Option<Effect> {
+    let found: Option<Effect> = .None
+    for one in v.effects {
+        if one.id != id { continue }
+        if found is .Some(best) && best.amplifier >= one.amplifier { continue }
+        found = .Some(one)
+    }
+    found
+}
+
+/// The level of an effect, 0 without it.
+pub fn Vitals.level(v: Vitals, id: u64) -> i32 { if v.effect(id) is .Some(one) { one.amplifier + 1 } else { 0 } }
+
+/// Adds to the list. `false` when what is there is as strong and lasts as long.
+fn Vitals.add_effect(mut v: Vitals, new: Effect) -> bool {
+    if v.effects.len() >= MAX_EFFECTS { return false }
+    for one in v.effects {
+        if one.id == new.id && one.amplifier >= new.amplifier && !outlasts(new.duration, one.duration) { return false }
+    }
+    let kept: Vec<Effect> = []
+    for one in v.effects {
+        if one.id != new.id || one.amplifier > new.amplifier || outlasts(one.duration, new.duration) { kept.push(one) }
+    }
+    kept.push(new)
+    v.effects = move kept
+    true
+}
+
+/// Absorption hearts last only as far as the effect holds them.
+fn Vitals.clamp_absorption(mut v: Vitals) {
+    v.absorption = std.f32.min(v.absorption, (v.level(ABSORPTION) * 4).to_f64().to_f32())
+}
+
+/// The icon and its timer on the player's own screen.
+fn send_effect(mut c: Conn, one: Effect) {
+    let flags: u8 = (if one.ambient { 1 } else { 0 }) | (if one.particles { 2 } else { 0 }) | (if one.icon { 4 } else { 0 })
+    let body = std.bytes.Bytes.new()
+    vascular.MobEffect { entity_id: c.entity.to_i32(), effect: one.id.to_u32().to_i32(), amplifier: one.amplifier, duration: one.duration, flags: flags.to_i8() }
+        .encode_out_play_update_mob_effect(mut body)
+    send(mut c, body)
+}
+
+fn send_effect_gone(mut c: Conn, id: u64) {
+    let body = std.bytes.Bytes.new()
+    vascular.EntityEffect { entity_id: c.entity.to_i32(), effect: id.to_u32().to_i32() }.encode_out_play_remove_mob_effect(mut body)
+    send(mut c, body)
+}
+
+/// Everything the player has, for a client that knows none of it.
+fn send_effects(mut c: Conn) {
+    for id in 0..EFFECT_NAMES.len() {
+        if c.vitals.effect(id) is .Some(one) { send_effect(mut c, one) }
+    }
+}
+
+pub fn give_effect(mut c: Conn, new: Effect) -> bool {
+    // Vanilla fills the hearts even when the effect itself changes nothing.
+    if new.id == ABSORPTION {
+        c.vitals.absorption = std.f32.max(c.vitals.absorption, (4 * (new.amplifier + 1)).to_f64().to_f32())
+    }
+    let added = c.vitals.add_effect(new)
+    c.vitals.clamp_absorption()
+    if added && c.vitals.effect(new.id) is .Some(top) { send_effect(mut c, top) }
+    added
+}
+
+pub fn remove_effect(mut c: Conn, id: u64) -> bool {
+    let kept: Vec<Effect> = []
+    for one in c.vitals.effects { if one.id != id { kept.push(one) } }
+    if kept.len() == c.vitals.effects.len() { return false }
+    c.vitals.effects = move kept
+    c.vitals.clamp_absorption()
+    send_effect_gone(mut c, id)
+    true
+}
+
+pub fn clear_effects(mut c: Conn) -> bool {
+    let any = false
+    for id in 0..EFFECT_NAMES.len() { any = remove_effect(mut c, id) || any }
+    any
+}
+
+fn Vitals.heal(mut v: Vitals, amount: f32) {
+    if !v.dead() { v.health = std.f32.min(v.health + amount, MAX_HEALTH) }
+}
+
+/// Vanilla's doubling per level, stopped where no health could tell the difference.
+fn doubled(base: i32, amplifier: i32) -> f32 { (base << std.num.clamp(amplifier, 0, 20)).to_f64().to_f32() }
+
+/// Whether a slow effect strikes on this tick: more often with every level.
+fn due(clock: i64, interval: i64, amplifier: i32) -> bool {
+    let n = interval >> std.num.clamp(amplifier, 0, 30).to_i64()
+    n == 0 || clock % n == 0
+}
+
+/// What an effect does at one tick. `clock` sets how often the slow ones strike.
+fn work(mut c: Conn, mut w: World, one: Effect, clock: i64) {
+    let amplifier = one.amplifier
+    if one.id == REGENERATION && due(clock, 50, amplifier) { c.vitals.heal(1.0) }
+    if one.id == POISON && due(clock, 25, amplifier) && c.vitals.health > 1.0 { hurt(mut c, mut w, .Magic, 1.0) }
+    if one.id == WITHER && due(clock, 40, amplifier) { hurt(mut c, mut w, .Wither, 1.0) }
+    if one.id == HUNGER && c.vitals.mode == .Survival { c.vitals.exhaust(0.005 * (amplifier + 1).to_f64().to_f32()) }
+    if one.id == SATURATION { c.vitals.eat(amplifier + 1, ((amplifier + 1) * 2).to_f64().to_f32()) }
+    if one.id == INSTANT_HEALTH { c.vitals.heal(doubled(4, amplifier)) }
+    if one.id == INSTANT_DAMAGE { hurt(mut c, mut w, .Magic, doubled(6, amplifier)) }
+}
+
+/// One from food or a potion: instant ones act at once, the others stay.
+fn take_effect(mut c: Conn, mut w: World, one: Effect) {
+    if instant(one.id) { work(mut c, mut w, one, 0) } else { let _ = give_effect(mut c, one) }
+}
+
+/// One tick of every effect, vanilla's `tickEffects`.
+pub fn tick_effects(mut c: Conn, mut w: World) {
+    if c.vitals.effects.is_empty() { return }
+    let tops: Vec<Effect> = []
+    for id in 0..EFFECT_NAMES.len() {
+        if c.vitals.effect(id) is .Some(one) { tops.push(one) }
+    }
+    for one in tops {
+        if c.vitals.dead() { return }
+        let clock = if one.duration == -1 { w.pulse.time.to_i64() } else { one.duration.to_i64() }
+        work(mut c, mut w, one, clock)
+    }
+    let left: Vec<Effect> = []
+    for one in c.vitals.effects {
+        let next = one
+        if next.duration > 0 { next.duration -= 1 }
+        // Absorption ends with its hearts.
+        if next.duration != 0 && !(next.id == ABSORPTION && c.vitals.absorption <= 0.0) { left.push(next) }
+    }
+    c.vitals.effects = move left
+    c.vitals.clamp_absorption()
+    for one in tops {
+        if c.vitals.effect(one.id) is .Some(now) {
+            if now.amplifier != one.amplifier { send_effect(mut c, now) }
+        } else {
+            send_effect_gone(mut c, one.id)
+        }
+    }
+}
+
+fn modifier(name: str, amount: f64, operation: u8) -> vascular.AttributeModifier {
+    vascular.AttributeModifier { id: "minecraft:$name", amount, operation }
+}
+
+/// The attributes the client moves and swings by, sent when an effect has changed them.
+fn tell_body(mut c: Conn) {
+    let v = c.vitals
+    let now = (v.level(SPEED), v.level(SLOWNESS), v.level(HASTE), v.level(MINING_FATIGUE), v.level(ABSORPTION))
+    let told = c.vitals.told_body
+    if now.0 == told.0 && now.1 == told.1 && now.2 == told.2 && now.3 == told.3 && now.4 == told.4 { return }
+    c.vitals.told_body = now
+    let changes: Vec<vascular.Attribute> = []
+    if now.0 != told.0 || now.1 != told.1 {
+        let parts: Vec<vascular.AttributeModifier> = []
+        if now.0 > 0 { parts.push(modifier("effect.speed", 0.2 * now.0.to_f64(), 2)) }
+        if now.1 > 0 { parts.push(modifier("effect.slowness", -0.15 * now.1.to_f64(), 2)) }
+        // The client's own sprinting boost is replaced with the rest.
+        if c.vitals.sprinting { parts.push(modifier("sprinting", 0.3, 2)) }
+        changes.push(vascular.Attribute { id: ATTRIBUTE_MOVEMENT_SPEED, value: 0.1, modifiers: move parts })
+    }
+    if now.2 != told.2 || now.3 != told.3 {
+        // shortcut: the held item's attack speed is not in here, send the equipment's attributes to have it.
+        let parts: Vec<vascular.AttributeModifier> = []
+        if now.2 > 0 { parts.push(modifier("effect.haste", 0.1 * now.2.to_f64(), 2)) }
+        if now.3 > 0 { parts.push(modifier("effect.mining_fatigue", -0.1 * now.3.to_f64(), 2)) }
+        changes.push(vascular.Attribute { id: ATTRIBUTE_ATTACK_SPEED, value: 4.0, modifiers: move parts })
+    }
+    if now.4 != told.4 {
+        let parts: Vec<vascular.AttributeModifier> = []
+        if now.4 > 0 { parts.push(modifier("effect.absorption", 4.0 * now.4.to_f64(), 0)) }
+        changes.push(vascular.Attribute { id: ATTRIBUTE_MAX_ABSORPTION, value: 0.0, modifiers: move parts })
+    }
+    let body = std.bytes.Bytes.new()
+    vascular.Attributes { entity_id: c.entity.to_i32(), attributes: move changes }.encode_out_play_update_attributes(mut body)
+    send(mut c, body)
+}
+
+/// The shared entity flags, sneaking aside.
+fn Vitals.flags(v: Vitals) -> u8 {
+    (if v.fire > 0 { FLAG_BURNING } else { 0 }) | (if v.level(INVISIBILITY) > 0 { FLAG_INVISIBLE } else { 0 }) | (if v.level(GLOWING) > 0 { FLAG_GLOWING } else { 0 })
+}
+
+// ---- where they come from
+
+/// What a drunk potion or an eaten stew carries, read from the component as the protocol writes it.
+fn carried_effects(mut w: World, stack: inventory.Stack) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    for part in stack.patch {
+        if part.removed { continue }
+        let r = std.bytes.Reader.new(part.data.view_of())
+        // A bad component gives what was read before it broke.
+        if part.name == "minecraft:potion_contents" {
+            read_potion(mut r, w.survival.potions, mut out) catch { _ => {} }
+        } else if part.name == "minecraft:suspicious_stew_effects" {
+            read_stew(mut r, mut out) catch { _ => {} }
+        }
+    }
+    out
+}
+
+fn read_stew(mut r: std.bytes.Reader, mut out: Vec<Effect>) fails { Bad } {
+    let count = read_varint(mut r)?
+    for _ in 0..std.num.min(count, MAX_EFFECTS) {
+        let id = read_varint(mut r)?
+        let duration = std.num.min(read_varint(mut r)?, 2147483647).to_u32().to_i32()
+        if id < EFFECT_NAMES.len() && duration > 0 { out.push(effect(id, 0, duration)) }
+    }
+}
+
+/// An optional potion, an optional color, then the custom effects.
+fn read_potion(mut r: std.bytes.Reader, potions: Vec<Vec<Effect>>, mut out: Vec<Effect>) fails { Bad } {
+    if read_flag(mut r)? {
+        let id = read_varint(mut r)?
+        if id < potions.len() { for one in potions[id] { out.push(one) } }
+    }
+    if read_flag(mut r)? { for _ in 0..4 { let _ = read_byte(mut r)? } }
+    let count = read_varint(mut r)?
+    for _ in 0..std.num.min(count, MAX_EFFECTS) {
+        let id = read_varint(mut r)?
+        // The details, and under them those of a weaker one that lasts longer.
+        for _ in 0..8 {
+            let amplifier = std.num.min(read_varint(mut r)?, MAX_AMPLIFIER.to_u32().to_u64()).to_u32().to_i32()
+            let raw = read_varint(mut r)?
+            // -1 is written as the 32 bits of it.
+            let duration: i32 = if raw == 4294967295 { -1 } else { std.num.min(raw, 2147483647).to_u32().to_i32() }
+            let ambient = read_flag(mut r)?
+            let particles = read_flag(mut r)?
+            let icon = read_flag(mut r)?
+            if id < EFFECT_NAMES.len() && duration != 0 { out.push(Effect { id, amplifier, duration, ambient, particles, icon }) }
+            if !read_flag(mut r)? { break }
+        }
+    }
+}
+
+fn read_byte(mut r: std.bytes.Reader) -> u8 fails { Bad } {
+    let .Some(b) = r.u8() else { fail Bad { why: "short component" } }
+    b
+}
+
+fn read_flag(mut r: std.bytes.Reader) -> bool fails { Bad } { read_byte(mut r)? != 0 }
+
+/// What eating or drinking `stack` does beyond filling the stomach.
+fn consume_effects(mut c: Conn, mut w: World, stack: inventory.Stack) {
+    let gifts: Vec<Effect> = []
+    let clears = false
+    let cures: Option<u64> = .None
+    if w.survival.traits.get_view(stack.item) is .Some(t) {
+        clears = t.clears
+        cures = t.cures
+        for gift in t.gives {
+            if w.ground.chance() < gift.1.to_f64() { gifts.push(gift.0) }
+        }
+    }
+    if clears { let _ = clear_effects(mut c) }
+    if cures is .Some(id) { let _ = remove_effect(mut c, id) }
+    for one in carried_effects(mut w, stack) { gifts.push(one) }
+    for one in gifts { take_effect(mut c, mut w, one) }
+}
+
+// ---- saving
+
+fn effect_tag(one: Effect) -> marrow.Tag {
+    let fields: Vec<marrow.Field> = [
+        field("id", .Str("minecraft:${EFFECT_NAMES[one.id]}")), field("amplifier", .Byte(one.amplifier.to_i64().to_u8().to_i8())),
+        field("duration", .Int(one.duration)), field("ambient", .Byte(if one.ambient { 1 } else { 0 })),
+        field("show_particles", .Byte(if one.particles { 1 } else { 0 })), field("show_icon", .Byte(if one.icon { 1 } else { 0 })),
+    ]
+    .Compound(fields)
+}
+
+/// Takes in one saved effect, leaving out what makes no sense.
+fn Vitals.restore_effect(mut v: Vitals, fields: Vec<marrow.Field>) {
+    let .Some(id) = effect_id(text_field(fields, "id")) else { return }
+    let one = effect(id, 0, marrow.int_field(fields, "duration") ?? 0)
+    for f in fields {
+        if f.tag is .Byte(n) {
+            if f.name == "amplifier" { one.amplifier = n.to_u8().to_u32().to_i32() }
+            if f.name == "ambient" { one.ambient = n != 0 }
+            if f.name == "show_particles" { one.particles = n != 0 }
+            if f.name == "show_icon" { one.icon = n != 0 }
+        }
+    }
+    if one.duration > 0 || one.duration == -1 { let _ = v.add_effect(one) }
+}
