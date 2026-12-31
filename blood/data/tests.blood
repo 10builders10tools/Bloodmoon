@@ -42,6 +42,7 @@ priv fn block(name: str, first: u16, count: u16, properties: Vec<u16>) -> Block 
         spread_chance: 0,
         burn_chance: 0,
         offset_type: 0,
+        instrument: "harp",
         max_horizontal_offset: 0.0,
         max_vertical_offset: 0.0,
         properties: properties.clone(),

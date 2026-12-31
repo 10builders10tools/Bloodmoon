@@ -38,6 +38,8 @@ pub struct Block {
     pub burn_chance: u32
     /// 0 none, 1 offset on x and z, 2 on all axes.
     pub offset_type: u8
+    /// What a note block above plays on it.
+    pub instrument: str
     pub max_horizontal_offset: f32
     pub max_vertical_offset: f32
     /// Indices into `Data.properties`, slowest changing first.

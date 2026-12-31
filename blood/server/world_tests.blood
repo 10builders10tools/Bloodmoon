@@ -9,7 +9,7 @@ fn test_block(id: u16) -> bloodmoon_data.Block {
         name: "", first_state: id, state_count: 1, default_state: id, hardness: 1.0, blast_resistance: 1.0, slipperiness: 0.6,
         velocity_multiplier: 1.0, jump_velocity_multiplier: 1.0, bounce_restitution: 0.0, fall_distance_reduction: 1.0, item_id: id,
         map_color: 0, piston: 0, block_entity_type: bloodmoon_data.NONE, flammable: false, spread_chance: 0, burn_chance: 0,
-        offset_type: 0, max_horizontal_offset: 0.0, max_vertical_offset: 0.0, properties: [],
+        offset_type: 0, instrument: "harp", max_horizontal_offset: 0.0, max_vertical_offset: 0.0, properties: [],
     }
 }
 
