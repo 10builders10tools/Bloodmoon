@@ -345,6 +345,8 @@ fn finish_using(mut c: Conn, mut w: World, using: Using) {
         c.vitals.eat(w.data.items[item].nutrition.to_i32(), w.data.items[item].saturation)
     }
     send(mut c, entity_event(c.entity, USED_EVENT))
+    gulp(c, mut w, item)
+    if w.data.items[item].food { w.burp((c.pose.x, c.pose.y, c.pose.z)) }
     if c.vitals.mode != .Survival { return }
     let menu = c.bag.top()
     c.bag.menus[menu].stacks[using.slot].shrink(1)
@@ -362,6 +364,23 @@ fn finish_using(mut c: Conn, mut w: World, using: Using) {
     c.bag.menus[menu].refresh(w.items.menus)
 }
 
+fn gulp(c: Conn, mut w: World, item: u64) {
+    let sound: i32 = -1
+    let drink = false
+    if w.survival.traits.get_view(item) is .Some(t) {
+        sound = t.eat_sound
+        drink = t.drink
+    }
+    w.eat_noise(sound, drink, (c.pose.x, c.pose.y, c.pose.z), c.entity)
+}
+
+/// Vanilla `shouldEmitParticlesAndSounds`: every fourth tick, after the first fifth.
+fn chew(c: Conn, mut w: World, using: Using) {
+    let total: u64 = 0
+    if w.survival.traits.get_view(using.item) is .Some(t) { total = t.eat }
+    if total.saturating_sub(using.left) > total * 7 / 32 && using.left % 4 == 0 { gulp(c, mut w, using.item) }
+}
+
 fn tick_using(mut c: Conn, mut w: World) {
     let .Some(using) = c.vitals.using else { return }
     let held = c.bag.held(using.hand)
@@ -369,6 +388,7 @@ fn tick_using(mut c: Conn, mut w: World) {
         c.vitals.using = .None
         return
     }
+    chew(c, mut w, using)
     let left = using.left.saturating_sub(1)
     if left > 0 {
         c.vitals.using = .Some(Using { hand: using.hand, slot: using.slot, item: using.item, left })

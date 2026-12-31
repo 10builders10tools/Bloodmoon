@@ -6,7 +6,7 @@ pub enum What {
     Other, Wire, Repeater, Comparator, Torch, WallTorch, RedstoneBlock, Lever, Button, Plate, WeightedPlate,
     DetectorRail, Rail, PoweredRail, Tripwire, Hook, Piston, PistonHead, MovingPiston, Observer, Lamp,
     CopperBulb, Door, Trapdoor, Gate, Hopper, Dispenser, Crafter, NoteBlock, Target, Daylight, Sculk,
-    TrappedChest, Falling,
+    TrappedChest, Falling, Fire,
 }
 
 /// Everything about a block that redstone asks, looked up once.
@@ -38,10 +38,19 @@ struct Info {
     snowy: bool
     /// A stone plate, which items do not press.
     living_only: bool
+    /// Vanilla's odds of catching fire and of burning away, 0 for what does not burn.
+    ignite: u16
+    burn: u16
+    /// Soul fire burns on it.
+    soul_base: bool
+    /// A fire on it never goes out by itself.
+    infiniburn: bool
+    stops_lava_fire: bool
 }
 
 fn what_of(name: str) -> What {
     match name {
+        "fire" | "soul_fire" => .Fire,
         "redstone_wire" => .Wire,
         "repeater" => .Repeater,
         "comparator" => .Comparator,
@@ -109,6 +118,9 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
     let soil = tagged(data, "minecraft:supports_stem_fruit")
     let logs = tagged(data, "minecraft:prevents_nearby_leaf_decay")
     let snow = tagged(data, "minecraft:snow")
+    let soul = tagged(data, "minecraft:soul_fire_base_blocks")
+    let forever = tagged(data, "minecraft:infiniburn_overworld")
+    let lava_stops = tagged(data, "minecraft:blocks_lava_fire_spread")
     let out: Vec<Info> = []
     for block in data.blocks {
         let instrument: u16 = 0
@@ -138,6 +150,10 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
             entity: block.block_entity_type != bloodmoon_data.NONE,
             instrument,
             head: is_head(block.instrument),
+            ignite: if block.flammable { std.num.min(block.spread_chance, 1000).to_u16() } else { 0 },
+            burn: if block.flammable && block.name != "tnt" { std.num.min(block.burn_chance, 1000).to_u16() } else { 0 },
+            soul_base: soul.contains(block.name), infiniburn: forever.contains(block.name),
+            stops_lava_fire: lava_stops.contains(block.name),
         })
     }
     out

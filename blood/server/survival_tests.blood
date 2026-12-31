@@ -703,3 +703,147 @@ test "a dispenser uses buckets, flint and steel, bone meal, armor and eggs" {
         assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.len() == 1
     }
 }
+
+fn saplings_of(seed: u64) -> Saplings needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let dir = "../assets/datapack/data/minecraft/worldgen"
+    try {
+        let tree = worldgen.BiomeTree.load(dir, "../assets/multi_noise_biome_tree.json", "overworld")?
+        load_saplings(worldgen.Features.load(dir, "../assets", tree, worldgen.Seed { value: seed, secret: .None })?)?
+    } catch {
+        worldgen.DataError { what } => fail Bad { why: what }
+        std.json.Bad { .. } => fail Bad { why: "json" }
+        std.Malformed { .. } => fail Bad { why: "text" }
+        _ => ?
+    }
+}
+
+test "saplings grow worldgen's trees, one alone or four together" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let saplings = saplings_of(7)?
+        for name in ["oak", "fancy_oak", "spruce", "birch", "jungle_tree_no_vine", "acacia", "dark_oak"] { assert saplings.trees.contains(name.clone()) }
+        w.saplings = .Some(move saplings)
+        stand(mut w, (8, -1, 8), "dirt")
+        put(mut w, (8, 0, 8), state_of(w, "oak_sapling", [("stage", "1")]))
+        w.grow_sapling((8, 0, 8))
+        assert name_of(w, (8, 0, 8)) == "oak_log" && name_of(w, (8, 3, 8)) == "oak_log"
+        // one dark oak sapling never grows, four do
+        for i in 0i32..4 { stand(mut w, (i % 2, -1, i / 2), "dirt") }
+        stand(mut w, (0, 0, 0), "dark_oak_sapling")
+        w.grow_sapling((0, 0, 0))
+        assert name_of(w, (0, 0, 0)) == "dark_oak_sapling"
+        for i in 1i32..4 { stand(mut w, (i % 2, 0, i / 2), "dark_oak_sapling") }
+        w.grow_sapling((1, 0, 1))
+        for i in 0i32..4 { assert name_of(w, (i % 2, 0, i / 2)) == "dark_oak_log" }
+        // no room: it stays
+        stand(mut w, (-8, -1, -8), "dirt")
+        stand(mut w, (-8, 0, -8), "birch_sapling")
+        stand(mut w, (-8, 2, -8), "stone")
+        w.grow_sapling((-8, 0, -8))
+        assert name_of(w, (-8, 0, -8)) == "birch_sapling"
+    }
+}
+
+fn near_ticks(mut w: World, ticks: u64) {
+    for _ in 0..ticks {
+        w.advance([Pose { x: 0.5, y: 2.0, z: 0.5, yaw: 0.0, pitch: 0.0, sneaking: false }])
+        w.tick_items([(0, 0)])
+    }
+}
+
+test "fire spreads over wood and burns out, and items in it burn" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        for x in 2i32..8 { stand(mut w, (x, 0, 2), "oak_planks") }
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        assert w.pulse.light_fire(seen, placing.Pos { x: 2, y: 1, z: 2 })
+        // nothing to stand on or burn
+        assert !w.pulse.light_fire(seen, placing.Pos { x: 2, y: 5, z: 2 })
+        w.settle()
+        // no player near: it stays as it is
+        pass_ticks(mut w, 400)
+        assert name_of(w, (2, 1, 2)) == "fire" && name_of(w, (7, 0, 2)) == "oak_planks"
+        near_ticks(mut w, 6000)
+        let left: u64 = 0
+        for x in 2i32..8 {
+            if name_of(w, (x, 0, 2)) == "oak_planks" { left += 1 }
+            assert name_of(w, (x, 1, 2)) != "fire"
+        }
+        assert left < 6
+        // on stone it goes out, and stays for good on netherrack
+        put(mut w, (-3, 0, -3), state_of(w, "netherrack", []))
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        assert w.pulse.light_fire(seen, placing.Pos { x: -3, y: 1, z: -3 })
+        w.settle()
+        near_ticks(mut w, 3000)
+        assert name_of(w, (-3, 1, -3)) == "fire"
+        w.ground.items.clear()
+        w.drop(item(w, "cobblestone", 1), (-2.5, 1.1, -2.5), (0.0, 0.0, 0.0), 10)
+        w.drop(item(w, "netherite_ingot", 1), (-2.5, 1.1, -2.5), (0.0, 0.0, 0.0), 10)
+        near_ticks(mut w, 3)
+        assert w.ground.items.len() == 2
+        near_ticks(mut w, 8)
+        assert w.ground.items.len() == 1
+    }
+}
+
+test "lava sets the wood above it alight" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        stand(mut w, (2, -1, 2), "lava")
+        for x in 0i32..5 {
+            for z in 0i32..5 { stand(mut w, (x, 2, z), "oak_planks") }
+        }
+        let burnt = false
+        for _ in 0..3000u64 {
+            w.pulse.players = [(2.5, 2.0, 2.5)]
+            let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+            w.pulse.random_tick(seen, placing.Pos { x: 2, y: -1, z: 2 })
+            w.settle()
+            for x in 0i32..5 {
+                for z in 0i32..5 {
+                    for y in 0i32..4 { burnt = burnt || name_of(w, (x, y, z)) == "fire" }
+                }
+            }
+        }
+        assert burnt
+    }
+}
+
+fn heard(w: World) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for n in w.news {
+        if n.body.len() > 0 && n.body.view_of()[0].to_u64() == vascular.ID_OUT_PLAY_SOUND.to_u64() { out.push(n.except) }
+    }
+    out
+}
+
+test "doors, buttons and lids are heard, but not twice by the one whose hand it was" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        for name in ["oak_door", "waxed_oxidized_copper_trapdoor", "warped_fence_gate", "pale_oak_button", "polished_blackstone_button", "lever", "chest", "barrel", "red_shulker_box"] {
+            let block = w.data.states[state_of(w, name, []).to_u64()].block.to_u64()
+            let pair = w.noises.blocks[block]
+            assert pair.0 >= 0 && pair.1 >= 0
+        }
+        assert w.noises.piston.0 >= 0 && w.noises.piston.1 >= 0 && w.noises.burp >= 0
+        for (name, drink) in [("bread", false), ("potion", true)] {
+            let .Some(t) = w.survival.traits.get_view(item(w, name, 1).item) else { assert false
+                continue }
+            assert t.eat_sound >= 0 && t.drink == drink
+        }
+        stand(mut w, (2, 0, 2), "oak_trapdoor")
+        w.news.clear()
+        w.actor = 7
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        assert w.pulse.use_block(seen, placing.Pos { x: 2, y: 0, z: 2 }, 0.0)
+        w.settle()
+        let all = heard(w)
+        assert all.len() == 1 && all[0] == 7
+        w.news.clear()
+        stand(mut w, (2, 0, 3), "redstone_block")
+        let all = heard(w)
+        // already open by hand: power keeps it so without a second sound
+        assert all.is_empty()
+    }
+}

@@ -1,0 +1,184 @@
+/// Vanilla's `FireBlock`: burning down, spreading, and lava setting things alight.
+// shortcut: there is no weather and no biome here, so no rain puts fire out and nothing burns faster. TNT stays
+// as it is until there is primed TNT. Add each with what it needs.
+namespace pulse
+
+const FIRE_MAX_AGE: u16 = 15
+/// Fire only spreads this near a player.
+const FIRE_SPREAD_RADIUS: f64 = 128.0
+/// Normal difficulty's share of `getId() * 7`.
+const DIFFICULTY_ODDS: u64 = 14
+
+fn Engine.ignite_odds(e: Engine, state: u16) -> u64 {
+    if e.rules.flag(state, bloodmoon_data.FLAG_WATERLOGGED) { return 0 }
+    e.info[e.rules.block(state)].ignite.to_u64()
+}
+
+fn Engine.burn_odds(e: Engine, state: u16) -> u64 {
+    if e.rules.flag(state, bloodmoon_data.FLAG_WATERLOGGED) { return 0 }
+    e.info[e.rules.block(state)].burn.to_u64()
+}
+
+fn Engine.sturdy_top(e: Engine, state: u16) -> bool { (e.sides[state.to_u64()] & (1u8 << placing.UP)) != 0 }
+
+fn Engine.fire_near<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    for d in NEIGHBOR_ORDER {
+        if e.ignite_odds(e.get(l, p.to(d))) > 0 { return true }
+    }
+    false
+}
+
+fn Engine.fire_survives<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
+    let below = e.get(l, p.to(placing.DOWN))
+    if e.rules.block(state) == e.soul_fire { return e.info[e.rules.block(below)].soul_base }
+    e.sturdy_top(below) || e.fire_near(l, p)
+}
+
+/// Vanilla `BaseFireBlock.getState`: the fire that belongs at `p`.
+fn Engine.fire_state<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, age: u16) -> u16 {
+    let below = e.get(l, p.to(placing.DOWN))
+    if e.info[e.rules.block(below)].soul_base { return e.rules.default_state(e.soul_fire) }
+    let state = e.rules.default_state(e.fire)
+    // without a floor the flames lean against what can burn
+    if e.ignite_odds(below) == 0 && !e.sturdy_top(below) {
+        for d in NEIGHBOR_ORDER {
+            if d != placing.DOWN { state = e.rules.with_bool(state, d.to_u64(), e.ignite_odds(e.get(l, p.to(d))) > 0) }
+        }
+    }
+    e.rules.set_index(state, placing.P_AGE, age)
+}
+
+/// Lights a fire in the empty block at `p`, when one can stay there.
+pub fn Engine.light_fire<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) -> bool {
+    if !e.loaded(l, p) || !e.rules.is_air(e.get(l, p)) { return false }
+    let fire = e.fire_state(l, p, 0)
+    if !e.fire_survives(l, p, fire) { return false }
+    e.set(l, p, fire, UPDATE_ALL)
+}
+
+fn Engine.fire_shape<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> u16 {
+    if !e.fire_survives(l, p, state) { return AIR }
+    if e.rules.block(state) == e.soul_fire { return state }
+    e.fire_state(l, p, e.rules.index(state, placing.P_AGE))
+}
+
+fn Engine.fire_delay(mut e: Engine) -> u64 { 30 + e.next_random() % 10 }
+
+fn Engine.fire_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, old: u16) {
+    if e.rules.block(old) != e.rules.block(state) && !e.fire_survives(l, p, state) {
+        e.remove(l, p, false)
+        return
+    }
+    if e.rules.block(state) == e.fire {
+        let delay = e.fire_delay()
+        e.schedule(p, e.fire, delay, 0)
+    }
+}
+
+fn Engine.spreads_at(e: Engine, p: placing.Pos) -> bool {
+    for one in e.players {
+        let (dx, dy, dz) = (one.0 - p.x.to_f64() - 0.5, one.1 - p.y.to_f64() - 0.5, one.2 - p.z.to_f64() - 0.5)
+        if dx * dx + dy * dy + dz * dz < FIRE_SPREAD_RADIUS * FIRE_SPREAD_RADIUS { return true }
+    }
+    false
+}
+
+/// Burns one neighbour away, or turns it into fire.
+fn Engine.burn_out<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, chance: u64, age: u16) {
+    let odds = e.burn_odds(e.get(l, p))
+    if e.next_random() % chance >= odds { return }
+    if e.next_random() % (age.to_u64() + 10) < 5 {
+        let next = std.num.min(age + (e.next_random() % 5 / 4).to_u32().to_u16(), FIRE_MAX_AGE)
+        let _ = e.set(l, p, e.fire_state(l, p, next), UPDATE_ALL)
+    } else {
+        e.remove(l, p, false)
+    }
+}
+
+fn Engine.fire_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let delay = e.fire_delay()
+    e.schedule(p, e.fire, delay, 0)
+    if !e.spreads_at(p) { return }
+    if !e.fire_survives(l, p, state) {
+        e.remove(l, p, false)
+        return
+    }
+    let below = e.get(l, p.to(placing.DOWN))
+    let forever = e.info[e.rules.block(below)].infiniburn
+    let age = e.rules.index(state, placing.P_AGE)
+    let older = std.num.min(age + (e.next_random() % 3 / 2).to_u32().to_u16(), FIRE_MAX_AGE)
+    if older != age { let _ = e.set(l, p, e.rules.set_index(state, placing.P_AGE, older), UPDATE_INVISIBLE | UPDATE_SKIP_SIDE_EFFECTS) }
+    if !forever {
+        if !e.fire_near(l, p) {
+            if !e.sturdy_top(below) || age > 3 { e.remove(l, p, false) }
+            return
+        }
+        if age == FIRE_MAX_AGE && e.next_random() % 4 == 0 && e.ignite_odds(below) == 0 {
+            e.remove(l, p, false)
+            return
+        }
+    }
+    e.burn_out(l, p.to(placing.EAST), 300, age)
+    e.burn_out(l, p.to(placing.WEST), 300, age)
+    e.burn_out(l, p.to(placing.DOWN), 250, age)
+    e.burn_out(l, p.to(placing.UP), 250, age)
+    e.burn_out(l, p.to(placing.NORTH), 300, age)
+    e.burn_out(l, p.to(placing.SOUTH), 300, age)
+    for dx in -1i32..2 {
+        for dz in -1i32..2 {
+            for dy in -1i32..5 {
+                if dx == 0 && dy == 0 && dz == 0 { continue }
+                let at = placing.Pos { x: p.x + dx, y: p.y + dy, z: p.z + dz }
+                if !e.loaded(l, at) || !e.rules.is_air(e.get(l, at)) { continue }
+                let odds: u64 = 0
+                for d in NEIGHBOR_ORDER { odds = std.num.max(odds, e.ignite_odds(e.get(l, at.to(d)))) }
+                if odds == 0 { continue }
+                let odds = (odds + 40 + DIFFICULTY_ODDS) / (age.to_u64() + 30)
+                // higher up is harder to reach
+                let rate: u64 = if dy > 1 { 100 + (dy - 1).to_u32().to_u64() * 100 } else { 100 }
+                if odds > 0 && e.next_random() % rate <= odds {
+                    let next = std.num.min(age + (e.next_random() % 5 / 4).to_u32().to_u16(), FIRE_MAX_AGE)
+                    let _ = e.set(l, at, e.fire_state(l, at, next), UPDATE_ALL)
+                }
+            }
+        }
+    }
+}
+
+/// Whether lava can set the block alight.
+fn Engine.lava_lights<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    e.rules.flag(e.get(l, p), bloodmoon_data.FLAG_BURNABLE)
+}
+
+fn Engine.set_alight<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    let _ = e.set(l, p, e.fire_state(l, p, 0), UPDATE_ALL)
+}
+
+/// Vanilla `LavaFluid.randomTick`.
+fn Engine.lava_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    if !e.spreads_at(p) { return }
+    let passes = e.next_random() % 3
+    let at = p
+    for _ in 0..passes {
+        at = placing.Pos { x: at.x + (e.next_random() % 3).to_u32().to_i32() - 1, y: at.y + 1, z: at.z + (e.next_random() % 3).to_u32().to_i32() - 1 }
+        if !e.loaded(l, at) { return }
+        let state = e.get(l, at)
+        if e.rules.is_air(state) {
+            for d in NEIGHBOR_ORDER {
+                if e.lava_lights(l, at.to(d)) {
+                    e.set_alight(l, at)
+                    return
+                }
+            }
+        } else if e.info[e.rules.block(state)].stops_lava_fire {
+            return
+        }
+    }
+    if passes > 0 { return }
+    for _ in 0..3 {
+        let beside = placing.Pos { x: p.x + (e.next_random() % 3).to_u32().to_i32() - 1, y: p.y, z: p.z + (e.next_random() % 3).to_u32().to_i32() - 1 }
+        if !e.loaded(l, beside) { return }
+        let up = beside.to(placing.UP)
+        if e.rules.is_air(e.get(l, up)) && e.lava_lights(l, beside) { e.set_alight(l, up) }
+    }
+}

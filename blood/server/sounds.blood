@@ -1,0 +1,140 @@
+/// What others hear: blocks placed and used, and players eating. Breaking and picking up are heard
+/// through their own packets.
+namespace server
+
+const BLOCK_SOUNDS: i32 = 4
+const EAT_SOUNDS: i32 = 7
+
+/// Every sound id that is asked for often, looked up once.
+pub struct Noises {
+    /// By block id: what opening and closing it sounds like (on and off for a switch), -1 for none.
+    blocks: Vec<(i32, i32)>,
+    piston: (i32, i32),
+    burp: i32,
+}
+
+/// The wood or metal a door, trapdoor, button or gate is named after in the sound list.
+fn family(name: str, plain: str) -> str {
+    if name.starts_with("bamboo") { "bamboo_wood" }
+    else if name.starts_with("cherry") { "cherry_wood" }
+    else if name.starts_with("crimson") || name.starts_with("warped") { "nether_wood" }
+    else { plain.clone() }
+}
+
+fn noise_names(name: str) -> (str, str) {
+    let metal = if name.starts_with("iron") { "iron" } else if name.contains("copper") { "copper" } else { "" }
+    let part = if name.ends_with("_trapdoor") { "trapdoor" } else if name.ends_with("_door") { "door" }
+        else if name.ends_with("_fence_gate") { "fence_gate" } else if name.ends_with("_button") { "button" } else { "" }
+    if part == "door" || part == "trapdoor" {
+        let kind = if metal == "" { family(name, "wooden") } else { metal }
+        return ("block.${kind}_$part.open", "block.${kind}_$part.close")
+    }
+    if part == "fence_gate" {
+        let wood = family(name, "")
+        let kind = if wood == "" { "fence_gate" } else { "${wood}_fence_gate" }
+        return ("block.$kind.open", "block.$kind.close")
+    }
+    if part == "button" {
+        let kind = if name == "stone_button" || name == "polished_blackstone_button" { "stone" } else { family(name, "wooden") }
+        return ("block.${kind}_button.click_on", "block.${kind}_button.click_off")
+    }
+    if name == "lever" { return ("block.lever.click", "block.lever.click") }
+    let holder = if name == "chest" || name == "trapped_chest" { "chest" }
+        else if name == "ender_chest" || name == "barrel" { name }
+        else if name.ends_with("shulker_box") { "shulker_box" }
+        else if name.ends_with("copper_chest") {
+            if name.contains("oxidized") { "copper_chest_oxidized" } else if name.contains("weathered") { "copper_chest_weathered" } else { "copper_chest" }
+        } else { return ("", "") }
+    ("block.$holder.open", "block.$holder.close")
+}
+
+pub fn Noises.new(data: bloodmoon_data.Data, ids: Map<str, i32>) -> Noises {
+    let blocks: Vec<(i32, i32)> = []
+    for block in data.blocks {
+        let names = noise_names(block.name)
+        blocks.push((ids.lookup(names.0) ?? -1, ids.lookup(names.1) ?? -1))
+    }
+    Noises {
+        blocks, piston: (ids.lookup("block.piston.extend") ?? -1, ids.lookup("block.piston.contract") ?? -1),
+        burp: ids.lookup("entity.player.burp") ?? -1,
+    }
+}
+
+/// A number in `0..1` for pitches and volumes.
+fn World.roll(mut w: World) -> f32 {
+    w.noise_at = w.noise_at.wrapping_mul(25214903917).wrapping_add(11)
+    ((w.noise_at >> 16) & 1023).to_u32().to_u16().to_f32() / 1024.0
+}
+
+/// Sends a sound to everyone near, but `except`, who has already heard it.
+fn World.noise(mut w: World, id: i32, at: (f64, f64, f64), category: i32, volume: f32, pitch: f32, except: i64) {
+    if id < 0 { return }
+    let body = std.bytes.Bytes.new()
+    let effect = vascular.SoundEffect {
+        sound: vascular.Sound { id, name: "", range: .None }, category,
+        x: (at.0 * 8.0).to_i32(), y: (at.1 * 8.0).to_i32(), z: (at.2 * 8.0).to_i32(), volume, pitch, seed: 0,
+    }
+    effect.encode_out_play_sound(mut body)
+    w.tell_near(at.0, at.2, move body, except)
+}
+
+fn middle(at: (i32, i32, i32)) -> (f64, f64, f64) { (at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5) }
+
+/// A door, trapdoor, gate, button or lever became `state`.
+fn World.switch_noise(mut w: World, at: (i32, i32, i32), state: u16, except: i64) {
+    let block = w.data.states[state.to_u64()].block.to_u64()
+    let name = w.data.blocks[block].name.clone()
+    let lever = name == "lever"
+    let on = property(w.data, state, if lever || name.ends_with("_button") { "powered" } else { "open" }) == "true"
+    let pair = w.noises.blocks[block]
+    let (volume, pitch): (f32, f32) = if lever {
+        (0.3, if on { 0.6 } else { 0.5 })
+    } else if name.ends_with("_button") {
+        (1.0, 1.0)
+    } else {
+        (1.0, w.roll() * 0.1 + 0.9)
+    }
+    w.noise(if on { pair.0 } else { pair.1 }, middle(at), BLOCK_SOUNDS, volume, pitch, except)
+}
+
+fn World.piston_noise(mut w: World, at: (i32, i32, i32), extending: bool) {
+    let pitch: f32 = if extending { w.roll() * 0.25 + 0.6 } else { w.roll() * 0.15 + 0.6 }
+    let id = if extending { w.noises.piston.0 } else { w.noises.piston.1 }
+    w.noise(id, middle(at), BLOCK_SOUNDS, 0.5, pitch, -1)
+}
+
+/// The lid of a chest, barrel or shulker box. A double chest is heard once, from its middle.
+fn World.lid_noise(mut w: World, parts: Vec<(i32, i32, i32)>, opened: bool) {
+    if parts.is_empty() { return }
+    let first = middle(parts[0])
+    let last = middle(parts[parts.len() - 1])
+    let state = w.block(parts[0].0, parts[0].1, parts[0].2) ?? 0
+    let pair = w.noises.blocks[w.data.states[state.to_u64()].block.to_u64()]
+    let pitch = w.roll() * 0.1 + 0.9
+    w.noise(if opened { pair.0 } else { pair.1 }, ((first.0 + last.0) / 2.0, first.1, (first.2 + last.2) / 2.0), BLOCK_SOUNDS, 0.5, pitch, -1)
+}
+
+/// A player put `state` down. Their own client has played it.
+fn World.place_noise(mut w: World, at: (i32, i32, i32), state: u16, except: i64) {
+    let kind = w.data.states[state.to_u64()].sound_type.to_u64()
+    if kind >= w.data.sound_types.len() { return }
+    let id = w.data.sound_types[kind].sounds[2]
+    if id == bloodmoon_data.NONE { return }
+    let (volume, pitch) = (w.data.sound_types[kind].volume, w.data.sound_types[kind].pitch)
+    w.noise(id.to_u32().to_i32(), middle(at), BLOCK_SOUNDS, (volume + 1.0) / 2.0, pitch * 0.8, except)
+}
+
+/// One chew or gulp of a player, who plays their own.
+fn World.eat_noise(mut w: World, id: i32, drink: bool, at: (f64, f64, f64), except: i64) {
+    let (volume, pitch): (f32, f32) = if drink {
+        (0.5, w.roll() * 0.1 + 0.9)
+    } else {
+        (if w.roll() < 0.5 { 0.5 } else { 1.0 }, 1.0 + (w.roll() - w.roll()) * 0.2)
+    }
+    w.noise(id, at, EAT_SOUNDS, volume, pitch, except)
+}
+
+fn World.burp(mut w: World, at: (f64, f64, f64)) {
+    let pitch = w.roll() * 0.1 + 0.9
+    w.noise(w.noises.burp, at, EAT_SOUNDS, 0.5, pitch, -1)
+}

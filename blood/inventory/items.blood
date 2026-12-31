@@ -20,10 +20,10 @@ pub struct Item {
     pub remainder: str = ""
     /// The number provider that says how long it burns, empty for none.
     pub burn: str = ""
-    /// Fire and lava do not destroy it.
-    pub fireproof: bool = false
     /// What a dispenser does with it.
     pub dispense: str = ""
+    /// Fire and lava do not destroy it.
+    pub fireproof: bool = false
 }
 
 /// Item table indexed by network id. Id 0 is air.

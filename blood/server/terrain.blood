@@ -481,6 +481,8 @@ pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Ma
         let surface = worldgen.Surface.load(dir, "overworld", blocks, tree.names, seed)?
         let carvers = worldgen.Carvers.load(dir, blocks, tree, seed)?
         let features = worldgen.Features.load(dir, assets, tree, seed)?
+        // the world grows its own trees, so it has a second set away from the generator's workers
+        let saplings = load_saplings(worldgen.Features.load(dir, assets, tree, seed)?)?
         let ids: Vec<u16> = []
         for name in tree.names {
             let short = if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() }
@@ -492,6 +494,7 @@ pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Ma
         let survival = load_survival(assets, game.data, items)?
         let world = World.new(move light, move kinds, move game.data, move items, dir_world.clone())
         world.survival = move survival
+        world.saplings = .Some(move saplings)
         (g, move world)
     } catch {
         worldgen.DataError { what } => fail Bad { why: "terrain data: $what" }

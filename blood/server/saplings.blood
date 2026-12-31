@@ -1,0 +1,84 @@
+/// Saplings turn into worldgen's trees.
+// shortcut: trunks that are not written yet (cherry, mega spruce and jungle and the like) stay saplings, and
+// flowers nearby put no bee nest on a tree until there are bees.
+namespace server
+
+pub struct Saplings {
+    features: worldgen.Features,
+    /// Tree configs by feature name.
+    trees: Map<str, u64>,
+}
+
+const TREE_NAMES: [str; 11] = [
+    "oak", "fancy_oak", "spruce", "birch", "jungle_tree_no_vine", "acacia", "dark_oak", "pale_oak_bonemeal",
+    "cherry", "red_poplar", "azalea_tree",
+]
+
+pub fn load_saplings(move features: worldgen.Features) -> Saplings needs { std.sys.Fs } fails { worldgen.DataError, std.sys.IoError, std.Malformed } {
+    let trees: Map<str, u64> = Map.new()
+    for name in TREE_NAMES {
+        if features.load_tree(name.clone())? is .Some(at) { trees.insert(name.clone(), at) }
+    }
+    Saplings { features, trees }
+}
+
+/// The corner of a 2 by 2 square of the same sapling that `at` is part of.
+fn World.four_saplings(w: World, at: (i32, i32, i32), block: u16) -> Option<(i32, i32)> {
+    for dx in 0i32..2 {
+        for dz in 0i32..2 {
+            let (x, z) = (at.0 - dx, at.2 - dz)
+            let all = true
+            for i in 0i32..4 {
+                let state = w.block(x + i % 2, at.1, z + i / 2) ?? 0
+                all = all && w.data.states[state.to_u64()].block == block
+            }
+            if all { return .Some((x, z)) }
+        }
+    }
+    .None
+}
+
+/// Vanilla's `TreeGrower.growTree`.
+fn World.grow_sapling(mut w: World, at: (i32, i32, i32)) {
+    let .Some(state) = w.block(at.0, at.1, at.2) else { return }
+    let block = w.data.states[state.to_u64()].block
+    let name = w.data.blocks[block.to_u64()].name.clone()
+    let square = w.four_saplings(at, block)
+    // trees that only grow from four, and the ones whose four would make a tree not written yet
+    let (kind, fours): (str, bool) = if name == "oak_sapling" { (if w.ground.chance() < 0.9 { "oak" } else { "fancy_oak" }, false) }
+        else if name == "spruce_sapling" { (if square is .Some(_) { "" } else { "spruce" }, false) }
+        else if name == "jungle_sapling" { (if square is .Some(_) { "" } else { "jungle_tree_no_vine" }, false) }
+        else if name == "birch_sapling" { ("birch", false) }
+        else if name == "acacia_sapling" { ("acacia", false) }
+        else if name == "dark_oak_sapling" { ("dark_oak", true) }
+        else if name == "pale_oak_sapling" { ("pale_oak_bonemeal", true) }
+        else if name == "cherry_sapling" { ("cherry", false) }
+        else if name == "poplar_sapling" { ("red_poplar", false) }
+        else { return }
+    let corner = (at.0, at.2)
+    let saplings: Vec<placing.Pos> = []
+    if fours {
+        let .Some(c) = square else { return }
+        corner = c
+        for i in 0i32..4 { saplings.push(placing.Pos { x: c.0 + i % 2, y: at.1, z: c.1 + i / 2 }) }
+    } else {
+        saplings.push(placing.Pos { x: at.0, y: at.1, z: at.2 })
+    }
+    let random = (w.ground.chance() * 9007199254740992.0).to_u64()
+    // unloaded land counts as full, so that no tree is cut off at its edge
+    let full = w.data.blocks[w.block_ids.lookup("bedrock") ?? 0].default_state
+    let written = if w.saplings is .Some(s) {
+        let .Some(tree) = s.trees.lookup(kind) else { return }
+        s.features.grow_tree(tree, corner.0, at.1, corner.1, random, |x, y, z| {
+            let gone = y == at.1 && (if fours { x >= corner.0 && x <= corner.0 + 1 && z >= corner.1 && z <= corner.1 + 1 } else { x == at.0 && z == at.2 })
+            if gone { 0 } else { w.light.block(x, y, z) ?? full }
+        })
+    } else {
+        return
+    }
+    if written.is_empty() { return }
+    let writes: Vec<(placing.Pos, u16)> = []
+    for one in written { writes.push((placing.Pos { x: one.x, y: one.y, z: one.z }, one.state)) }
+    w.pulse.grown(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, saplings, writes)
+    w.settle()
+}

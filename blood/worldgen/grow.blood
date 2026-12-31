@@ -1,0 +1,44 @@
+/// Growing one tree on land that is already there, with the decorating code.
+namespace worldgen
+
+/// How far around the sapling a tree can reach, sideways, down and up.
+const GROW_SIDE: i32 = 18
+const GROW_DOWN: i32 = 8
+const GROW_UP: i32 = 48
+
+/// Reads the tree feature `name`. `.None` when it needs something not written yet.
+pub fn Features.load_tree(mut f: Features, name: str) -> Option<u64> needs { std.sys.Fs } fails { DataError, std.sys.IoError, std.Malformed } {
+    let text = f.read("feature", name.clone())?
+    let at = try { f.configured(std.json.Cursor.new(std.bytes.of_str(text).view_of()), 0)? } catch {
+        DataError { .. } => return .None,
+        std.json.Bad { .. } => return .None,
+        _ => ?
+    }
+    if f.features[at].kind != F_TREE { return .None }
+    .Some(f.features[at].at)
+}
+
+/// What growing the tree at a position writes. Empty when there is no room for it.
+pub fn Features.grow_tree(f: Features, tree: u64, x: i32, y: i32, z: i32, random: u64, block: |i32, i32, i32| -> u16) -> Vec<Write> {
+    // the tree sees only what is near it, the rest of the area stays air
+    let chunk_x = x >> 4
+    let chunk_z = z >> 4
+    let blocks = Vec.filled<u16>(COLUMNS * 384, f.palette.air)
+    let heights: Vec<Vec<i32>> = []
+    for _ in 0..6u64 { heights.push(Vec.filled<i32>(COLUMNS, MIN_Y)) }
+    let area = Area { start_x: chunk_x * 16 - 16, start_z: chunk_z * 16 - 16, blocks, heights }
+    let low = std.num.max(y - GROW_DOWN, MIN_Y)
+    let high = std.num.min(y + GROW_UP, MIN_Y + HEIGHT)
+    for bx in (x - GROW_SIDE)..(x + GROW_SIDE + 1) {
+        for bz in (z - GROW_SIDE)..(z + GROW_SIDE + 1) {
+            let .Some(column) = area.column(bx, bz) else { continue }
+            for by in low..high { area.blocks[(by - MIN_Y).to_u64() + column * 384] = block(bx, by, bz) }
+            for map in 0..4u64 {
+                area.heights[map][column] = column_top(f.palette, area.blocks, column, high - MIN_Y, 1u8 << map.to_u32().to_u8())
+            }
+        }
+    }
+    let d = Deco { area, rand: Rand.new(random), biomes: [], chunk_x, chunk_z }
+    f.tree(mut d, tree, x, y, z)
+    std.mem.take(mut d.area.writes)
+}

@@ -175,7 +175,9 @@ fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
 fn use_block(c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
     let p = placing.Pos { x: at.0, y: at.1, z: at.2 }
     let used = w.pulse.use_block(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p, c.pose.yaw)
+    w.actor = c.entity
     w.settle()
+    w.actor = -1
     used
 }
 
@@ -206,6 +208,7 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
                 w.settle()
                 let held = c.bag.held(hand)
                 w.fill_shulker((one.x, one.y, one.z), held)
+                w.place_noise((one.x, one.y, one.z), one.state, c.entity)
                 c.swung = .Some(hand)
                 use_up(mut c, mut w, hand)
             }
