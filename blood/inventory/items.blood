@@ -80,7 +80,7 @@ fn parse_item(name: str, c: std.json.Cursor) -> Item fails { std.json.Bad } {
     item.max = parts.u64_or(MAX_STACK_SIZE, 1)?
     if parts.get_field("minecraft:cooking_fuel")? is .Some(f) {
         item.fuel = true
-        item.burn = strip_namespace(f.field("burn_time")?.as_str()?)
+        if f.get_field("burn_time")? is .Some(b) { item.burn = strip_namespace(b.as_str()?) }
     }
     if parts.get_field(EQUIPPABLE)? is .Some(e) {
         read_equippable(e, mut item)?
