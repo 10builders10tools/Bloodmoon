@@ -50,8 +50,7 @@ pub struct World {
     waiting: Vec<(i64, i64)>,
     items: ItemRules,
     boxes: Boxes,
-    /// What was in containers that broke.
-    spilled: Vec<inventory.Stack>,
+    ground: Ground,
     /// By block id.
     opens: Vec<Opens>,
     changed: Vec<solar.Change>,
@@ -71,7 +70,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     let boxes = Boxes { items: Map.new(), viewers: Map.new(), changed: Set.new() }
     let rules = placing.Rules.new(data)
     World {
-        rules, pressed: [], ticks: 0, light, kinds, data, items, boxes, spilled: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        rules, pressed: [], ticks: 0, light, kinds, data, items, boxes, ground: Ground.new(), opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -93,9 +92,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         column.edited = true
         w.columns.insert(key, move column)
         if w.data.states[old.to_u64()].block != w.data.states[c.state.to_u64()].block {
-            for s in w.boxes.items.remove(box_key((c.x, c.y, c.z))) ?? [] {
-                if !s.is_empty() { w.spilled.push(s.dup()) }
-            }
+            if w.boxes.items.remove(box_key((c.x, c.y, c.z))) is .Some(stacks) { w.spill((c.x, c.y, c.z), stacks) }
         }
         real.push(c)
         w.changed.push(c)
@@ -130,13 +127,14 @@ pub fn World.advance(mut w: World) {
 
 /// Takes in a generated chunk.
 pub fn World.insert(mut w: World, move one: Made) {
-    let Made { at, blocks, parts, climate, boxes } = move one
+    let Made { at, blocks, parts, climate, boxes, ground } = move one
     let key = chunk_key(at)
     let _ = w.asked.remove(key)
     if w.columns.contains(key) { return }
     if w.light.add_chunk(at.0.to_i32(), at.1.to_i32(), blocks.view_of()) {
         w.columns.insert(key, Column { at, parts, climate, dirty: 0, edited: false })
         w.fill_boxes(at, boxes)
+        w.fill_ground(at, ground)
     }
 }
 
@@ -248,6 +246,12 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
             if !w.columns.contains(chunk_key(chunk_at(x, z))) { gone.push(key) }
         }
         for key in gone { let _ = w.boxes.items.remove(key) }
+        let left: Vec<Item> = []
+        let old = std.mem.replace(mut w.ground.items, [])
+        for one in move old {
+            if w.columns.contains(chunk_key((chunk_of(one.x), chunk_of(one.z)))) { left.push(move one) }
+        }
+        w.ground.items = move left
     }
     let kept: Vec<(i64, i64)> = []
     for at in w.waiting {

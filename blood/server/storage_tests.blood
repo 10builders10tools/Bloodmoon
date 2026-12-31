@@ -4,7 +4,7 @@ fn some_chunk(at: (i64, i64)) -> SavedChunk {
     let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
     for i in 0..5000u64 { blocks[i * 7] = 1 }
     let chest: Vec<marrow.Field> = [field("id", .Str("minecraft:chest")), field("x", .Int(3))]
-    SavedChunk { at, blocks, boxes: [.Compound(chest)] }
+    SavedChunk { at, blocks, boxes: [.Compound(chest)], ground: [] }
 }
 
 test "a chunk comes back from its region file as it was saved" {
@@ -21,7 +21,7 @@ test "a chunk comes back from its region file as it was saved" {
             store.save(move batch, names)
             assert store.chunks.is_empty()
             let fresh = Store.new(dir)
-            let back = fresh.load(at, names) ?? SavedChunk { at, blocks: [], boxes: [] }
+            let back = fresh.load(at, names) ?? SavedChunk { at, blocks: [], boxes: [], ground: [] }
             let want = some_chunk(at)
             assert back.blocks.len() == COLUMN_CELLS
             for i in 0..COLUMN_CELLS { assert back.blocks[i] == want.blocks[i] }
@@ -113,35 +113,46 @@ test "a save cut short between its files is finished at the next start" {
     }
 }
 
-test "what is on the cursor, on the grid and owed is saved, and comes back once there is room" {
+test "what is on the cursor, on the grid and thrown is saved with the player" {
     let w = small_world()?
     let c = player_at(0.5, 70.0, 0.5)
     for i in 0..FIRST_ARMOR { c.bag.menus[0].stacks[i] = inventory.Stack.of(1, 64) }
     c.bag.menus[0].cursor = inventory.Stack.of(1, 5)
     c.bag.menus[0].stacks[inventory.PLAYER_SIZE] = inventory.Stack.of(1, 6)
-    c.bag.owe(inventory.Stack.of(1, 60), w.items)
+    c.bag.thrown.push(inventory.Stack.of(1, 60))
     let back = Conn.new(0)
     w.restore(mut back, w.player_data(c).data)?
     let total = 0u64
-    for s in back.bag.owed { total += s.count }
+    for s in back.bag.thrown { total += s.count }
     assert total == 71
-    back.bag.repay(w.items)
-    assert back.bag.owed.len() == 2
-    back.bag.menus[0].stacks[3] = inventory.Stack.empty()
-    back.bag.menus[0].stacks[4] = inventory.Stack.empty()
-    back.bag.repay(w.items)
-    assert back.bag.owed.is_empty()
-    assert back.bag.menus[0].stacks[3].count + back.bag.menus[0].stacks[4].count == 71
 }
 
-test "a full list of owed stacks makes room before it gives one up" {
+test "items fall, come to rest, merge, are saved and picked up without losing any" {
     let w = small_world()?
+    // The floor of the small world is at y 0.
+    let stone = inventory.Stack.of(1, 20)
+    w.drop(stone, (0.5, 3.0, 0.5), (0.0, 0.1, 0.0), PICKUP_DELAY)
+    w.drop(stone, (0.9, 2.0, 0.5), (0.0, 0.0, 0.0), PICKUP_DELAY)
+    for _ in 0..100 { w.tick_items([(0, 0)]) }
+    assert w.ground.items.len() == 1
+    assert w.ground.items[0].stack.count == 40 && w.ground.items[0].ground
+    assert w.ground.items[0].y == 0.0
+    let batch = w.take_changes()
+    assert batch.chunks.len() == 1 && batch.chunks[0].ground.len() == 1
+    // Nothing moved since, and nobody is near: no second save.
+    w.tick_items([])
+    assert w.take_changes().chunks.is_empty()
+    let again = small_world()?
+    again.fill_ground((0, 0), batch.chunks[0].ground)
+    assert again.ground.items.len() == 1
     let c = Conn.new(0)
-    for _ in 0..MAX_OWED { c.bag.owe(inventory.Stack.of(1, 64), w.items) }
-    assert c.bag.owed.len() == MAX_OWED
-    c.bag.owe(inventory.Stack.of(1, 64), w.items)
-    let total = 0u64
-    for s in c.bag.owed { total += s.count }
-    for s in c.bag.menus[0].stacks { total += s.count }
-    assert total == (MAX_OWED + 1) * 64
+    c.state = .Play
+    c.pose.x = 0.5
+    c.pose.y = 0.0
+    c.pose.z = 0.5
+    again.collect(mut c)
+    assert again.ground.items.is_empty() && c.bag.menus[0].stacks[0].count == 40
+    // Its chunk has to be saved without it.
+    let after = again.take_changes()
+    assert after.chunks.len() == 1 && after.chunks[0].ground.is_empty()
 }

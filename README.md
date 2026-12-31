@@ -16,13 +16,13 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 
 - Flying around and building together in one creative world
 - Seeing each other move, hold and wear things
-- Inventories, crafting, chests and other containers
+- Inventories, crafting, chests and other containers, and items that lie on the ground
 - Overworld terrain with caves, ores, trees, water, biomes and light
 - Saving the world and its players in `world/`
 - Protection against seed crackers: every world has its own secret, so the same seed gives other land than in the official game. Keep `world/level.dat` private.
 - A render distance of 8 chunks
 
-Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Redstone, flowing water, dropped items, mobs, survival, commands and the other dimensions are not in this version. Players are not checked against Mojang's login servers and traffic is not encrypted, so keep it on your own machine or network.
+Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Redstone, flowing water, blocks that drop as items, mobs, survival, commands and the other dimensions are not in this version. Players are not checked against Mojang's login servers and traffic is not encrypted, so keep it on your own machine or network.
 
 ## Build and start
 

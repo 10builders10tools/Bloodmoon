@@ -40,7 +40,7 @@ fn small_world() -> World fails { Bad } {
     for x in -1i64..2 {
         for z in -1i64..2 {
             let empty = Vec.filled(SECTIONS, std.bytes.Bytes.new())
-            w.insert(Made { at: (x, z), blocks: blocks.clone(), parts: empty.clone(), climate: empty.clone(), boxes: [] })
+            w.insert(Made { at: (x, z), blocks: blocks.clone(), parts: empty.clone(), climate: empty.clone(), boxes: [], ground: [] })
         }
     }
     let _ = w.light.take_changed()

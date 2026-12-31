@@ -288,6 +288,7 @@ fn serve(
             ticks += 1
             world.load(made, now)
             world.advance()
+            world.tick_items(centers(clients))
             enter(mut clients, mut world, assets, now)
             let players = poses(clients)
             for fd in fds(clients) {
@@ -307,6 +308,7 @@ fn serve(
                 let .Some(client) = clients.remove(fd) else { continue }
                 tell(mut client.conn, news)
                 show_crowd(mut client.conn, crowd, world.items)
+                show_items(mut client.conn, world)
                 tick(mut client.conn, assets, mut view, now)
                 if client.conn.closing && client.closing_since is .None { client.closing_since = .Some(now) }
                 let alive = flush(fd, mut client, mut poll)

@@ -1,0 +1,458 @@
+/// Items on the ground: how they fall, merge and get picked up, and what players see of them.
+namespace server
+
+const ITEM_KIND: i32 = 74
+/// Far above any player's entity id.
+const FIRST_ITEM_ID: i64 = 1000000000
+/// The item in an item entity's data, and its type.
+const DATA_ITEM: u8 = 8
+const TYPE_STACK: u64 = 7
+const ITEM_SIZE: f64 = 0.25
+const ITEM_GRAVITY: f64 = 0.04
+const AIR_DRAG: f64 = 0.98
+const WATER_DRAG: f64 = 0.99
+/// Water this deep carries an item, which floats up at most this fast.
+const FLOAT_DEPTH: f64 = 0.1
+const FLOAT_SPEED: f64 = 0.06
+const FLOAT_LIFT: f64 = 0.0005
+const SOURCE_HEIGHT: f64 = 0.8888889
+/// Ticks until an item is gone, and until it can be picked up.
+const LIFETIME: i32 = 6000
+const PICKUP_DELAY: i32 = 10
+const THROWN_DELAY: i32 = 40
+const MERGE_REACH: f64 = 0.5
+/// Ticks between two positions sent of a moving item.
+const ITEM_SYNC: i64 = 20
+/// Vanilla's brake for items thrown out of the creative menu.
+const THROW_COST: u64 = 20
+const THROW_LIMIT: u64 = 1480
+const TURN: f64 = 6.283185307179586
+
+pub struct Item {
+    entity: i64,
+    stack: inventory.Stack,
+    x: f64,
+    y: f64,
+    z: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    ground: bool,
+    age: i32,
+    delay: i32,
+    /// On disk as it is now.
+    kept: bool,
+    /// Where the clients were told it is.
+    told: (f64, f64, f64),
+    /// What the players who already see it have to hear.
+    news: Vec<std.bytes.Bytes>,
+}
+
+/// Every item on the ground.
+pub struct Ground {
+    items: Vec<Item>,
+    next: i64,
+    random: u64,
+    /// Items that a player took this tick, with the packet that shows it.
+    taken: Vec<(i64, std.bytes.Bytes)>,
+}
+
+pub fn Ground.new() -> Ground { Ground { items: [], next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
+
+/// From 0 up to 1. How items scatter is not a secret, so a xorshift will do.
+fn Ground.chance(mut g: Ground) -> f64 {
+    let r = g.random
+    r = r ^ (r << 13)
+    r = r ^ (r >> 7)
+    r = r ^ (r << 17)
+    g.random = r
+    (r >> 11).to_f64() / 9007199254740992.0
+}
+
+/// Around `middle`, at most `spread` away and more often near.
+fn Ground.triangle(mut g: Ground, middle: f64, spread: f64) -> f64 {
+    let a = g.chance()
+    middle + spread * (a - g.chance())
+}
+
+fn World.drop(mut w: World, stack: inventory.Stack, at: (f64, f64, f64), speed: (f64, f64, f64), delay: i32) {
+    if stack.is_empty() { return }
+    let entity = w.ground.next
+    w.ground.next += 1
+    w.ground.items.push(Item {
+        entity, stack: stack.dup(), x: at.0, y: at.1, z: at.2, vx: speed.0, vy: speed.1, vz: speed.2,
+        ground: false, age: 0, delay, kept: false, told: at, news: [],
+    })
+}
+
+/// What was in a container that broke, in random parts like vanilla's.
+pub fn World.spill(mut w: World, at: (i32, i32, i32), stacks: Vec<inventory.Stack>) {
+    let room = 1.0 - ITEM_SIZE
+    for s in stacks {
+        if s.is_empty() { continue }
+        let place = (
+            at.0.to_f64() + w.ground.chance() * room + ITEM_SIZE / 2.0,
+            at.1.to_f64() + w.ground.chance() * room,
+            at.2.to_f64() + w.ground.chance() * room + ITEM_SIZE / 2.0,
+        )
+        let rest = s.dup()
+        while !rest.is_empty() {
+            let part = rest.split(10 + (w.ground.chance() * 21.0).to_u64())
+            let speed = (w.ground.triangle(0.0, 0.11485), w.ground.triangle(0.2, 0.11485), w.ground.triangle(0.0, 0.11485))
+            w.drop(part, place, speed, PICKUP_DELAY)
+        }
+    }
+}
+
+/// Throws what left the player's inventory in the direction they look. It waits while the land
+/// around them is not there yet.
+pub fn World.throw(mut w: World, mut c: Conn) {
+    if c.bag.thrown.is_empty() || w.block(c.pose.x.floor().to_i32(), 0, c.pose.z.floor().to_i32()) is .None { return }
+    let (yaw, pitch) = (c.pose.yaw.to_f64() * TURN / 360.0, c.pose.pitch.to_f64() * TURN / 360.0)
+    let from = (c.pose.x, c.pose.y + (if c.pose.sneaking { SNEAKING_EYES } else { EYES }) - 0.3, c.pose.z)
+    for s in std.mem.replace(mut c.bag.thrown, []) {
+        let side = w.ground.chance() * TURN
+        let off = w.ground.chance() * 0.02
+        let speed = (
+            -std.f64.sin(yaw) * std.f64.cos(pitch) * 0.3 + std.f64.cos(side) * off,
+            -std.f64.sin(pitch) * 0.3 + 0.1 + w.ground.triangle(0.0, 0.1),
+            std.f64.cos(yaw) * std.f64.cos(pitch) * 0.3 + std.f64.sin(side) * off,
+        )
+        w.drop(s, from, speed, THROWN_DELAY)
+    }
+}
+
+/// The land under an item changed for the disk.
+fn World.touch(mut w: World, at: (i64, i64)) {
+    if w.columns.remove(chunk_key(at)) is .Some(column) {
+        column.edited = true
+        w.columns.insert(chunk_key(at), move column)
+    }
+}
+
+/// How far a box may move by `step` along `axis` until a block stops it.
+fn World.free(w: World, low: [f64; 3], high: [f64; 3], axis: u64, step: f64) -> f64 {
+    if step == 0.0 { return 0.0 }
+    // Touching is no overlap.
+    let slack = 0.0000001
+    let from: [i32; 3] = [0, 0, 0]
+    let to: [i32; 3] = [0, 0, 0]
+    for i in 0..3u64 {
+        let moved = if i == axis { step } else { 0.0 }
+        from[i] = (low[i] + std.num.min(moved, 0.0) + slack).floor().to_i32()
+        to[i] = (high[i] + std.num.max(moved, 0.0) - slack).floor().to_i32()
+    }
+    let out = step
+    // Fences reach into the block above them.
+    for y in from[1] - 1..to[1] + 1 {
+        for x in from[0]..to[0] + 1 {
+            for z in from[2]..to[2] + 1 {
+                let .Some(state) = w.block(x, y, z) else { continue }
+                for id in w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()] {
+                    let b = w.data.shapes[id.to_u64()]
+                    let near: [f64; 3] = [x.to_f64() + b.min_x, y.to_f64() + b.min_y, z.to_f64() + b.min_z]
+                    let far: [f64; 3] = [x.to_f64() + b.max_x, y.to_f64() + b.max_y, z.to_f64() + b.max_z]
+                    let beside = true
+                    for i in 0..3u64 {
+                        if i != axis { beside = beside && high[i] > near[i] + slack && low[i] < far[i] - slack }
+                    }
+                    if !beside { continue }
+                    if step > 0.0 && near[axis] >= high[axis] - slack { out = std.num.min(out, std.num.max(near[axis] - high[axis], 0.0)) }
+                    if step < 0.0 && far[axis] <= low[axis] + slack { out = std.num.max(out, std.num.min(far[axis] - low[axis], 0.0)) }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One tick of falling and sliding. Like vanilla, but water and lava do not flow yet.
+fn World.move_item(w: World, mut one: Item) {
+    let cell = (one.x.floor().to_i32(), one.y.floor().to_i32(), one.z.floor().to_i32())
+    let state = w.block(cell.0, cell.1, cell.2) ?? 0
+    let wet = w.has_flag(state, bloodmoon_data.FLAG_LIQUID | bloodmoon_data.FLAG_WATERLOGGED)
+    let deep = wet && (w.has_flag(w.block(cell.0, cell.1 + 1, cell.2) ?? 0, bloodmoon_data.FLAG_LIQUID) || cell.1.to_f64() + SOURCE_HEIGHT - one.y > FLOAT_DEPTH)
+    if deep {
+        one.vx = one.vx * WATER_DRAG
+        one.vz = one.vz * WATER_DRAG
+        if one.vy < FLOAT_SPEED { one.vy += FLOAT_LIFT }
+    } else {
+        one.vy -= ITEM_GRAVITY
+    }
+    // One that lies still looks for its floor only now and then.
+    if one.ground && one.vx * one.vx + one.vz * one.vz <= 0.00001 && (one.age.to_i64() + one.entity) % 4 != 0 { return }
+    let half = ITEM_SIZE / 2.0
+    let low: [f64; 3] = [one.x - half, one.y, one.z - half]
+    let high: [f64; 3] = [one.x + half, one.y + ITEM_SIZE, one.z + half]
+    let want: [f64; 3] = [one.vx, one.vy, one.vz]
+    let got: [f64; 3] = [0.0, 0.0, 0.0]
+    let wide_x = one.vx * one.vx >= one.vz * one.vz
+    let order: [u64; 3] = if wide_x { [1, 0, 2] } else { [1, 2, 0] }
+    for axis in order {
+        got[axis] = w.free(low, high, axis, want[axis])
+        low[axis] += got[axis]
+        high[axis] += got[axis]
+    }
+    let next = (one.x + got[0], one.y + got[1], one.z + got[2])
+    // The edge of the loaded land holds it.
+    if w.block(next.0.floor().to_i32(), 0, next.2.floor().to_i32()) is .None { return }
+    one.x = next.0
+    one.y = next.1
+    one.z = next.2
+    one.ground = want[1] < 0.0 && got[1] != want[1]
+    if got[0] != want[0] { one.vx = 0.0 }
+    if got[2] != want[2] { one.vz = 0.0 }
+    if got[1] != want[1] { one.vy = 0.0 }
+    let drag = AIR_DRAG
+    if one.ground {
+        let below = w.block(one.x.floor().to_i32(), (one.y - 0.999999).floor().to_i32(), one.z.floor().to_i32()) ?? 0
+        drag = drag * w.data.blocks[w.data.states[below.to_u64()].block.to_u64()].slipperiness.to_f64()
+    }
+    one.vx = one.vx * drag
+    one.vy = one.vy * AIR_DRAG
+    one.vz = one.vz * drag
+}
+
+fn Item.moved(one: Item) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_ENTITY_POSITION_SYNC)
+    vascular.put_var(mut body, one.entity.to_i32())
+    // A straight path.
+    vascular.put_var(mut body, 0)
+    for v in [one.x, one.y, one.z] { put_f64(mut body, v) }
+    for _ in 0..3 { body.push_u32_be(0) }
+    body.push_byte(if one.ground { 1 } else { 0 })
+    body
+}
+
+fn Item.speed(one: Item) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let v = vascular.EntityVelocity { entity_id: one.entity.to_i32(), velocity: vascular.Vec3 { x: one.vx, y: one.vy, z: one.vz } }
+    v.encode_out_play_set_entity_motion(mut body)
+    body
+}
+
+fn Item.content(one: Item, rules: ItemRules) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
+    vascular.put_var(mut body, one.entity.to_i32())
+    body.push_byte(DATA_ITEM)
+    put_varint(mut body, TYPE_STACK)
+    rules.to_wire(one.stack).put(mut body)
+    body.push_byte(DATA_END)
+    body
+}
+
+fn Item.appear(one: Item) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let new = vascular.AddEntity {
+        entity_id: one.entity.to_i32(), uuid: vascular.Uuid { hi: 1, lo: one.entity.to_u64() }, kind: ITEM_KIND, x: one.x, y: one.y, z: one.z,
+        velocity: vascular.Vec3 { x: one.vx, y: one.vy, z: one.vz }, pitch: 0, yaw: 0, head_yaw: 0, data: 0,
+    }
+    new.encode_out_play_add_entity(mut body)
+    body
+}
+
+fn cell_key(x: f64, y: f64, z: f64) -> u64 { pack_position(x.floor().to_i32(), y.floor().to_i32(), z.floor().to_i32()).to_u64() }
+
+/// Puts items that touch and are the same onto one stack.
+fn World.merge_items(mut w: World, due: Vec<u64>) {
+    if due.is_empty() { return }
+    let cells: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..w.ground.items.len() {
+        let one = w.ground.items[i]
+        if one.stack.count >= one.stack.max_size(w.items.menus.items) { continue }
+        let key = cell_key(one.x, one.y, one.z)
+        let list = cells.remove(key) ?? []
+        list.push(i)
+        cells.insert(key, move list)
+    }
+    let reach = MERGE_REACH + ITEM_SIZE
+    for i in due {
+        for n in 0..27u64 {
+            let at = w.ground.items[i]
+            let key = cell_key(at.x + (n % 3).to_f64() - 1.0, at.y + (n / 3 % 3).to_f64() - 1.0, at.z + (n / 9).to_f64() - 1.0)
+            let .Some(list) = cells.get_view(key) else { continue }
+            for k in list {
+                let (a, b) = (w.ground.items[i].stack.dup(), w.ground.items[k].stack.dup())
+                if k == i || a.is_empty() || b.is_empty() || !a.same(b) || a.count + b.count > a.max_size(w.items.menus.items) { continue }
+                let (dx, dy, dz) = (w.ground.items[i].x - w.ground.items[k].x, w.ground.items[i].y - w.ground.items[k].y, w.ground.items[i].z - w.ground.items[k].z)
+                if dx * dx >= reach * reach || dz * dz >= reach * reach || dy * dy >= ITEM_SIZE * ITEM_SIZE { continue }
+                // The larger stack stays, with the longer delay and the younger age.
+                let (to, from) = if b.count < a.count { (i, k) } else { (k, i) }
+                let count = a.count + b.count
+                w.ground.items[to].stack = a.with_count(count)
+                w.ground.items[to].delay = std.num.max(w.ground.items[to].delay, w.ground.items[from].delay)
+                w.ground.items[to].age = std.num.min(w.ground.items[to].age, w.ground.items[from].age)
+                let body = w.ground.items[to].content(w.items)
+                w.ground.items[to].news.push(body)
+                w.ground.items[from].stack = inventory.Stack.empty()
+            }
+        }
+    }
+}
+
+/// Moves and ages the items near players. The rest stands still, so its land can be saved and
+/// forgotten.
+pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
+    w.ground.taken.clear()
+    let due: Vec<u64> = []
+    for i in 0..w.ground.items.len() {
+        w.ground.items[i].news.clear()
+        let here = chunk_at(w.ground.items[i].x.floor().to_i32(), w.ground.items[i].z.floor().to_i32())
+        let active = false
+        for c in centers { active = active || near(here, c) }
+        if !active { continue }
+        let one = std.mem.replace(mut w.ground.items[i], Item {
+            entity: 0, stack: inventory.Stack.empty(), x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0,
+            ground: false, age: 0, delay: 0, kept: true, told: (0.0, 0.0, 0.0), news: [],
+        })
+        let cell = cell_key(one.x, one.y, one.z)
+        let landed = one.ground
+        one.kept = false
+        one.age += 1
+        if one.delay > 0 { one.delay -= 1 }
+        w.move_item(mut one)
+        let there = chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32())
+        if there != here { w.touch(here) }
+        let burnt = w.in_lava(one)
+        if one.age >= LIFETIME || one.y < (MIN_Y - 64).to_f64() || burnt { one.stack = inventory.Stack.empty() }
+        let still = one.told.0 == one.x && one.told.1 == one.y && one.told.2 == one.z
+        if !still && (one.ground != landed || (one.age.to_i64() + one.entity) % ITEM_SYNC == 0) {
+            one.news.push(one.moved())
+            one.news.push(one.speed())
+            one.told = (one.x, one.y, one.z)
+        }
+        let every = if cell_key(one.x, one.y, one.z) == cell { 40i32 } else { 2 }
+        if one.age % every == 0 && !one.stack.is_empty() { due.push(i) }
+        if one.stack.is_empty() { w.touch(there) }
+        w.ground.items[i] = move one
+    }
+    w.merge_items(due)
+    w.sweep()
+}
+
+// shortcut: vanilla burns an item over some ticks and spares netherite, do so with damage.
+fn World.in_lava(w: World, one: Item) -> bool {
+    let state = w.block(one.x.floor().to_i32(), one.y.floor().to_i32(), one.z.floor().to_i32()) ?? 0
+    w.has_flag(state, bloodmoon_data.FLAG_LIQUID) && w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name == "lava"
+}
+
+/// Takes items out that have nothing left.
+fn World.sweep(mut w: World) {
+    let any = false
+    for one in w.ground.items { any = any || one.stack.is_empty() }
+    if !any { return }
+    let left: Vec<Item> = []
+    let old = std.mem.replace(mut w.ground.items, [])
+    for one in move old {
+        if one.stack.is_empty() {
+            w.touch(chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32()))
+        } else {
+            left.push(move one)
+        }
+    }
+    w.ground.items = move left
+}
+
+/// Gives the player the items they touch.
+pub fn World.collect(mut w: World, mut c: Conn) {
+    let height = if c.pose.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+    let reach = HALF_WIDTH + 1.0 + ITEM_SIZE / 2.0
+    let any = false
+    for i in 0..w.ground.items.len() {
+        let one = w.ground.items[i]
+        let (dx, dz) = (one.x - c.pose.x, one.z - c.pose.z)
+        if one.delay > 0 || dx * dx >= reach * reach || dz * dz >= reach * reach { continue }
+        if one.y + ITEM_SIZE <= c.pose.y - 0.5 || one.y >= c.pose.y + height + 0.5 { continue }
+        let rest = one.stack.dup()
+        let before = rest.count
+        let entity = one.entity
+        // Vanilla destroys what a creative player has no room for; here it stays on the ground.
+        c.bag.menus[c.bag.top()].give(mut rest, w.items.menus)
+        if rest.count == before && !rest.is_empty() { continue }
+        let body = std.bytes.Bytes.new()
+        let took = vascular.TakeItem { collected: entity.to_i32(), collector: c.entity.to_i32(), count: (before - rest.count).to_i32() }
+        took.encode_out_play_take_item_entity(mut body)
+        w.ground.items[i].stack = rest.dup()
+        w.ground.items[i].kept = false
+        if rest.is_empty() {
+            any = true
+            w.ground.taken.push((entity, move body))
+        } else {
+            w.ground.items[i].news.push(move body)
+            let left = w.ground.items[i].content(w.items)
+            w.ground.items[i].news.push(move left)
+        }
+    }
+    if any { w.sweep() }
+}
+
+/// Tells one client about the items around it.
+pub fn show_items(mut c: Conn, w: World) {
+    if c.closing || c.state != .Play { return }
+    for one in w.ground.taken {
+        if c.items_shown.contains(one.0) { send(mut c, one.1) }
+    }
+    let here = c.center ?? (chunk_of(c.pose.x), chunk_of(c.pose.z))
+    let present: Set<i64> = Set.new()
+    for one in w.ground.items {
+        if !near((chunk_of(one.x), chunk_of(one.z)), here) { continue }
+        let _ = present.insert(one.entity)
+        if c.items_shown.insert(one.entity) {
+            send(mut c, one.appear())
+            send(mut c, one.content(w.items))
+        } else {
+            for body in one.news { send(mut c, body) }
+        }
+    }
+    let gone: Vec<i64> = []
+    for entity in c.items_shown.items_view() {
+        if !present.contains(entity) { gone.push(entity) }
+    }
+    if gone.is_empty() { return }
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_REMOVE_ENTITIES)
+    put_varint(mut body, gone.len())
+    for entity in gone {
+        vascular.put_var(mut body, entity.to_i32())
+        let _ = c.items_shown.remove(entity)
+    }
+    send(mut c, body)
+}
+
+/// An item as it is saved with its chunk.
+// shortcut: vanilla has region files for entities, move this there once there are mobs.
+fn World.item_tag(w: World, one: Item) -> marrow.Tag {
+    let place: Vec<marrow.Tag> = [.Double(one.x), .Double(one.y), .Double(one.z)]
+    let speed: Vec<marrow.Tag> = [.Double(one.vx), .Double(one.vy), .Double(one.vz)]
+    let fields: Vec<marrow.Field> = [
+        field("Pos", .List(place)), field("Motion", .List(speed)), field("Item", .Compound(w.items.item_fields(one.stack))),
+        field("Age", .Int(one.age)), field("PickupDelay", .Int(one.delay)),
+    ]
+    .Compound(fields)
+}
+
+fn doubles(fields: Vec<marrow.Field>, name: str) -> Option<(f64, f64, f64)> {
+    let .Some(i) = marrow.find_field(fields, name) else { return .None }
+    let .List(v) = fields[i].tag else { return .None }
+    if v.len() != 3 { return .None }
+    if v[0] is .Double(x) && v[1] is .Double(y) && v[2] is .Double(z) && inside(x) && inside(y) && inside(z) { .Some((x, y, z)) } else { .None }
+}
+
+/// Puts the saved items of a chunk back on the ground.
+fn World.fill_ground(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
+    for tag in tags {
+        let .Compound(fields) = tag else { continue }
+        let .Some(place) = doubles(fields, "Pos") else { continue }
+        if (chunk_of(place.0), chunk_of(place.2)) != at { continue }
+        let .Some(i) = marrow.find_field(fields, "Item") else { continue }
+        let .Compound(item) = fields[i].tag else { continue }
+        let stack = w.items.item_from(item) catch { _ => continue }
+        w.drop(stack, place, doubles(fields, "Motion") ?? (0.0, 0.0, 0.0), marrow.int_field(fields, "PickupDelay") ?? 0)
+        let last = w.ground.items.len()
+        if last == 0 { continue }
+        w.ground.items[last - 1].age = marrow.int_field(fields, "Age") ?? 0
+        w.ground.items[last - 1].kept = true
+    }
+}

@@ -95,6 +95,9 @@ pub struct Conn {
     /// Whom the client has in its player list, and whom it sees.
     listed: Map<i64, vascular.Uuid>,
     shown: Set<i64>,
+    items_shown: Set<i64>,
+    /// Grows with every item thrown out of the creative menu.
+    throws: u64,
     actions: Vec<Action>,
     /// The highest click the client wants an answer to, and the last one answered.
     acknowledged: i32,
@@ -127,6 +130,8 @@ pub fn Conn.new(now: u64) -> Conn {
         swung: .None,
         listed: Map.new(),
         shown: Set.new(),
+        items_shown: Set.new(),
+        throws: 0,
         actions: [],
         acknowledged: -1,
         answered: -1,

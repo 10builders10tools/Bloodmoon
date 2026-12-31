@@ -12,6 +12,12 @@ const HALF_WIDTH: f64 = 0.3
 const HEIGHT_STANDING: f64 = 1.8
 const HEIGHT_SNEAKING: f64 = 1.5
 const SNEAK_FLAG: i8 = 32
+/// What a player action packet asks for besides digging.
+const THROW_STACK: i32 = 4
+const THROW_ONE: i32 = 5
+const SWAP_HANDS: i32 = 8
+/// The creative menu's slot for throwing.
+const THROW_SLOT: u64 = 65535
 
 pub struct Pose {
     x: f64,
@@ -129,6 +135,14 @@ fn correct(mut c: Conn, w: World, at: (i32, i32, i32)) {
 }
 
 fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
+    if status == THROW_STACK || status == THROW_ONE {
+        c.bag.throw_held(status == THROW_STACK, w.items)
+        return
+    }
+    if status == SWAP_HANDS {
+        c.bag.swap_hands()
+        return
+    }
     // Creative players break on the first hit.
     if status != 0 || !in_reach(c.pose, at) { return }
     if w.block(at.0, at.1, at.2) is .Some(state) {
@@ -136,8 +150,6 @@ fn dig(mut c: Conn, mut w: World, status: i32, at: (i32, i32, i32)) {
         if !sets.is_empty() {
             w.apply(sets)
             w.show_break(at.0, at.1, at.2, state, c.entity)
-            // shortcut: goes to who broke it, until items can lie on the ground.
-            for s in std.mem.replace(mut w.spilled, []) { c.bag.owe(s, w.items) }
         }
     }
     correct(mut c, w, at)
@@ -227,6 +239,7 @@ fn pick(mut c: Conn, w: World, at: (i32, i32, i32)) {
 /// Does everything the player asked for since the last tick. `players` stand in the way of
 /// blocks.
 pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
+    c.throws = c.throws.saturating_sub(1)
     for action in std.mem.take(mut c.actions) {
         match action {
             .Dig { status, position } => dig(mut c, mut w, status, unpack_position(position)),
@@ -239,7 +252,13 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
             },
             .Hold { slot } => c.bag.select(slot),
             .Creative { slot, item } => {
-                if w.items.from_wire(item) is .Some(stack) { c.bag.create(slot, stack.dup(), w.items) }
+                let .Some(stack) = w.items.from_wire(item) else { continue }
+                if slot != THROW_SLOT {
+                    c.bag.create(slot, stack.dup(), w.items)
+                } else if c.throws < THROW_LIMIT && !stack.is_empty() {
+                    c.throws += THROW_COST
+                    c.bag.thrown.push(stack.dup())
+                }
             },
             .Pick { position } => pick(mut c, w, unpack_position(position)),
             .Click { click } => {
@@ -251,4 +270,6 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
         }
     }
     check_window(mut c, mut w)
+    w.throw(mut c)
+    w.collect(mut c)
 }

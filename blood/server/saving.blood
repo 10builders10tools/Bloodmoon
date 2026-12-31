@@ -148,7 +148,10 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
             w.items.read_list(f.tag, mut c.bag.menus[0].stacks, FIRST_ARMOR, true)?
         } else if f.name == LOOSE && f.tag is .List(loose) {
             for one in loose {
-                if one is .Compound(item) { c.bag.owe(w.items.item_from(item)?, w.items) }
+                let .Compound(item) = one else { continue }
+                let rest = w.items.item_from(item)?
+                c.bag.menus[0].give(mut rest, w.items.menus)
+                if !rest.is_empty() { c.bag.thrown.push(rest) }
             }
         } else if f.name == "equipment" && f.tag is .Compound(worn) {
             for i in 0..EQUIPMENT.len() {
@@ -190,6 +193,7 @@ pub fn World.leave(mut w: World, mut c: Conn) {
     if c.state != .Play || c.left { return }
     c.left = true
     close_window(mut c, mut w, false)
+    w.throw(mut c)
     w.keep(c)
     w.save_soon = true
 }
@@ -232,8 +236,18 @@ fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
     }
 }
 
-/// Containers whose items changed make their chunk one to save.
+/// Items on the ground and containers whose items changed make their chunk one to save.
 fn World.mark_boxes(mut w: World) {
+    let lying: Set<u64> = Set.new()
+    for one in w.ground.items {
+        if !one.kept { let _ = lying.insert(chunk_key((chunk_of(one.x), chunk_of(one.z)))) }
+    }
+    for key in lying.items_view() {
+        if w.columns.remove(key) is .Some(column) {
+            column.edited = true
+            w.columns.insert(key, move column)
+        }
+    }
     let changed = std.mem.replace(mut w.boxes.changed, Set.new())
     for key in changed.items_view() {
         let (x, _, z) = unpack_position(key.to_i64())
@@ -263,6 +277,16 @@ pub fn World.take_changes(mut w: World) -> Batch {
             }
         }
     }
+    let ground: Map<u64, Vec<marrow.Tag>> = Map.new()
+    for i in 0..w.ground.items.len() {
+        let chunk = chunk_key((chunk_of(w.ground.items[i].x), chunk_of(w.ground.items[i].z)))
+        let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
+        if !edited { continue }
+        let list = ground.remove(chunk) ?? []
+        list.push(w.item_tag(w.ground.items[i]))
+        ground.insert(chunk, move list)
+        w.ground.items[i].kept = true
+    }
     let out = std.mem.replace(mut w.leaving, Batch.new())
     let edited: Vec<u64> = []
     for key in w.columns.keys_view() {
@@ -271,7 +295,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
     for key in edited {
         let .Some(column) = w.columns.remove(key) else { continue }
         if w.light.blocks(column.at.0.to_i32(), column.at.1.to_i32()) is .Some(blocks) {
-            out.chunks.push(SavedChunk { at: column.at, blocks: blocks.to_owned(), boxes: boxes.remove(key) ?? [] })
+            out.chunks.push(SavedChunk { at: column.at, blocks: blocks.to_owned(), boxes: boxes.remove(key) ?? [], ground: ground.remove(key) ?? [] })
             column.edited = false
         }
         w.columns.insert(key, move column)

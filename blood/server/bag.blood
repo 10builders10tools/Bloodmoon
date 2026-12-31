@@ -6,10 +6,6 @@ namespace server
 const HOTBAR: u64 = 36
 const HOTBAR_SIZE: u64 = 9
 const LAST_WINDOW_ID: i32 = 100
-/// Stacks a player can be owed. More than any container holds, and nobody can fill the memory with it.
-const MAX_OWED: u64 = 256
-/// The slot number of a click outside the window.
-const OUTSIDE: i16 = -999
 
 const STEW_EFFECTS: str = "minecraft:suspicious_stew_effects"
 
@@ -35,9 +31,8 @@ pub struct Bag {
     seen: Vec<Option<inventory.Stack>>,
     seen_cursor: Option<inventory.Stack>,
     revision: i32,
-    /// What did not fit; it comes back as soon as there is room.
-    // shortcut: belongs on the ground once there are item entities.
-    owed: Vec<inventory.Stack>,
+    /// What left the inventory and is to land on the ground.
+    thrown: Vec<inventory.Stack>,
 }
 
 pub fn Bag.new() -> Bag {
@@ -45,7 +40,7 @@ pub fn Bag.new() -> Bag {
     own.creative = true
     let seen: Vec<Option<inventory.Stack>> = []
     for _ in own.slots { seen.push(.Some(inventory.Stack.empty())) }
-    Bag { menus: [own], window: 0, last_window: 0, parts: [], seen, seen_cursor: .Some(inventory.Stack.empty()), revision: 0, owed: [] }
+    Bag { menus: [own], window: 0, last_window: 0, parts: [], seen, seen_cursor: .Some(inventory.Stack.empty()), revision: 0, thrown: [] }
 }
 
 fn Bag.top(b: Bag) -> u64 { b.menus.len() - 1 }
@@ -135,11 +130,7 @@ pub fn Bag.click(mut b: Bag, mut boxes: Boxes, p: vascular.ContainerClick, rules
     let i = b.top()
     b.menus[i].click(mode, p.button.to_i64(), p.slot.to_i64(), rules.menus)
     b.store(mut boxes)
-    let left = std.mem.replace(mut b.menus[i].drops, [])
-    // shortcut: thrown items vanish, drop them once there are item entities.
-    if mode != .Throw && p.slot != OUTSIDE {
-        for s in left { b.owe(s, rules) }
-    }
+    b.throw_drops(i)
     b.menus[i].consumed.clear()
     b.menus[i].produced.clear()
     for c in p.changed {
@@ -212,38 +203,32 @@ pub fn Bag.open(mut b: Bag, move menu: inventory.Menu, kind: u64, move title: st
     body
 }
 
-/// Remembers a stack the player has no room for.
-pub fn Bag.owe(mut b: Bag, s: inventory.Stack, rules: ItemRules) {
-    let rest = s.dup()
-    for one in mut b.owed {
-        if !one.same(rest) { continue }
-        let n = std.num.min(rest.count, one.max_size(rules.menus.items).saturating_sub(one.count))
-        one.count += n
-        rest.shrink(n)
-        if rest.is_empty() { return }
-    }
-    // There may be room again since the last tick.
-    if b.owed.len() >= MAX_OWED { b.repay(rules) }
-    if b.owed.len() < MAX_OWED { b.owed.push(rest) }
+fn Bag.throw_drops(mut b: Bag, menu: u64) {
+    for s in std.mem.replace(mut b.menus[menu].drops, []) { b.thrown.push(s.dup()) }
 }
 
-/// Gives what the player is owed, as far as there is room.
-fn Bag.repay(mut b: Bag, rules: ItemRules) {
-    if b.owed.is_empty() { return }
+/// Throws one or all of the stack in the main hand.
+pub fn Bag.throw_held(mut b: Bag, all: bool, rules: ItemRules) {
     let i = b.top()
-    let left: Vec<inventory.Stack> = []
-    for s in std.mem.replace(mut b.owed, []) {
-        let rest = s.dup()
-        b.menus[i].give(mut rest, rules.menus)
-        if !rest.is_empty() { left.push(rest) }
-    }
-    b.owed = move left
+    let at = b.menus[i].selected
+    let part = b.menus[i].stacks[at].split(if all { std.u64.MAX } else { 1 })
+    if !part.is_empty() { b.thrown.push(part) }
+    b.menus[i].refresh(rules.menus)
+}
+
+/// Swaps the stacks in both hands.
+pub fn Bag.swap_hands(mut b: Bag) {
+    let i = b.top()
+    let at = b.menus[i].selected
+    let main = b.menus[i].stacks[at].dup()
+    b.menus[i].stacks[at] = b.menus[i].stacks[inventory.OFFHAND].dup()
+    b.menus[i].stacks[inventory.OFFHAND] = main
 }
 
 /// Empties the cursor and the crafting grid into the inventory.
 fn Bag.put_back(mut b: Bag, menu: u64, rules: ItemRules) {
     b.menus[menu].close(rules.menus)
-    for s in std.mem.replace(mut b.menus[menu].drops, []) { b.owe(s, rules) }
+    b.throw_drops(menu)
 }
 
 /// Everything the player has outside the inventory slots.
@@ -251,7 +236,7 @@ pub fn Bag.loose(b: Bag) -> Vec<inventory.Stack> {
     let m = b.menus[b.top()]
     let out: Vec<inventory.Stack> = [m.cursor.dup()]
     for k in 0..m.grid_width * m.grid_width { out.push(m.stacks[inventory.PLAYER_SIZE + k].dup()) }
-    for s in b.owed { out.push(s.dup()) }
+    for s in b.thrown { out.push(s.dup()) }
     out
 }
 
@@ -274,7 +259,6 @@ pub fn Bag.close(mut b: Bag, rules: ItemRules) {
 /// Sends the slots whose content the client does not know yet.
 pub fn Bag.sync(mut b: Bag, boxes: Boxes, rules: ItemRules, mut out: std.bytes.Bytes, compressed: bool) {
     b.fetch(boxes)
-    b.repay(rules)
     let i = b.top()
     let wrong: Vec<u64> = []
     for k in 0..b.seen.len() {
