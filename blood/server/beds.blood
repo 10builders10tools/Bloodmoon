@@ -1,0 +1,280 @@
+/// Beds: the spawn point, sleeping, the night skipped, and standing up again.
+namespace server
+
+const POSE_SLEEPING: u64 = 2
+const DATA_SLEEPING: u8 = 14
+const TYPE_OPTIONAL_POSITION: u64 = 11
+const STOP_SLEEPING: i32 = 0
+const WAKE_ANIMATION: u8 = 0
+/// Ticks in bed before the night may be skipped.
+const SLEEP_LONG: i32 = 100
+/// The part of the day it is dark enough to sleep in, without weather.
+const DARK_FROM: u64 = 12542
+const DARK_UNTIL: u64 = 23459
+const BED_HEIGHT: f64 = 0.5625
+/// Where the game event says the bed is gone.
+const NO_RESPAWN_EVENT: u8 = 0
+
+fn World.dark(w: World) -> bool {
+    let time = w.day_time() % 24000
+    time >= DARK_FROM && time <= DARK_UNTIL
+}
+
+fn overlay(mut c: Conn, key: str) {
+    let body = std.bytes.Bytes.new()
+    vascular.SystemChat { content: translated(key, []).to_nbt(), overlay: true }.encode_out_play_system_chat(mut body)
+    send(mut c, body)
+}
+
+/// One step along a bed's `facing`.
+fn step_of(facing: str) -> (i32, i32) {
+    if facing == "north" { (0, -1) } else if facing == "south" { (0, 1) } else if facing == "west" { (-1, 0) } else { (1, 0) }
+}
+
+/// A bed as found in the world.
+@derive(Copy)
+struct Bed {
+    head: (i32, i32, i32),
+    foot: (i32, i32, i32),
+    /// From the foot to the head.
+    step: (i32, i32),
+}
+
+/// The whole bed that has a half at `at`.
+fn World.bed_at(w: World, at: (i32, i32, i32)) -> Option<Bed> {
+    let name = w.name_at(at.0, at.1, at.2)
+    if !name.ends_with("_bed") { return .None }
+    let state = w.block(at.0, at.1, at.2) ?? 0
+    let step = step_of(property(w.data, state, "facing"))
+    let at_head = property(w.data, state, "part") == "head"
+    let head = if at_head { at } else { (at.0 + step.0, at.1, at.2 + step.1) }
+    let foot = (head.0 - step.0, head.1, head.2 - step.1)
+    let other = if at_head { foot } else { head }
+    if w.name_at(other.0, other.1, other.2) != name { return .None }
+    .Some(Bed { head, foot, step })
+}
+
+fn World.set_occupied(mut w: World, bed: Bed, on: bool) {
+    let changes: Vec<solar.Change> = []
+    for at in [bed.head, bed.foot] {
+        let state = w.block(at.0, at.1, at.2) ?? 0
+        changes.push(solar.Change { x: at.0, y: at.1, z: at.2, state: w.pulse.rules.with(state, placing.P_OCCUPIED, if on { placing.V_TRUE } else { placing.V_FALSE }) })
+    }
+    w.set(changes)
+}
+
+/// Whether a player could stand with their feet here.
+fn World.can_stand(w: World, x: f64, y: f64, z: f64) -> bool {
+    let low: [f64; 3] = [x - HALF_WIDTH, y + 0.001, z - HALF_WIDTH]
+    let high: [f64; 3] = [x + HALF_WIDTH, y + HEIGHT_STANDING, z + HALF_WIDTH]
+    let under: [f64; 3] = [x - HALF_WIDTH, y - 0.01, z - HALF_WIDTH]
+    let over: [f64; 3] = [x + HALF_WIDTH, y - 0.001, z + HALF_WIDTH]
+    if w.blocked(low, high) || !w.blocked(under, over) { return false }
+    for dy in [0i32, -1] {
+        let name = w.name_at(x.floor().to_i32(), y.floor().to_i32() + dy, z.floor().to_i32())
+        if name == "lava" || name == "fire" || name == "soul_fire" || name == "magma_block" || name == "cactus" || name.ends_with("campfire") || name == "powder_snow" { return false }
+    }
+    true
+}
+
+/// Vanilla's `findStandUpPosition`: beside the bed, on the side the sleeper does not face, else on it.
+fn World.stand_up(w: World, bed: Bed, yaw: f32) -> Option<(f64, f64, f64)> {
+    let (fx, fz) = bed.step
+    // Clockwise of the way the bed faces.
+    let right = (-fz, fx)
+    let angle = yaw.to_f64() * TURN / 360.0
+    let looking = right.0.to_f64() * -std.f64.sin(angle) + right.1.to_f64() * std.f64.cos(angle)
+    let (sx, sz) = if looking > 0.0 { (-right.0, -right.1) } else { right }
+    // shortcut: a bed on a bed has no places of its own, add vanilla's when bunks matter.
+    let offsets: [(i32, i32); 12] = [
+        (sx, sz), (sx - fx, sz - fz), (sx - 2 * fx, sz - 2 * fz), (-2 * fx, -2 * fz), (-sx - 2 * fx, -sz - 2 * fz), (-sx - fx, -sz - fz),
+        (-sx, -sz), (-sx + fx, -sz + fz), (fx, fz), (sx + fx, sz + fz), (0, 0), (-fx, -fz),
+    ]
+    let heights: [f64; 5] = [BED_HEIGHT, 0.5, 0.0625, 0.0, -0.5]
+    for (dx, dz) in offsets {
+        let x = (bed.head.0 + dx).to_f64() + 0.5
+        let z = (bed.head.2 + dz).to_f64() + 0.5
+        for h in heights {
+            let y = bed.head.1.to_f64() + h
+            if w.can_stand(x, y, z) { return .Some((x, y, z)) }
+        }
+    }
+    .None
+}
+
+/// The yaw from a place towards the bed.
+fn towards(from: (f64, f64, f64), head: (i32, i32, i32)) -> f32 {
+    let dx = head.0.to_f64() + 0.5 - from.0
+    let dz = head.2.to_f64() + 0.5 - from.2
+    (std.f64.atan2(dz, dx) * 360.0 / TURN - 90.0).to_f32()
+}
+
+/// The player's own pose and place in bed, as their client is told.
+fn lie_data(entity: i64, at: Option<(i32, i32, i32)>) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
+    vascular.put_var(mut body, entity.to_i32())
+    body.push_byte(DATA_POSE)
+    put_varint(mut body, TYPE_POSE)
+    put_varint(mut body, if at is .Some(_) { POSE_SLEEPING } else { POSE_STANDING })
+    put_sleeping_place(mut body, at)
+    body.push_byte(DATA_END)
+    body
+}
+
+fn put_sleeping_place(mut body: std.bytes.Bytes, at: Option<(i32, i32, i32)>) {
+    body.push_byte(DATA_SLEEPING)
+    put_varint(mut body, TYPE_OPTIONAL_POSITION)
+    if at is .Some(p) {
+        body.push_byte(1)
+        vascular.put_i64(mut body, pack_position(p.0, p.1, p.2))
+    } else {
+        body.push_byte(0)
+    }
+}
+
+/// Whether a monster is near enough to keep a player awake.
+fn World.monsters_near(w: World, bed: Bed) -> bool {
+    let (x, y, z) = (bed.head.0.to_f64() + 0.5, bed.head.1.to_f64(), bed.head.2.to_f64() + 0.5)
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(m) && m.alive() && m.kind.monster() {
+            if std.f64.abs(m.x - x) < 8.0 + m.width / 2.0 && std.f64.abs(m.z - z) < 8.0 + m.width / 2.0 && m.y < y + 5.0 && m.y + m.height > y - 5.0 { return true }
+        }
+    }
+    false
+}
+
+/// Whether this half of a bed is near enough to lie down in.
+fn by_bed(p: Pose, at: (i32, i32, i32)) -> bool {
+    std.f64.abs(p.x - at.0.to_f64() - 0.5) <= 3.0 && std.f64.abs(p.y - at.1.to_f64()) <= 2.0 && std.f64.abs(p.z - at.2.to_f64() - 0.5) <= 3.0
+}
+
+/// A click on a bed, vanilla's `useWithoutItem`. `false` when it is not one.
+pub fn use_bed(mut c: Conn, mut w: World, clicked: (i32, i32, i32)) -> bool {
+    let .Some(bed) = w.bed_at(clicked) else { return false }
+    if c.vitals.sleeping is .Some(_) || c.vitals.dead() { return true }
+    // Only someone here can hold a bed, whatever the block says after a hard stop.
+    if w.sleepers.contains(box_key(bed.head)) {
+        overlay(mut c, "block.minecraft.bed.occupied")
+        return true
+    }
+    if !by_bed(c.pose, bed.head) && !by_bed(c.pose, bed.foot) {
+        overlay(mut c, "block.minecraft.bed.too_far_away")
+        return true
+    }
+    for at in [bed.head, bed.foot] {
+        if w.block(at.0, at.1 + 1, at.2) is .Some(above) && w.has_flag(above, bloodmoon_data.FLAG_SOLID_BLOCK) {
+            overlay(mut c, "block.minecraft.bed.obstructed")
+            return true
+        }
+    }
+    // The spawn point is set by day too.
+    let same = false
+    if c.respawn_at is .Some(old) { same = !c.respawn_forced && old.0 == bed.head.0 && old.1 == bed.head.1 && old.2 == bed.head.2 }
+    if !same {
+        c.respawn_at = .Some(bed.head)
+        c.respawn_forced = false
+        send(mut c, system_message(translated("block.minecraft.set_spawn", [])))
+        w.keep(c)
+        w.save_soon = true
+    }
+    if !w.dark() {
+        overlay(mut c, "block.minecraft.bed.no_sleep")
+        return true
+    }
+    if c.vitals.mode != .Creative && w.monsters_near(bed) {
+        overlay(mut c, "block.minecraft.bed.not_safe")
+        return true
+    }
+    stop_digging(mut c, mut w)
+    c.vitals.using = .None
+    c.vitals.sleeping = .Some(bed.head)
+    c.vitals.sleep_ticks = 0
+    w.sleepers.insert(box_key(bed.head), c.entity)
+    w.set_occupied(bed, true)
+    move_player(mut c, bed.head.0.to_f64() + 0.5, bed.head.1.to_f64() + 0.6875, bed.head.2.to_f64() + 0.5)
+    send(mut c, lie_data(c.entity, .Some(bed.head)))
+    true
+}
+
+/// Gets a sleeper up and beside the bed.
+pub fn wake(mut c: Conn, mut w: World) {
+    let .Some(head) = c.vitals.sleeping else { return }
+    c.vitals.sleeping = .None
+    let _ = w.sleepers.remove(box_key(head))
+    let to = (head.0.to_f64() + 0.5, head.1.to_f64() + 1.1, head.2.to_f64() + 0.5)
+    if w.bed_at(head) is .Some(bed) {
+        w.set_occupied(bed, false)
+        to = w.stand_up(bed, c.pose.yaw) ?? to
+        c.pose.yaw = towards(to, bed.head)
+        c.pose.pitch = 0.0
+    }
+    let body = std.bytes.Bytes.new()
+    vascular.Animate { entity_id: c.entity.to_i32(), action: WAKE_ANIMATION }.encode_out_play_animate(mut body)
+    send(mut c, body)
+    send(mut c, lie_data(c.entity, .None))
+    move_player(mut c, to.0, to.1, to.2)
+}
+
+/// After a death by a bed: the land under it is here now, so it can be looked at.
+fn settle_at_bed(mut c: Conn, mut w: World) {
+    let .Some(at) = c.respawn_at else {
+        c.vitals.check_bed = false
+        return
+    }
+    if w.block(at.0, at.1, at.2) is .None { return }
+    c.vitals.check_bed = false
+    if w.bed_at(at) is .Some(bed) && w.stand_up(bed, c.pose.yaw) is .Some(to) {
+        c.pose.yaw = towards(to, bed.head)
+        move_player(mut c, to.0, to.1, to.2)
+        return
+    }
+    // Gone or walled in: the world's spawn, and the bed is forgotten.
+    c.respawn_at = .None
+    let body = packet(vascular.ID_OUT_PLAY_GAME_EVENT.to_i64().to_u64())
+    body.push_byte(NO_RESPAWN_EVENT)
+    body.push_u32_be(0)
+    send(mut c, body)
+    let spawn = w.survival.spawn
+    move_player(mut c, spawn.0, spawn.1, spawn.2)
+}
+
+/// Wakes those who have to, tells how many sleep, and skips the night when all have for long enough.
+pub fn tick_sleep(mut clients: Map<i32, Client>, mut w: World) {
+    let active: u64 = 0
+    let asleep: u64 = 0
+    let long: u64 = 0
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        if client.conn.state == .Play && !client.conn.closing {
+            active += 1
+            if client.conn.vitals.sleeping is .Some(head) {
+                if w.bed_at(head) is .None || !w.dark() {
+                    wake(mut client.conn, mut w)
+                } else {
+                    client.conn.vitals.sleep_ticks = std.num.min(client.conn.vitals.sleep_ticks + 1, SLEEP_LONG)
+                    asleep += 1
+                    if client.conn.vitals.sleep_ticks >= SLEEP_LONG { long += 1 }
+                }
+            }
+        }
+        clients.insert(fd, move client)
+    }
+    let told = w.sleep_told
+    if (told.0 > 0 || asleep > 0) && (told.0 != asleep || told.1 != active) {
+        // Everyone, the vanilla default of the players sleeping rule.
+        let text = if asleep >= active { translated("sleep.skipping_night", []) } else { translated("sleep.players_sleeping", [plain("$asleep"), plain("$active")]) }
+        let body = std.bytes.Bytes.new()
+        vascular.SystemChat { content: text.to_nbt(), overlay: true }.encode_out_play_system_chat(mut body)
+        w.talk.push(Talk { body: move body, line: "$asleep of $active players sleeping" })
+    }
+    w.sleep_told = (asleep, active)
+    if active == 0 || long < active { return }
+    w.set_day(mut clients, (w.day_time() / 24000 + 1) * 24000)
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        wake(mut client.conn, mut w)
+        clients.insert(fd, move client)
+    }
+    w.sleep_told = (0, active)
+}

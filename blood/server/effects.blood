@@ -215,12 +215,14 @@ fn modifier(name: str, amount: f64, operation: u8) -> vascular.AttributeModifier
     vascular.AttributeModifier { id: "minecraft:$name", amount, operation }
 }
 
-/// The attributes the client moves and swings by, sent when an effect has changed them.
-fn tell_body(mut c: Conn) {
+/// The attributes the client moves and swings by, sent when an effect or the held item has changed them.
+fn tell_body(mut c: Conn, w: World) {
     let v = c.vitals
-    let now = (v.level(SPEED), v.level(SLOWNESS), v.level(HASTE), v.level(MINING_FATIGUE), v.level(ABSORPTION))
+    let weapon = c.bag.held(0)
+    let held: f32 = if !weapon.is_empty() && w.survival.traits.get_view(weapon.item) is .Some(t) { t.attack_speed } else { 0.0 }
+    let now = (v.level(SPEED), v.level(SLOWNESS), v.level(HASTE), v.level(MINING_FATIGUE), v.level(ABSORPTION), held)
     let told = c.vitals.told_body
-    if now.0 == told.0 && now.1 == told.1 && now.2 == told.2 && now.3 == told.3 && now.4 == told.4 { return }
+    if now.0 == told.0 && now.1 == told.1 && now.2 == told.2 && now.3 == told.3 && now.4 == told.4 && now.5 == told.5 { return }
     c.vitals.told_body = now
     let changes: Vec<vascular.Attribute> = []
     if now.0 != told.0 || now.1 != told.1 {
@@ -231,9 +233,10 @@ fn tell_body(mut c: Conn) {
         if c.vitals.sprinting { parts.push(modifier("sprinting", 0.3, 2)) }
         changes.push(vascular.Attribute { id: ATTRIBUTE_MOVEMENT_SPEED, value: 0.1, modifiers: move parts })
     }
-    if now.2 != told.2 || now.3 != told.3 {
-        // shortcut: the held item's attack speed is not in here, send the equipment's attributes to have it.
+    if now.2 != told.2 || now.3 != told.3 || now.5 != told.5 {
         let parts: Vec<vascular.AttributeModifier> = []
+        // The client replaces all of them, so the item's goes along.
+        if now.5 != 0.0 { parts.push(modifier("base_attack_speed", now.5.to_f64(), 0)) }
         if now.2 > 0 { parts.push(modifier("effect.haste", 0.1 * now.2.to_f64(), 2)) }
         if now.3 > 0 { parts.push(modifier("effect.mining_fatigue", -0.1 * now.3.to_f64(), 2)) }
         changes.push(vascular.Attribute { id: ATTRIBUTE_ATTACK_SPEED, value: 4.0, modifiers: move parts })
