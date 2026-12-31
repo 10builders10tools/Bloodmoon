@@ -25,6 +25,7 @@ const MAX_MOBS: u64 = 4000
 /// Entity data: a mob's health and a sheep's wool.
 const DATA_HEALTH: u8 = 9
 const DATA_WOOL: u8 = 18
+const WOOL_SHEARED: u8 = 16
 const TYPE_FLOAT: u64 = 3
 const TYPE_INT: u64 = 1
 const DATA_MOB_FLAGS: u8 = 15
@@ -110,6 +111,11 @@ pub struct Mob {
     smelts: bool,
     color: u8,
     egg: i32,
+    /// Below 0 ticks left as a baby, above 0 ticks until it can breed again.
+    age: i32,
+    /// Ticks left in love.
+    love: i32,
+    sheared: bool,
     /// A spider that walked into a wall, and so climbs it.
     climbing: bool,
     /// A creeper's fuse, and which way it runs.
@@ -133,10 +139,11 @@ pub struct Mob {
 pub struct Herd {
     mobs: Map<i64, Mob>,
     arrows: Vec<Arrow>,
+    eggs: Vec<Egg>,
     random: u64,
 }
 
-pub fn Herd.new() -> Herd { Herd { mobs: Map.new(), arrows: [], random: 2463534242 } }
+pub fn Herd.new() -> Herd { Herd { mobs: Map.new(), arrows: [], eggs: [], random: 2463534242 } }
 
 /// From 0 up to 1.
 fn Herd.chance(mut h: Herd) -> f64 {
@@ -181,7 +188,7 @@ pub fn World.spawn_mob(mut w: World, kind: Kind, x: f64, y: f64, z: f64) -> Opti
         entity, uuid, kind, type_id, width: size.width.to_f64(), height: size.height.to_f64(),
         eyes: size.eye_height.to_f64(), x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, yaw, head_yaw: yaw, ground: false,
         health: kind.health(), cooldown: 0, last_hurt: 0.0, fire: 0, fall: 0.0, dead_ticks: 0, credit: 0, looting: 0, smelts: false,
-        color, egg, climbing: false, swell: 0, swelling: -1, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
+        color, egg, age: 0, love: 0, sheared: false, climbing: false, swell: 0, swelling: -1, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
     }
     w.herd.mobs.insert(entity, move mob)
     .Some(entity)
@@ -423,6 +430,7 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
         one.encode_out_play_damage_event(mut body)
         m.news.push(move body)
     }
+    m.love = 0
     if !m.alive() { w.kill_mob(mut m) }
     true
 }
@@ -432,7 +440,10 @@ fn World.kill_mob(mut w: World, mut m: Mob) {
     m.news.push(entity_event(m.entity, DEATH_EVENT))
     m.dead_ticks = 0
     let scene = Scene.mob(m.kind.name(), m.fire > 0, m.credit > 0, m.looting, m.smelts, WOOL[m.color.to_u64()].clone())
-    for (name, count) in w.survival.entity_drops(w.data, move scene, mut w.ground.random) {
+    // The young leave nothing, and a shorn sheep no wool.
+    let drops = if m.age < 0 { [] } else { w.survival.entity_drops(w.data, move scene, mut w.ground.random) }
+    for (name, count) in drops {
+        if m.sheared && name.ends_with("_wool") { continue }
         let .Some(item) = w.items.menus.items.find(name) else { continue }
         let stack = inventory.Stack.of(item, count)
         let most = stack.max_size(w.items.menus.items)
@@ -443,7 +454,7 @@ fn World.kill_mob(mut w: World, mut m: Mob) {
         }
     }
     // Only for a player who had a hand in it.
-    if m.credit > 0 { w.award((m.x, m.y, m.z), w.mob_reward(m.kind)) }
+    if m.credit > 0 && m.age >= 0 { w.award((m.x, m.y, m.z), w.mob_reward(m.kind)) }
     w.touch((chunk_of(m.x), chunk_of(m.z)))
 }
 
@@ -557,11 +568,13 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
             return false
         }
     }
+    if !m.kind.monster() { w.grow(mut m) }
     let (drive, jump) = w.think(mut m, players)
     w.travel_mob(mut m, drive, jump)
-    if m.kind == .Chicken {
+    if m.kind == .Chicken && m.age >= 0 {
         m.egg -= 1
         if m.egg <= 0 {
+            m.kept = false
             m.egg = EGG_TIME + w.herd.below(EGG_TIME.to_u64()).to_i64().to_i32()
             if w.items.menus.items.find("egg") is .Some(egg) { w.drop(inventory.Stack.of(egg, 1), (m.x, m.y, m.z), (0.0, 0.2, 0.0), PICKUP_DELAY) }
         }
@@ -601,6 +614,7 @@ pub fn World.tick_mobs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey
     }
     w.push_mobs(centers, players)
     w.tick_arrows(centers, players)
+    w.tick_eggs(centers, players)
 }
 
 /// Whether a chunk is near some player.
@@ -683,10 +697,15 @@ fn Mob.state(m: Mob) -> std.bytes.Bytes {
         put_varint(mut body, TYPE_INT)
         vascular.put_var(mut body, m.swelling)
     }
+    if !m.kind.monster() {
+        body.push_byte(DATA_BABY)
+        put_varint(mut body, TYPE_BOOLEAN)
+        body.push_byte(if m.age < 0 { 1 } else { 0 })
+    }
     if m.kind == .Sheep {
         body.push_byte(DATA_WOOL)
         put_varint(mut body, TYPE_BYTE)
-        body.push_byte(m.color)
+        body.push_byte(m.color | (if m.sheared { WOOL_SHEARED } else { 0 }))
     }
     body.push_byte(DATA_END)
     body
@@ -719,6 +738,12 @@ pub fn show_mobs(mut c: Conn, w: World) {
         } else {
             for body in one.news { send(mut c, body) }
         }
+    }
+    for one in w.herd.eggs {
+        if !near((chunk_of(one.x), chunk_of(one.z)), here) { continue }
+        let _ = present.insert(one.entity)
+        if c.mobs_shown.insert(one.entity) { send(mut c, one.appear()) }
+        if one.done { send(mut c, entity_event(one.entity, EGG_BROKE_EVENT)) }
     }
     let gone: Vec<i64> = []
     for entity in c.mobs_shown.items_view() {
@@ -813,6 +838,7 @@ fn Mob.tag(m: Mob) -> marrow.Tag {
         field("Rotation", .List(turned)), field("bloodmoon:uuid", .ByteArray(move uuid)), field("Health", .Float(m.health)),
         field("Fire", .Int(m.fire)), field("fall_distance", .Double(m.fall)), field("OnGround", .Byte(if m.ground { 1 } else { 0 })),
         field("Color", .Byte(m.color.to_i8())), field("EggLayTime", .Int(m.egg)),
+        field("Age", .Int(m.age)), field("InLove", .Int(m.love)), field("Sheared", .Byte(if m.sheared { 1 } else { 0 })),
     ]
     .Compound(fields)
 }
@@ -845,6 +871,14 @@ fn World.fill_mob(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) {
                 m.head_yaw = yaw
             }
         }
+    }
+    if !kind.monster() {
+        for f in fields {
+            if f.name == "Age" && f.tag is .Int(n) { m.age = std.num.clamp(n, BABY_AGE, -BABY_AGE) }
+            if f.name == "InLove" && f.tag is .Int(n) { m.love = std.num.clamp(n, 0, LOVE_TICKS) }
+            if f.name == "Sheared" && f.tag is .Byte(n) { m.sheared = kind == .Sheep && n != 0 }
+        }
+        w.fit(mut m)
     }
     m.kept = true
     m.told = (m.x, m.y, m.z, m.yaw, m.head_yaw)
