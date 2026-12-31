@@ -9,6 +9,15 @@ pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
 pub const MAX_BEHIND: u64 = 2 * SECOND
 pub const READ_CHUNK: u64 = 65536
+/// What the online mode needs beside the connections.
+@derive(Copy)
+struct Gate {
+    /// Sent in the encryption request; unset in offline mode.
+    public: Option<[u8; 44]>,
+}
+
+const USAGE: str = "usage: [--online] [--assets DIR] [--data FILE] [--world DIR] [--seed N] [--bind IP] [--port N]"
+
 /// Ticks between saves.
 const SAVE_EVERY: u64 = 600
 /// How long a closing connection may take to accept its last bytes.
@@ -28,13 +37,18 @@ struct Args {
     world: str,
     bind: str,
     port: u16,
+    online: bool,
 }
 
 fn parse_args(args: Vec<str>) -> Args fails { Bad } {
-    let out = Args { assets: "assets", data: "data.bin", seed: .None, world: "world", bind: "127.0.0.1", port: 25565 }
+    let out = Args { assets: "assets", data: "data.bin", seed: .None, world: "world", bind: "127.0.0.1", port: 25565, online: false }
     loop (i: u64 = 0) {
         if i >= args.len() { break }
-        if i + 1 >= args.len() { fail Bad { why: "usage: [--assets DIR] [--data FILE] [--world DIR] [--seed N] [--bind IP] [--port N]" } }
+        if args[i] == "--online" {
+            out.online = true
+            continue(i + 1)
+        }
+        if i + 1 >= args.len() { fail Bad { why: USAGE } }
         let flag = args[i].clone()
         let value = args[i + 1].clone()
         if flag == "--assets" {
@@ -52,7 +66,7 @@ fn parse_args(args: Vec<str>) -> Args fails { Bad } {
             if n == 0 || n > 65535 { fail Bad { why: "bad port" } }
             out.port = n.to_u16()
         } else {
-            fail Bad { why: "usage: [--assets DIR] [--data FILE] [--world DIR] [--seed N] [--bind IP] [--port N]" }
+            fail Bad { why: USAGE }
         }
         continue(i + 2)
     }
@@ -79,6 +93,7 @@ fn flush(fd: i32, mut client: Client, mut poll: std.sys.Poller) -> bool needs { 
     let sent: u64 = 0
     let alive = true
     let f = std.os.from_raw(fd)
+    client.conn.seal()
     while sent < client.conn.outbox.len() {
         let n = try {
             std.sys.Net.send_from(f, client.conn.outbox, sent)?
@@ -93,7 +108,7 @@ fn flush(fd: i32, mut client: Client, mut poll: std.sys.Poller) -> bool needs { 
     }
     let _ = std.os.into_raw(move f)
     if !alive { return false }
-    client.conn.outbox.consume(sent)
+    client.conn.sent(sent)
     let pending = !client.conn.outbox.is_empty()
     if pending != client.watching_write {
         client.watching_write = pending
@@ -110,6 +125,7 @@ fn flush(fd: i32, mut client: Client, mut poll: std.sys.Poller) -> bool needs { 
 /// Reads once and handles what arrived; `false` when the connection is gone.
 fn read(fd: i32, mut client: Client, assets: Assets, players: u64, now: u64) -> bool needs { std.sys.Net, std.sys.Stdio } {
     let f = std.os.from_raw(fd)
+    let before = client.conn.inbox.len()
     let got: Option<u64> = try {
         .Some(std.sys.Net.recv_upto(f, mut client.conn.inbox, READ_CHUNK)?)
     } catch {
@@ -118,6 +134,7 @@ fn read(fd: i32, mut client: Client, assets: Assets, players: u64, now: u64) -> 
     let _ = std.os.into_raw(move f)
     let .Some(n) = got else { return true }
     if n == 0 { return false }
+    client.conn.open(before)
     if client.conn.closing {
         client.conn.inbox.clear()
         return true
@@ -133,7 +150,7 @@ fn read(fd: i32, mut client: Client, assets: Assets, players: u64, now: u64) -> 
     true
 }
 
-fn accept_all(mut clients: Map<i32, Client>, mut poll: std.sys.Poller, listener: std.os.Fd, mut entities: i64, now: u64) needs { std.sys.Net, std.sys.Poll } {
+fn accept_all(mut clients: Map<i32, Client>, mut poll: std.sys.Poller, listener: std.os.Fd, mut entities: i64, gate: Gate, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
     loop {
         let next: Option<std.os.Fd> = try {
             .Some(std.sys.Net.accept_nonblocking(listener)?)
@@ -156,6 +173,12 @@ fn accept_all(mut clients: Map<i32, Client>, mut poll: std.sys.Poller, listener:
             let conn = Conn.new(now)
             conn.entity = entities
             entities += 1
+            conn.online = gate.public
+            if conn.online.is_some() {
+                // The salt only has to differ between logins, so zeros will do if the system has none.
+                let salt = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => Vec.filled(8, 0u8) }
+                conn.salt = std.bytes.load_u64_be(salt, 0)
+            }
             clients.insert(fd, Client { conn, closing_since: .None, watching_write: false })
         } else {
             close_fd(fd)
@@ -196,6 +219,26 @@ fn fds(clients: Map<i32, Client>) -> Vec<i32> {
     out
 }
 
+/// Hands a client's answer to the threads that ask the session server.
+fn hand_over(fd: i32, mut client: Client, assets: Assets, tickets: std.sync.Channel<Ticket>) {
+    if client.conn.claim.is_none() { return }
+    let claim = std.mem.replace(mut client.conn.claim, .None)
+    let .Some(claim) = move claim else { return }
+    let ticket = Ticket { fd, entity: client.conn.entity, name: client.conn.name.clone(), salt: client.conn.salt, claim: move claim }
+    if tickets.try_send(move ticket) is .Err(_) { kick(mut client.conn, assets, "Too many logins at once, try again") }
+}
+
+/// Encrypts everyone's new bytes on all cores, as a player who joins is sent megabytes.
+fn seal_all(mut clients: Map<i32, Client>) needs { std.tasks.Tasks } {
+    let batch: Vec<(i32, Client)> = []
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        batch.push((fd, move client))
+    }
+    std.tasks.par_for_chunks_mut(mut batch, 1) { _, mut one => one[0].1.conn.seal() }
+    for (fd, client) in move batch { clients.insert(fd, move client) }
+}
+
 /// How every player looks now.
 fn gather(mut clients: Map<i32, Client>, before: Vec<Look>, rules: ItemRules) -> Vec<Look> {
     let out: Vec<Look> = []
@@ -213,14 +256,14 @@ fn gather(mut clients: Map<i32, Client>, before: Vec<Look>, rules: ItemRules) ->
     out
 }
 
-/// Lets in who finished logging in. A second login under one name ends the first.
+/// Lets in who finished logging in. A second login of one account ends the first.
 fn enter(mut clients: Map<i32, Client>, mut world: World, assets: Assets, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
     for fd in fds(clients) {
         let .Some(client) = clients.remove(fd) else { continue }
         if client.conn.state == .Entering && !client.conn.closing {
             for other in fds(clients) {
                 let .Some(old) = clients.remove(other) else { continue }
-                if old.conn.state == .Play && old.conn.name == client.conn.name {
+                if old.conn.state == .Play && (old.conn.uuid == client.conn.uuid || old.conn.name == client.conn.name) {
                     world.leave(mut old.conn)
                     kick(mut old.conn, assets, "You logged in from another location")
                 }
@@ -252,7 +295,10 @@ fn serve(
     requests: std.sync.Channel<Job>,
     made: std.sync.Channel<Made>,
     mut world: World,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    gate: Gate,
+    tickets: std.sync.Channel<Ticket>,
+    verdicts: std.sync.Channel<Verdict>,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let clients: Map<i32, Client> = Map.new()
     let ready = Vec.with_capacity(std.sys.POLL_BATCH)
     let next = std.perf.now_ns()
@@ -266,7 +312,7 @@ fn serve(
         for i in 0..ready.len() {
             let event = ready[i]
             if event.token.raw == LISTENER {
-                accept_all(mut clients, mut poll, listener, mut entities, now)
+                accept_all(mut clients, mut poll, listener, mut entities, gate, now)
                 continue
             }
             let fd = event.token.raw.to_i32()
@@ -277,6 +323,7 @@ fn serve(
             } else {
                 true
             }
+            hand_over(fd, mut client, assets, tickets)
             let alive = alive && flush(fd, mut client, mut poll)
             clients.insert(fd, move client)
             if !alive { drop_client(mut clients, mut world, mut poll, fd) }
@@ -288,6 +335,15 @@ fn serve(
             ticks += 1
             world.load(made, now)
             world.advance()
+            loop {
+                let .Ok(verdict) = verdicts.try_recv() else { break }
+                let Verdict { fd, entity, outcome } = move verdict
+                let .Some(client) = clients.remove(fd) else { continue }
+                // The descriptor may belong to someone newer by now.
+                if client.conn.entity == entity { admit(mut client.conn, assets, move outcome) }
+                clients.insert(fd, move client)
+                continue
+            }
             enter(mut clients, mut world, assets, now)
             let players = poses(clients)
             for fd in fds(clients) {
@@ -308,6 +364,11 @@ fn serve(
                 tell(mut client.conn, news)
                 show_crowd(mut client.conn, crowd, world.items)
                 tick(mut client.conn, assets, mut view, now)
+                clients.insert(fd, move client)
+            }
+            if gate.public.is_some() { seal_all(mut clients) }
+            for fd in fds(clients) {
+                let .Some(client) = clients.remove(fd) else { continue }
                 if client.conn.closing && client.closing_since is .None { client.closing_since = .Some(now) }
                 let alive = flush(fd, mut client, mut poll)
                 let done = client.conn.closing && client.conn.outbox.is_empty()
@@ -331,7 +392,7 @@ fn serve(
     save(clients, mut world, requests)
 }
 
-fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Bad, std.Malformed } {
+pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots, std.tasks.Tasks } fails { std.sys.IoError, Bad, std.Malformed } {
     let args = parse_args(std.os.args())?
     // Before any worker thread starts: one without this would let a stop signal kill the server unsaved.
     let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
@@ -356,25 +417,53 @@ fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Po
     let poll = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poll) ?? ()
     std.sys.Poll.register(mut poll, listener_fd, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
-    if args.bind != "127.0.0.1" && args.bind != "::1" {
+    if !args.online && args.bind != "127.0.0.1" && args.bind != "::1" {
         log("WARNING: offline mode on ${args.bind}: anyone who can reach this port can join under any name")
     }
-    log("BloodMoon $VERSION for Minecraft ${assets.version} listening on ${args.bind}:${args.port} (offline mode, no encryption)")
+    let keys: Option<KeyPair> = if args.online {
+        let secret = try { std.sys.Random.bytes(32)? } catch { _ => fail Bad { why: "no secure random numbers" } }
+        let private: [u8; 32] = [0; 32]
+        for i in 0..32u64 { private[i] = secret[i] }
+        .Some(KeyPair.from_private(private))
+    } else {
+        .None
+    }
+    let gate = Gate { public: if keys is .Some(pair) { .Some(pair.public) } else { .None } }
+    let mode = if args.online { "online mode: accounts are checked, traffic is encrypted" } else { "offline mode, no encryption" }
+    log("BloodMoon $VERSION for Minecraft ${assets.version} listening on ${args.bind}:${args.port} ($mode)")
     let requests: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let made: std.sync.Channel<Made> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move made)
+    let tickets: std.sync.Channel<Ticket> = std.sync.Channel.new(MAX_WAITING)
+    let verdicts: std.sync.Channel<Verdict> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move tickets)
+    defer std.sync.Channel.release(move verdicts)
+    let protocol = assets.protocol
     scope {
+        let askers = fork {
+            if keys is .Some(pair) {
+                let each: Vec<u64> = Vec.filled(ASKERS, 0)
+                std.tasks.par_for(each) { _ => vet(pair, protocol, session, tickets, verdicts) }
+            }
+        }
+        defer std.tasks.Task.join_ok(move askers)
+        defer std.sync.Channel.close(tickets)
         let builder = fork { generate(generator, args.world, names, requests, made) }
         defer std.tasks.Task.join_ok(move builder)
         defer std.sync.Channel.close(requests)
-        serve(assets, listener, mut poll, signals, requests, made, mut world)?
+        serve(assets, listener, mut poll, signals, requests, made, mut world, gate, tickets, verdicts)?
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots } {
+    provide { std.tasks.PoolTasks } { start(SessionServer { url: MOJANG, standin: false }) }
+}
+
+/// Runs the server until it is told to stop, asking `session` about players in online mode.
+pub fn start(session: SessionServer) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots, std.tasks.Tasks } {
     try {
-        provide { std.tasks.PoolTasks } { run()? }
+        run(session)?
         0
     } catch {
         std.sys.IoError { path, kind } => {

@@ -21,8 +21,9 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Saving the world and its players in `world/`
 - Protection against seed crackers: every world has its own secret, so the same seed gives other land than in the official game. Keep `world/level.dat` private.
 - A render distance of 8 chunks
+- Online mode: Mojang accounts are checked, traffic is encrypted
 
-Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Redstone, flowing water, dropped items, mobs, survival, commands and the other dimensions are not in this version. Players are not checked against Mojang's login servers and traffic is not encrypted, so keep it on your own machine or network.
+Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Redstone, flowing water, dropped items, mobs, survival, commands and the other dimensions are not in this version.
 
 ## Build and start
 
@@ -32,6 +33,12 @@ You need Linux, [Blood](https://github.com/anomalyco/blood) 0.0.25, Clang 16 or 
     ./start.sh
 
 The first build downloads the Minecraft server from Mojang to get its data. The server listens on `127.0.0.1:25565`. Use `SEED=5 ./start.sh 25566` for another port and, in a new world, another seed.
+
+## Online mode
+
+Without it, anyone who can reach the server can join under any name, so keep such a server on your own machine or network. `ONLINE=1 ./start.sh` (or `--online`) asks Mojang about every player who joins and encrypts the connection, which needs the system's root certificates. A player has another id than in offline mode, so their saved position and inventory do not carry over.
+
+The TLS and cryptography libraries of Blood, and the AES here, are not audited.
 
 ## Layout
 

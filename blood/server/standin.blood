@@ -1,0 +1,15 @@
+/// The server with a session server on this machine in place of Mojang's, for testing online
+/// mode. It is a program of its own, so no setting of the real server can turn the check away
+/// from Mojang.
+namespace server.standin
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots } {
+    // Only a port, so it can point at nothing but this machine.
+    let port = try { std.num.parse_u64(std.sys.Env.var("STANDIN_PORT") ?? "")? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("set STANDIN_PORT to the port of the stand-in session server")
+            return 1
+        },
+    }
+    provide { std.tasks.PoolTasks } { server.start(server.SessionServer { url: "http://127.0.0.1:$port", standin: true }) }
+}
