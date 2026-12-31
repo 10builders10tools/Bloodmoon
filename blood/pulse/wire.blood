@@ -93,7 +93,7 @@ fn Engine.wire_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, st
     if e.wire_supported(l, p) {
         e.wire_update_power(l, p, state)
     } else {
-        e.remove(l, p, false)
+        e.come_off(l, p)
     }
 }
 

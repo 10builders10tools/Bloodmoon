@@ -101,7 +101,7 @@ fn Engine.gate_front<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state
 
 /// A gate whose floor went away comes off.
 fn Engine.gate_dropped<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
-    e.remove(l, p, false)
+    e.come_off(l, p)
     for d in 0..6 { e.update_neighbors(l, p.to(d.to_u8()), e.rules.block(state)) }
 }
 

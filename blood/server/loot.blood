@@ -1,0 +1,453 @@
+/// What items and blocks do for a player in survival, and the drops of a broken block, from the
+/// item list and the datapack's loot tables.
+namespace server
+
+/// One rule of an item's `tool` component.
+pub struct ToolRule {
+    /// Block names, or `#` and a tag.
+    blocks: Vec<str>,
+    /// 0 when the rule does not say.
+    speed: f32,
+    correct: Option<bool>,
+}
+
+pub struct Traits {
+    rules: Vec<ToolRule>,
+    tool: bool,
+    speed: f32,
+    per_block: u64,
+    armor: f32,
+    toughness: f32,
+    /// The inventory slot the armor counts in.
+    worn: Option<u64>,
+    /// Armor that wears off when its wearer is hurt.
+    wears: bool,
+    /// Ticks to eat or drink it, 0 when it cannot be.
+    eat: u64,
+    /// What is left after eating, empty for nothing.
+    leaves: str,
+}
+
+fn Traits.plain() -> Traits {
+    Traits { rules: [], tool: false, speed: 1.0, per_block: 1, armor: 0.0, toughness: 0.0, worn: .None, wears: false, eat: 0, leaves: "" }
+}
+
+pub struct SurvivalData {
+    /// Of players who have none saved.
+    mode: GameMode,
+    spawn: (f64, f64, f64),
+    dimension_type: i32,
+    traits: Map<u64, Traits>,
+    /// Loot tables by block name, as they are on disk.
+    loot: Map<str, std.bytes.Bytes>,
+    /// Bare names by registry id.
+    enchantments: Vec<str>,
+    damage_types: Map<str, u64>,
+}
+
+pub fn SurvivalData.new() -> SurvivalData {
+    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), enchantments: [], damage_types: Map.new() }
+}
+
+/// A name, or a list of names.
+fn names_in(node: std.json.DocNode) -> Vec<str> {
+    let out: Vec<str> = []
+    if node.as_str() is .Some(s) {
+        out.push(s.clone())
+    } else {
+        let list = node.elems()
+        while list.next(node) is .Some(one) { out.push((one.as_str() ?? "").clone()) }
+    }
+    out
+}
+
+fn float_at(node: std.json.DocNode, key: str, fallback: f32) -> f32 {
+    let .Some(one) = node.get(key) else { return fallback }
+    (one.as_f64() ?? fallback.to_f64()).to_f32()
+}
+
+fn text_at(node: std.json.DocNode, key: str) -> str {
+    let .Some(one) = node.get(key) else { return "" }
+    (one.as_str() ?? "").clone()
+}
+
+fn armor_slot(name: str) -> Option<u64> {
+    if name == "feet" { .Some(FIRST_ARMOR) } else if name == "legs" { .Some(FIRST_ARMOR + 1) }
+    else if name == "chest" { .Some(FIRST_ARMOR + 2) } else if name == "head" { .Some(FIRST_ARMOR + 3) }
+    else { .None }
+}
+
+fn read_traits(parts: std.json.DocNode) -> Traits {
+    let t = Traits.plain()
+    if parts.get("minecraft:tool") is .Some(tool) {
+        t.tool = true
+        t.speed = float_at(tool, "default_mining_speed", 1.0)
+        if tool.get("damage_per_block") is .Some(n) { t.per_block = n.as_u64() ?? 1 }
+        if tool.get("rules") is .Some(rules) {
+            let list = rules.elems()
+            while list.next(rules) is .Some(rule) {
+                let blocks: Vec<str> = []
+                if rule.get("blocks") is .Some(b) { blocks = names_in(b) }
+                let correct: Option<bool> = .None
+                if rule.get("correct_for_drops") is .Some(c) { correct = c.as_bool() }
+                t.rules.push(ToolRule { blocks, speed: float_at(rule, "speed", 0.0), correct })
+            }
+        }
+    }
+    if parts.get("minecraft:attribute_modifiers") is .Some(modifiers) {
+        let list = modifiers.elems()
+        while list.next(modifiers) is .Some(one) {
+            let kind = text_at(one, "type")
+            let slot = armor_slot(text_at(one, "slot"))
+            if slot is .None { continue }
+            if kind == "minecraft:armor" {
+                t.armor = float_at(one, "amount", 0.0)
+                t.worn = slot
+            } else if kind == "minecraft:armor_toughness" {
+                t.toughness = float_at(one, "amount", 0.0)
+            }
+        }
+    }
+    if parts.get("minecraft:equippable") is .Some(e) {
+        t.wears = true
+        if e.get("damage_on_hurt") is .Some(b) { t.wears = b.as_bool() ?? true }
+    }
+    if parts.get("minecraft:consumable") is .Some(c) {
+        t.eat = (float_at(c, "consume_seconds", 1.6) * 20.0).to_u64()
+    }
+    if parts.get("minecraft:use_remainder") is .Some(r) { t.leaves = text_at(r, "id") }
+    t
+}
+
+pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -> SurvivalData needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let out = SurvivalData.new()
+    let d = std.json.Doc.new()
+    load(mut d, "$assets/items.json")?
+    let root = d.root()
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        let .Some(id) = items.menus.items.find(field.key_str()) else { continue }
+        if field.value.get("components") is .Some(parts) { out.traits.insert(id, read_traits(parts)) }
+    }
+    let datapack = "$assets/datapack/data/minecraft"
+    for block in data.blocks {
+        let path = "$datapack/loot_table/blocks/${block.name}.json"
+        if std.sys.Fs.exists(path)? { out.loot.insert(block.name.clone(), read_file(path)?) }
+    }
+    // Registry ids follow the sorted names, as sent to the client.
+    out.enchantments = json_names("$datapack/enchantment", false)?
+    let kinds = json_names("$datapack/damage_type", false)?
+    for i in 0..kinds.len() { out.damage_types.insert(kinds[i].clone(), i) }
+    out
+}
+
+const ENCHANTMENTS_PART: str = "minecraft:enchantments"
+
+/// The level of an enchantment on a stack, 0 without it.
+fn SurvivalData.level(l: SurvivalData, s: inventory.Stack, name: str) -> u64 {
+    for c in s.patch {
+        if c.name != ENCHANTMENTS_PART || c.removed { continue }
+        // As the protocol writes it: a count, then id and level of each.
+        let r = std.bytes.Reader.new(c.data.view_of())
+        let count = read_varint(mut r) catch { Bad { .. } => 0u64 }
+        for _ in 0..std.num.min(count, 64) {
+            let id = read_varint(mut r) catch { Bad { .. } => return 0 }
+            let level = read_varint(mut r) catch { Bad { .. } => return 0 }
+            if id < l.enchantments.len() && l.enchantments[id] == name { return std.num.min(level, 255) }
+        }
+    }
+    0
+}
+
+fn tagged(data: bloodmoon_data.Data, registry: str, name: str, id: u64) -> bool {
+    for t in data.tags {
+        if t.registry == registry && t.name == name { return t.ids.contains(id.to_u16()) }
+    }
+    false
+}
+
+/// Whether a list of names and tags, as in a tool rule, has this block or item.
+fn listed(data: bloodmoon_data.Data, registry: str, list: Vec<str>, name: str, id: u64) -> bool {
+    for one in list {
+        if one.starts_with("#") {
+            if tagged(data, registry, one[1..one.len()], id) { return true }
+        } else if short_name(one) == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Vanilla's `Tool.getMiningSpeed` and `isCorrectForDrops`: the first rule that matches and says.
+fn SurvivalData.mining(l: SurvivalData, data: bloodmoon_data.Data, item: u64, block: u64) -> (f32, bool) {
+    let speed = 0.0f32
+    let correct: Option<bool> = .None
+    let fallback = 1.0f32
+    if l.traits.get_view(item) is .Some(t) {
+        fallback = t.speed
+        for rule in t.rules {
+            if !listed(data, "block", rule.blocks, data.blocks[block].name, block) { continue }
+            if speed == 0.0 { speed = rule.speed }
+            if correct is .None { correct = rule.correct }
+        }
+    }
+    (if speed == 0.0 { fallback } else { speed }, correct ?? false)
+}
+
+/// What a loot table gets to see.
+pub struct Scene {
+    state: u16,
+    above: u16,
+    below: u16,
+    /// Bare name of the item used, empty for a bare hand.
+    tool: str,
+    tool_id: u64,
+    silk: u64,
+    fortune: u64,
+}
+
+struct Rolls {
+    scene: Scene,
+    random: u64,
+}
+
+/// From 0 up to 1, the same xorshift that scatters items.
+fn Rolls.chance(mut r: Rolls) -> f64 {
+    let x = r.random
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    r.random = x
+    (x >> 11).to_f64() / 9007199254740992.0
+}
+
+/// From 0 below `n`.
+fn Rolls.below(mut r: Rolls, n: u64) -> u64 { std.num.min((r.chance() * n.to_f64()).to_u64(), n.saturating_sub(1)) }
+
+fn matches_block(data: bloodmoon_data.Data, state: u16, node: std.json.DocNode) -> bool {
+    let .Some(blocks) = node.get("blocks") else { return false }
+    let block = data.states[state.to_u64()].block.to_u64()
+    if !listed(data, "block", names_in(blocks), data.blocks[block].name, block) { return false }
+    if node.get("state") is .Some(props) {
+        let fields = props.fields()
+        while fields.next(props) is .Some(f) {
+            if property(data, state, f.key_str()) != (f.value.as_str() ?? "") { return false }
+        }
+    }
+    true
+}
+
+/// Anything this does not know fails, so it cannot drop too much.
+fn Rolls.passes(mut r: Rolls, data: bloodmoon_data.Data, node: std.json.DocNode) -> bool {
+    if node.as_str() is .Some(name) {
+        if name == "minecraft:tool/can_silk_touch" { return r.scene.silk > 0 }
+        if name == "minecraft:tool/can_shear" { return r.scene.tool == "shears" }
+        return false
+    }
+    if node.is_array() {
+        let list = node.elems()
+        while list.next(node) is .Some(one) {
+            if !r.passes(data, one) { return false }
+        }
+        return true
+    }
+    let kind = text_at(node, "type")
+    // Nothing explodes yet, and there is always a player.
+    if kind == "minecraft:survives_explosion" { return true }
+    if kind == "minecraft:entity_properties" {
+        let .Some(p) = node.get("predicate") else { return true }
+        return p.len() == 0
+    }
+    if kind == "minecraft:inverted" {
+        let .Some(term) = node.get("term") else { return false }
+        return !r.passes(data, term)
+    }
+    if kind == "minecraft:all_of" || kind == "minecraft:any_of" {
+        let any = kind == "minecraft:any_of"
+        let .Some(terms) = node.get("terms") else { return !any }
+        let list = terms.elems()
+        while list.next(terms) is .Some(one) {
+            if r.passes(data, one) == any { return any }
+        }
+        return !any
+    }
+    if kind == "minecraft:random_chance" {
+        return r.chance() < float_at(node, "chance", 0.0).to_f64()
+    }
+    if kind == "minecraft:table_bonus" {
+        let .Some(chances) = node.get("chances") else { return false }
+        if chances.len() == 0 { return false }
+        let .Some(one) = chances.at(std.num.min(r.scene.fortune, chances.len() - 1)) else { return false }
+        return r.chance() < (one.as_f64() ?? 0.0)
+    }
+    if kind == "minecraft:match_block" { return matches_block(data, r.scene.state, node) }
+    if kind == "minecraft:location_check" {
+        let offset: i64 = 0
+        if node.get("offsetY") is .Some(n) { offset = n.as_i64() ?? 0 }
+        let .Some(predicate) = node.get("predicate") else { return false }
+        let .Some(block) = predicate.get("block") else { return false }
+        if offset != 1 && offset != -1 { return false }
+        return matches_block(data, if offset == 1 { r.scene.above } else { r.scene.below }, block)
+    }
+    if kind == "minecraft:match_tool" {
+        let .Some(predicate) = node.get("predicate") else { return false }
+        if predicate.get("predicates") is .Some(_) || r.scene.tool.is_empty() { return false }
+        let .Some(items) = predicate.get("items") else { return false }
+        return listed(data, "item", names_in(items), r.scene.tool, r.scene.tool_id)
+    }
+    false
+}
+
+/// A number, or a uniform or binomial one.
+fn Rolls.number(mut r: Rolls, node: std.json.DocNode) -> u64 {
+    if node.as_f64() is .Some(n) { return std.num.clamp(n, 0.0, 1024.0).to_u64() }
+    let kind = text_at(node, "type")
+    if kind == "minecraft:uniform" {
+        let low: u64 = 0
+        if node.get("min") is .Some(n) { low = r.number(n) }
+        let high = low
+        if node.get("max") is .Some(n) { high = r.number(n) }
+        return low + r.below(high.saturating_sub(low) + 1)
+    }
+    if kind == "minecraft:binomial" {
+        let n: u64 = 0
+        if node.get("n") is .Some(k) { n = r.number(k) }
+        let p = float_at(node, "p", 0.0).to_f64()
+        let count: u64 = 0
+        for _ in 0..n { if r.chance() < p { count += 1 } }
+        return count
+    }
+    0
+}
+
+/// The count after the functions of one `modifier`.
+fn Rolls.modify(mut r: Rolls, data: bloodmoon_data.Data, node: std.json.DocNode, count: u64) -> u64 {
+    if node.is_array() {
+        let list = node.elems()
+        let out = count
+        while list.next(node) is .Some(one) { out = r.modify(data, one, out) }
+        return out
+    }
+    if node.get("condition") is .Some(c) {
+        if !r.passes(data, c) { return count }
+    }
+    let kind = text_at(node, "type")
+    if kind == "minecraft:set_count" {
+        let .Some(n) = node.get("count") else { return count }
+        return r.number(n)
+    }
+    if kind == "minecraft:limit_count" {
+        let .Some(limit) = node.get("limit") else { return count }
+        let out = count
+        if limit.get("min") is .Some(n) { out = std.num.max(out, r.number(n)) }
+        if limit.get("max") is .Some(n) { out = std.num.min(out, r.number(n)) }
+        return out
+    }
+    if kind == "minecraft:apply_bonus" {
+        let level = r.scene.fortune
+        let formula = text_at(node, "formula")
+        if formula == "minecraft:ore_drops" {
+            if level == 0 { return count }
+            return count * std.num.max(r.below(level + 2), 1)
+        }
+        let .Some(p) = node.get("parameters") else { return count }
+        if formula == "minecraft:uniform_bonus_count" {
+            let each: u64 = 1
+            if p.get("bonusMultiplier") is .Some(n) { each = r.number(n) }
+            return count + r.below(each * level + 1)
+        }
+        if formula == "minecraft:binomial_with_bonus_count" {
+            let extra: u64 = 0
+            if p.get("extra") is .Some(n) { extra = r.number(n) }
+            let chance = float_at(p, "probability", 0.0).to_f64()
+            let out = count
+            for _ in 0..level + extra { if r.chance() < chance { out += 1 } }
+            return out
+        }
+    }
+    // Explosion decay without an explosion, and the components nothing here keeps.
+    count
+}
+
+fn Rolls.weight(mut r: Rolls, data: bloodmoon_data.Data, entry: std.json.DocNode) -> u64 {
+    if entry.get("condition") is .Some(c) {
+        if !r.passes(data, c) { return 0 }
+    }
+    let .Some(w) = entry.get("weight") else { return 1 }
+    w.as_u64() ?? 1
+}
+
+/// The items of one entry whose condition held. `false` when it gives nothing.
+fn Rolls.entry(mut r: Rolls, data: bloodmoon_data.Data, entry: std.json.DocNode, mut out: Vec<(str, u64)>) -> bool {
+    let kind = text_at(entry, "type")
+    if kind == "minecraft:alternatives" {
+        let .Some(children) = entry.get("children") else { return false }
+        let list = children.elems()
+        while list.next(children) is .Some(child) {
+            if r.weight(data, child) > 0 && r.entry(data, child, mut out) { return true }
+        }
+        return false
+    }
+    if kind != "minecraft:item" { return false }
+    let .Some(name) = entry.get("name") else { return false }
+    let count: u64 = 1
+    if entry.get("modifier") is .Some(m) { count = r.modify(data, m, count) }
+    out.push(((name.as_str() ?? "").clone(), count))
+    true
+}
+
+fn Rolls.table(mut r: Rolls, data: bloodmoon_data.Data, table: std.json.DocNode, mut out: Vec<(str, u64)>) {
+    let .Some(pools) = table.get("pools") else { return }
+    let list = pools.elems()
+    while list.next(pools) is .Some(pool) {
+        if pool.get("condition") is .Some(c) {
+            if !r.passes(data, c) { continue }
+        }
+        let rolls: u64 = 1
+        if pool.get("rolls") is .Some(n) { rolls = r.number(n) }
+        let .Some(entries) = pool.get("entries") else { continue }
+        let first = out.len()
+        for _ in 0..rolls {
+            // One entry by weight among those whose condition holds.
+            let weights: Vec<u64> = []
+            let total: u64 = 0
+            let each = entries.elems()
+            while each.next(entries) is .Some(entry) {
+                let w = r.weight(data, entry)
+                weights.push(w)
+                total += w
+            }
+            if total == 0 { continue }
+            let pick = r.below(total)
+            let again = entries.elems()
+            let i: u64 = 0
+            while again.next(entries) is .Some(entry) {
+                if pick < weights[i] {
+                    let _ = r.entry(data, entry, mut out)
+                    break
+                }
+                pick -= weights[i]
+                i += 1
+            }
+        }
+        if pool.get("modifier") is .Some(m) {
+            for i in first..out.len() { out[i].1 = r.modify(data, m, out[i].1) }
+        }
+    }
+    if table.get("modifier") is .Some(m) {
+        for i in 0..out.len() { out[i].1 = r.modify(data, m, out[i].1) }
+    }
+}
+
+/// What a block gives when broken: item names and counts.
+pub fn SurvivalData.drops(l: SurvivalData, data: bloodmoon_data.Data, move scene: Scene, mut random: u64) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let block = data.blocks[data.states[scene.state.to_u64()].block.to_u64()].name.clone()
+    let .Some(bytes) = l.loot.get_view(block) else { return out }
+    let d = std.json.Doc.new()
+    parse(mut d, bytes.view_of(), "a loot table") catch { Bad { .. } => return out }
+    let r = Rolls { scene, random }
+    r.table(data, d.root(), mut out)
+    random = r.random
+    out
+}
