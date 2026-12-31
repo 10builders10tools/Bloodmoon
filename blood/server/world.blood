@@ -156,7 +156,9 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         if w.pulse.grows(old) { column.growing[section] -= 1 }
         if w.pulse.grows(c.state) { column.growing[section] += 1 }
         w.columns.insert(key, move column)
-        if w.data.states[old.to_u64()].block != w.data.states[c.state.to_u64()].block {
+        // a copper chest that ages, is scraped or waxed is still the same chest
+        let same = copper_chest(w.data, old) && copper_chest(w.data, c.state)
+        if !same && w.data.states[old.to_u64()].block != w.data.states[c.state.to_u64()].block {
             let at = (c.x, c.y, c.z)
             let packed = w.filled_shulker(at, old)
             if w.boxes.items.remove(box_key(at)) is .Some(stacks) {

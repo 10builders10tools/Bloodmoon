@@ -215,6 +215,9 @@ fn Engine.stem_shape(e: Engine, state: u16, dir: u8, neighbor: u16) -> u16 {
     e.aged(e.rules.default_state(if melon { e.melon_stem } else { e.pumpkin_stem }), 7)
 }
 
+/// Whether the block above farmland turns it back into dirt.
+fn Engine.smothered(e: Engine, above: u16) -> bool { e.solid_ground(above) && !e.info[e.rules.block(above)].keeps_farmland }
+
 fn Engine.farmland_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
     let moisture = e.rules.index(state, placing.P_MOISTURE)
     if e.near_water(l, p) {

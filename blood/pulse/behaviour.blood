@@ -33,6 +33,7 @@ fn Engine.shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16
     if e.is_liquid(state) { return state }
     let grows = e.info[e.rules.block(state)].grows
     if grows == LEAVES { e.leaf_shape(p, state, neighbor) }
+    if grows == FARMLAND && dir == placing.UP && e.smothered(neighbor) { e.schedule(p, e.rules.block(state), 1, NORMAL) }
     if grows == ATTACHED_STEM {
         let next = e.stem_shape(state, dir, neighbor)
         if next != state { return next }
@@ -112,6 +113,10 @@ fn Engine.on_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: 
 }
 
 fn Engine.on_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if e.info[e.rules.block(state)].grows == FARMLAND {
+        if e.smothered(e.get(l, p.to(placing.UP))) { let _ = e.set(l, p, e.dirt, UPDATE_ALL) }
+        return
+    }
     if e.info[e.rules.block(state)].grows == LEAVES {
         e.leaf_tick(l, p, state)
         return
