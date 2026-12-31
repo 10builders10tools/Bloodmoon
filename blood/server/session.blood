@@ -124,6 +124,7 @@ pub struct Conn {
     link: Option<Link>,
     /// How much of `outbox` is encrypted already.
     sealed: u64,
+    skin: Option<Skin>,
 }
 
 pub fn Conn.new(now: u64) -> Conn {
@@ -160,6 +161,7 @@ pub fn Conn.new(now: u64) -> Conn {
         agreed: .None,
         link: .None,
         sealed: 0,
+        skin: .None,
     }
 }
 
@@ -227,9 +229,10 @@ pub fn admit(mut c: Conn, assets: Assets, move outcome: Outcome) {
     if c.closing || c.state != .Authenticating { return }
     match move outcome {
         .Passed { profile, link } => {
-            let Profile { uuid, name, .. } = move profile
+            let Profile { uuid, name, skin } = move profile
             c.uuid = uuid
             c.name = move name
+            c.skin = move skin
             c.agreed = .Some(move link)
             let apply = std.bytes.Bytes.new()
             vascular.put_var(mut apply, vascular.ID_OUT_LOGIN_APPLY_OPTIONS)
@@ -396,8 +399,7 @@ fn finish_login(mut c: Conn, assets: Assets) {
     let success = packet(assets.ids.login_finished)
     for b in c.uuid { success.push_byte(b) }
     put_string(mut success, c.name)
-    // No profile properties.
-    put_varint(mut success, 0)
+    put_properties(mut success, c.skin)
     // A session id that the client only uses for telemetry.
     for b in c.uuid { success.push_byte(b) }
     // Option 2: compression starts when the client acknowledges this packet.

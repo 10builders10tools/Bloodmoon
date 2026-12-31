@@ -27,6 +27,7 @@ pub struct Look {
     entity: i64,
     uuid: vascular.Uuid,
     name: str,
+    skin: Option<Skin>,
     pose: Pose,
     flying: bool,
     gear: Vec<inventory.Stack>,
@@ -107,7 +108,7 @@ pub fn look_of(mut c: Conn, before: Option<view Look>, rules: ItemRules) -> Look
     let top = c.bag.top()
     let gear: Vec<inventory.Stack> = [c.bag.held(0), c.bag.held(1)]
     for i in 0..4u64 { gear.push(c.bag.menus[top].stacks[FIRST_ARMOR + i].dup()) }
-    let l = Look { entity: c.entity, uuid: uuid_of(c.uuid), name: c.name.clone(), pose: c.pose.clone(), flying: c.flying, gear, news: [] }
+    let l = Look { entity: c.entity, uuid: uuid_of(c.uuid), name: c.name.clone(), skin: c.skin.clone(), pose: c.pose.clone(), flying: c.flying, gear, news: [] }
     let swung = std.mem.replace(mut c.swung, .None)
     let .Some(old) = before else { return l }
     let p = old.pose
@@ -118,6 +119,19 @@ pub fn look_of(mut c: Conn, before: Option<view Look>, rules: ItemRules) -> Look
     if !same { l.news.push(l.equipment(rules)) }
     if swung is .Some(hand) { l.news.push(swing(l.entity, hand)) }
     l
+}
+
+/// The profile properties of a player: the signed skin, if Mojang gave one.
+pub fn put_properties(mut out: std.bytes.Bytes, skin: Option<Skin>) {
+    if skin is .Some(one) {
+        put_varint(mut out, 1)
+        put_string(mut out, "textures")
+        put_string(mut out, one.value)
+        out.push_byte(if one.signature.is_empty() { 0 } else { 1 })
+        if !one.signature.is_empty() { put_string(mut out, one.signature) }
+    } else {
+        put_varint(mut out, 0)
+    }
 }
 
 /// Tells one client about everyone else.
@@ -135,8 +149,7 @@ pub fn show_crowd(mut c: Conn, crowd: Vec<Look>, rules: ItemRules) {
             put_varint(mut body, 1)
             vascular.put_uuid(mut body, l.uuid)
             put_string(mut body, l.name)
-            // No skin without Mojang's servers.
-            put_varint(mut body, 0)
+            put_properties(mut body, l.skin)
             vascular.put_var(mut body, CREATIVE)
             body.push_byte(1)
             send(mut c, body)

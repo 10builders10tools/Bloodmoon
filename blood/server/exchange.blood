@@ -14,6 +14,7 @@ const SALT: [u64; 3] = [3195254534265565831, 8302438179253405948, 67944577590779
 const SEPARATOR: u8 = '+'
 /// Bytes of the authentication MAC that go to the session server.
 const DIGEST_LEN: u64 = 25
+const BASE32: str = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
 
 /// The two ciphers of an encrypted connection.
 pub struct Link {
@@ -129,7 +130,7 @@ pub fn agree(keys: KeyPair, salt: u64, protocol: u64, name: str, client_key: [u8
 
 /// RFC 4648 section 7, upper case. `data` is a multiple of five bytes, so there is no padding.
 fn base32_hex(data: [u8]) -> str {
-    let out = std.bytes.Bytes.new()
+    let out = ""
     let held: u64 = 0
     let bits: u64 = 0
     for b in data {
@@ -137,10 +138,10 @@ fn base32_hex(data: [u8]) -> str {
         bits += 8
         while bits >= 5 {
             bits -= 5
-            let digit = ((held >> bits) & 31).to_u8()
-            out.push_byte(if digit < 10 { '0' + digit } else { 'A' + digit - 10 })
+            let digit = (held >> bits) & 31
+            out.push(BASE32[digit..digit + 1])
         }
         held = held & 31
     }
-    out.to_str() catch { _ => "" }
+    out
 }
