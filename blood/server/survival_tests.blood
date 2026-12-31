@@ -452,3 +452,98 @@ test "sand that lands on a torch drops as one item" {
         assert w.ground.items.len() == 1 && w.ground.items[0].stack.count == 1
     }
 }
+
+fn set_with(mut w: World, at: (i32, i32, i32), name: str, wanted: Vec<(str, str)>) { put(mut w, at, state_of(w, name, wanted)) }
+
+/// Items in containers and on the ground, all together.
+fn count_all(w: World) -> u64 {
+    let total: u64 = 0
+    for key in w.boxes.items.keys_view() {
+        for s in w.boxes.items.get_view(key) ?? continue {
+            if !s.is_empty() { total += s.count }
+        }
+    }
+    for one in w.ground.items { total += one.stack.count }
+    total
+}
+
+fn slot_count(w: World, at: (i32, i32, i32), slot: u64) -> u64 {
+    if w.boxes.items.get_view(box_key(at)) is .Some(stacks) { return stacks[slot].count }
+    0
+}
+
+fn fill_slot(mut w: World, at: (i32, i32, i32), move stack: inventory.Stack) {
+    w.make_boxes([at])
+    let stacks = w.boxes.items.remove(box_key(at)) ?? []
+    stacks[0] = move stack
+    w.boxes.items.insert(box_key(at), move stacks)
+}
+
+test "a hopper takes from the chest above and the ground and passes on, losing nothing" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        set_with(mut w, (3, 0, 2), "chest", [("facing", "north"), ("type", "single")])
+        set_with(mut w, (2, 0, 2), "hopper", [("facing", "east"), ("enabled", "true")])
+        stand(mut w, (2, 1, 2), "chest")
+        fill_slot(mut w, (2, 1, 2), item(w, "stone", 3))
+        pass_ticks(mut w, 40)
+        assert count_all(w) == 3 && slot_count(w, (3, 0, 2), 0) == 3
+        stand(mut w, (2, 1, 2), "air")
+        w.drop(item(w, "bread", 5), (2.5, 3.0, 2.5), (0.0, 0.0, 0.0), 10)
+        pass_ticks(mut w, 80)
+        assert count_all(w) == 8 && w.ground.items.is_empty()
+        assert slot_count(w, (3, 0, 2), 1) == 5
+    }
+}
+
+test "a dropper gives one item into the hopper it faces or throws it out, and items press a wooden plate" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        set_with(mut w, (5, 0, 5), "dropper", [("facing", "up")])
+        fill_slot(mut w, (5, 0, 5), item(w, "stone", 2))
+        w.dispense((5, 0, 5))
+        assert count_all(w) == 2 && w.ground.items.len() == 1 && w.ground.items[0].stack.count == 1
+        stand(mut w, (-3, 0, -3), "oak_pressure_plate")
+        stand(mut w, (-5, 0, -3), "stone_pressure_plate")
+        w.drop(item(w, "bread", 1), (-2.5, 0.5, -2.5), (0.0, 0.0, 0.0), 10)
+        w.drop(item(w, "bread", 1), (-4.5, 0.5, -2.5), (0.0, 0.0, 0.0), 10)
+        pass_ticks(mut w, 20)
+        assert property(w.data, w.block(-3, 0, -3) ?? 0, "powered") == "true"
+        assert property(w.data, w.block(-5, 0, -3) ?? 0, "powered") == "false"
+    }
+}
+
+test "a piston shoves an item along" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        set_with(mut w, (0, 0, 0), "piston", [("facing", "east"), ("extended", "false")])
+        w.drop(item(w, "bread", 1), (1.2, 0.0, 0.5), (0.0, 0.0, 0.0), 10)
+        pass_ticks(mut w, 3)
+        let at = placing.Pos { x: 0, y: 1, z: 0 }
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        let _ = w.pulse.place(seen, placing.Set { x: at.x, y: at.y, z: at.z, state: state_of(w, "redstone_block", []) })
+        w.settle()
+        pass_ticks(mut w, 6)
+        assert property(w.data, w.block(0, 0, 0) ?? 0, "extended") == "true"
+        assert w.ground.items[0].x > 1.9 && w.ground.items[0].stack.count == 1
+    }
+}
+
+test "an empty hopper is saved and runs again after loading" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        set_with(mut w, (2, 0, 2), "hopper", [("facing", "down"), ("enabled", "true")])
+        let batch = w.take_changes()
+        let saved: Vec<marrow.Tag> = []
+        for c in batch.chunks {
+            if c.at == (0, 0) { saved = c.boxes.clone() }
+        }
+        assert saved.len() == 1
+        w.hoppers = Hoppers.new()
+        let _ = w.boxes.items.remove(box_key((2, 0, 2)))
+        w.fill_boxes((0, 0), saved)
+        w.drop(item(w, "bread", 2), (2.5, 1.0, 2.5), (0.0, 0.0, 0.0), 10)
+        pass_ticks(mut w, 20)
+        assert w.ground.items.is_empty() && count_all(w) == 2
+    }
+}

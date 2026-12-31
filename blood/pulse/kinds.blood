@@ -36,6 +36,8 @@ struct Info {
     holds_leaves: bool
     /// Makes the grass under it snowy.
     snowy: bool
+    /// A stone plate, which items do not press.
+    living_only: bool
 }
 
 fn what_of(name: str) -> What {
@@ -129,6 +131,7 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
             stalk: if block.name == "kelp" || block.name.ends_with("_vines") { block_named(data, "${block.name}_plant") } else { 0 },
             keeps_farmland: farm.contains(block.name), fruit_soil: soil.contains(block.name),
             holds_leaves: logs.contains(block.name), snowy: snow.contains(block.name),
+            living_only: block.name == "stone_pressure_plate" || block.name == "polished_blackstone_pressure_plate",
             what: what_of(block.name),
             reaction: block.piston,
             unbreakable: block.hardness < 0.0,

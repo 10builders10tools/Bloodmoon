@@ -352,6 +352,9 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     w.merge_items(due)
     w.sweep()
     w.tick_falling(centers)
+    // pistons moved in this tick, so their shove comes before the hoppers look
+    w.push_items()
+    w.tick_hoppers(centers)
 }
 
 // shortcut: vanilla burns an item over some ticks and spares netherite, do so with damage.

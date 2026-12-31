@@ -57,6 +57,8 @@ pub enum Out {
     Fizz { x: i32, y: i32, z: i32 },
     /// The block left its place to fall.
     Fall { x: i32, y: i32, z: i32, state: u16 },
+    /// A dropper or dispenser is to give out an item.
+    Dispense { x: i32, y: i32, z: i32 },
 }
 
 @derive(Copy)

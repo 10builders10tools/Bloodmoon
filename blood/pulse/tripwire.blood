@@ -120,7 +120,7 @@ fn Engine.tripped(e: Engine, p: placing.Pos, state: u16) -> bool {
     let high = if attached { 0.15625 } else { 0.5 }
     let y = p.y.to_f64()
     for b in e.bodies {
-        if b.overlaps(p, 0.0, 1.0) && b.y < y + high && b.y + BODY_HEIGHT > y + low { return true }
+        if b.overlaps(p, 0.0, 1.0) && b.y < y + high && b.y + b.height() > y + low { return true }
     }
     false
 }

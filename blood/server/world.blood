@@ -57,6 +57,7 @@ pub struct World {
     items: ItemRules,
     boxes: Boxes,
     ground: Ground,
+    hoppers: Hoppers,
     /// Where the next random tick falls, vanilla's `randValue`.
     random_at: u32,
     /// The entity type of a falling block.
@@ -92,7 +93,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
         if data.entities[i].name == "falling_block" { falling_kind = i.to_u32().to_i32() }
     }
     World {
-        random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -120,6 +121,9 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         w.changed.push(c)
     }
     let _ = w.light.set_blocks(real.view_of())
+    for c in real {
+        if w.opens((c.x, c.y, c.z)) == .Hopper { w.add_hopper((c.x, c.y, c.z), 0) }
+    }
 }
 
 /// The loaded world as redstone reads it.
@@ -156,6 +160,7 @@ fn World.settle(mut w: World) {
         if one.told { w.changed.push(solar.Change { x: one.x, y: one.y, z: one.z, state: one.state }) }
     }
     for c in listed { w.stale.push(chunk_at(c.x, c.z)) }
+    let dispensing: Vec<(i32, i32, i32)> = []
     for o in std.mem.take(mut w.pulse.out) {
         match o {
             .Event { x, y, z, action, param, block } => {
@@ -172,8 +177,11 @@ fn World.settle(mut w: World) {
             .Burnout { x, y, z } => w.level_event(x, y, z, BURNOUT_EVENT, 0, -1),
             .Fizz { x, y, z } => w.level_event(x, y, z, FIZZ_EVENT, 0, -1),
             .Fall { x, y, z, state } => w.fall((x, y, z), state),
+            .Dispense { x, y, z } => dispensing.push((x, y, z)),
         }
     }
+    // after the list: what they drop and change is redstone's business again
+    for at in dispensing { w.dispense(at) }
 }
 
 /// One game tick of redstone and fluids, in vanilla's order. `players` press plates and tripwire.
@@ -186,7 +194,8 @@ pub fn World.advance(mut w: World, players: Vec<Pose>) {
     w.pulse.block_events(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
     w.settle()
     let bodies: Vec<pulse.Body> = []
-    for p in players { bodies.push(pulse.Body { x: p.x, y: p.y, z: p.z }) }
+    for p in players { bodies.push(pulse.Body { x: p.x, y: p.y, z: p.z, item: false }) }
+    for one in w.ground.items { bodies.push(pulse.Body { x: one.x, y: one.y, z: one.z, item: true }) }
     w.pulse.entities(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, bodies)
     w.settle()
     w.pulse.move_tick(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })

@@ -1,0 +1,343 @@
+/// Items moving by themselves: hoppers, droppers and dispensers.
+namespace server
+
+const HOPPER_COOLDOWN: i32 = 8
+/// The bottom of the space a hopper sucks items from, which reaches to two blocks up.
+const SUCK_FROM: f64 = 0.6875
+/// Level events: a dispenser clicks, finds nothing, and puffs.
+const CLICK_EVENT: i32 = 1000
+const EMPTY_EVENT: i32 = 1001
+const SMOKE_EVENT: i32 = 2000
+
+@derive(Copy)
+struct Hopper {
+    at: (i32, i32, i32)
+    cooldown: i32
+    /// The game time it last ran.
+    ticked: u64
+}
+
+/// Every hopper of the loaded land, in the order they run.
+pub struct Hoppers {
+    list: Vec<Hopper>,
+    /// Box key to place in `list`.
+    index: Map<u64, u64>,
+}
+
+pub fn Hoppers.new() -> Hoppers { Hoppers { list: [], index: Map.new() } }
+
+fn World.add_hopper(mut w: World, at: (i32, i32, i32), cooldown: i32) {
+    let key = box_key(at)
+    if !w.boxes.items.contains(key) { w.boxes.items.insert(key, Vec.filled(Opens.Hopper.size(), inventory.Stack.empty())) }
+    if w.hoppers.index.contains(key) { return }
+    w.hoppers.index.insert(key, w.hoppers.list.len())
+    w.hoppers.list.push(Hopper { at, cooldown, ticked: 0 })
+}
+
+/// Forgets the hoppers that are gone, keeping the order of the rest.
+fn World.drop_hoppers(mut w: World) {
+    let left: Vec<Hopper> = []
+    w.hoppers.index = Map.new()
+    for h in std.mem.replace(mut w.hoppers.list, []) {
+        if w.opens(h.at) != .Hopper { continue }
+        w.hoppers.index.insert(box_key(h.at), left.len())
+        left.push(h)
+    }
+    w.hoppers.list = move left
+}
+
+/// The blocks whose boxes make up the container at `at`, none when there is none.
+fn World.container_at(w: World, at: (i32, i32, i32)) -> Vec<(i32, i32, i32)> {
+    let kind = w.opens(at)
+    if kind.size() == 0 { return [] }
+    if kind == .Chest { chest_parts(w.light, w.data, at) } else { [at] }
+}
+
+fn World.make_boxes(mut w: World, parts: Vec<(i32, i32, i32)>) {
+    for p in parts {
+        let size = w.opens(p).size()
+        if !w.boxes.items.contains(box_key(p)) { w.boxes.items.insert(box_key(p), Vec.filled(size, inventory.Stack.empty())) }
+    }
+}
+
+fn World.is_bare(w: World, parts: Vec<(i32, i32, i32)>) -> bool {
+    for p in parts {
+        for s in w.boxes.items.get_view(box_key(p)) ?? continue {
+            if !s.is_empty() { return false }
+        }
+    }
+    true
+}
+
+/// Puts as much of `stack` into the container as fits, slot by slot, and leaves the rest in it.
+fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.Stack) -> bool {
+    w.make_boxes(parts)
+    let bare = w.is_bare(parts)
+    let moved = false
+    for p in parts {
+        if stack.is_empty() { break }
+        let key = box_key(p)
+        let stacks = w.boxes.items.remove(key) ?? continue
+        for i in 0..stacks.len() {
+            if stack.is_empty() { break }
+            if stacks[i].is_empty() {
+                stacks[i] = stack.split(stack.max_size(w.items.menus.items))
+                moved = true
+            } else if stacks[i].same(stack) && stacks[i].count < stacks[i].max_size(w.items.menus.items) {
+                let n = std.num.min(stack.count, stacks[i].max_size(w.items.menus.items) - stacks[i].count)
+                stacks[i] = stacks[i].with_count(stacks[i].count + n)
+                stack.shrink(n)
+                moved = true
+            }
+        }
+        w.boxes.items.insert(key, move stacks)
+        if moved { let _ = w.boxes.changed.insert(key) }
+    }
+    // an empty hopper that is handed something waits before it passes it on
+    if moved && bare && w.hoppers.index.lookup(box_key(parts[0])) is .Some(i) {
+        let h = w.hoppers.list[i]
+        if h.cooldown <= HOPPER_COOLDOWN {
+            h.cooldown = HOPPER_COOLDOWN - (if h.ticked >= w.pulse.time { 1 } else { 0 })
+            w.hoppers.list[i] = h
+        }
+    }
+    moved
+}
+
+/// Moves one item from a slot of `from` into the container at `to`.
+fn World.move_one(mut w: World, from: (i32, i32, i32), slot: u64, to: Vec<(i32, i32, i32)>) -> bool {
+    let key = box_key(from)
+    let one = inventory.Stack.empty()
+    if w.boxes.items.get_view(key) is .Some(stacks) {
+        if !stacks[slot].is_empty() { one = stacks[slot].with_count(1) }
+    }
+    if one.is_empty() || !w.put_in(to, mut one) { return false }
+    // the target may be the same box, so it is looked up again
+    if w.boxes.items.remove(key) is .Some(stacks) {
+        stacks[slot].shrink(1)
+        w.boxes.items.insert(key, move stacks)
+        let _ = w.boxes.changed.insert(key)
+    }
+    true
+}
+
+fn World.slots(w: World, at: (i32, i32, i32)) -> u64 { w.opens(at).size() }
+
+/// Vanilla `ejectItems`: one item into what the hopper points at.
+fn World.eject(mut w: World, at: (i32, i32, i32)) -> bool {
+    let facing = property(w.data, w.block(at.0, at.1, at.2) ?? 0, "facing")
+    let to = beside_named(at, facing)
+    let parts = w.container_at(to)
+    if parts.is_empty() { return false }
+    for slot in 0..w.slots(at) {
+        if w.move_one(at, slot, parts) {
+            w.contents_changed(parts)
+            return true
+        }
+    }
+    false
+}
+
+/// Takes one item from the container above, or items lying there when there is none.
+fn World.suck(mut w: World, at: (i32, i32, i32), lying: Map<u64, Vec<u64>>) -> bool {
+    let above = (at.0, at.1 + 1, at.2)
+    let parts = w.container_at(above)
+    if !parts.is_empty() {
+        for p in parts {
+            for slot in 0..w.slots(p) {
+                if w.move_one(p, slot, [at]) {
+                    w.contents_changed(parts)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    // a full block on top keeps items out
+    let state = w.block(above.0, above.1, above.2) ?? 0
+    let shape = w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()]
+    if shape.len() == 1 && w.has_flag(state, bloodmoon_data.FLAG_FULL_CUBE) { return false }
+    let low = at.1.to_f64() + SUCK_FROM
+    for n in 0..18u64 {
+        let cell = pack_position(at.0 + (n % 3).to_i64().to_i32() - 1, at.1 + (n / 9).to_i64().to_i32(), at.2 + (n / 3 % 3).to_i64().to_i32() - 1).to_u64()
+        for i in lying.get_view(cell) ?? continue {
+            let (x, y, z) = (w.ground.items[i].x, w.ground.items[i].y, w.ground.items[i].z)
+            let half = ITEM_SIZE / 2.0
+            if w.ground.items[i].stack.is_empty() || y + ITEM_SIZE <= low || y >= at.1.to_f64() + 2.0 { continue }
+            if x + half <= at.0.to_f64() || x - half >= at.0.to_f64() + 1.0 { continue }
+            if z + half <= at.2.to_f64() || z - half >= at.2.to_f64() + 1.0 { continue }
+            let rest = w.ground.items[i].stack.dup()
+            if !w.put_in([at], mut rest) { continue }
+            w.ground.items[i].kept = false
+            w.ground.items[i].stack = rest.dup()
+            if !rest.is_empty() {
+                let body = w.ground.items[i].content(w.items)
+                w.ground.items[i].news.push(move body)
+                // vanilla counts only a whole stack as a success, so it goes on at once
+                return false
+            }
+            w.touch(chunk_at(x.floor().to_i32(), z.floor().to_i32()))
+            return true
+        }
+    }
+    false
+}
+
+/// Runs the hoppers near players, once a tick.
+fn World.tick_hoppers(mut w: World, centers: Vec<(i64, i64)>) {
+    if w.hoppers.list.is_empty() { return }
+    let lying: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..w.ground.items.len() {
+        let one = w.ground.items[i]
+        let key = cell_key(one.x, one.y, one.z)
+        let list = lying.remove(key) ?? []
+        list.push(i)
+        lying.insert(key, move list)
+    }
+    let gone = false
+    for i in 0..w.hoppers.list.len() {
+        let h = w.hoppers.list[i]
+        if w.opens(h.at) != .Hopper {
+            // one in land that was forgotten is gone from here too
+            gone = true
+            continue
+        }
+        let here = chunk_at(h.at.0, h.at.2)
+        let active = false
+        for c in centers { active = active || near(here, c) }
+        if !active { continue }
+        h.cooldown -= 1
+        h.ticked = w.pulse.time
+        if h.cooldown <= 0 {
+            h.cooldown = 0
+            w.hoppers.list[i] = h
+            let state = w.block(h.at.0, h.at.1, h.at.2) ?? 0
+            if property(w.data, state, "enabled") == "true" {
+                let moved = false
+                if !w.is_bare([h.at]) { moved = w.eject(h.at) }
+                if w.suck(h.at, lying) { moved = true }
+                if moved {
+                    w.contents_changed([h.at])
+                    h.cooldown = HOPPER_COOLDOWN
+                }
+            }
+        }
+        w.hoppers.list[i] = h
+    }
+    if gone { w.drop_hoppers() }
+    w.sweep()
+}
+
+/// The neighbour a `facing` value points to.
+fn beside_named(at: (i32, i32, i32), facing: str) -> (i32, i32, i32) {
+    let d = toward(facing)
+    (at.0 + d.0, at.1 + d.1, at.2 + d.2)
+}
+
+fn toward(facing: str) -> (i32, i32, i32) {
+    if facing == "down" { (0, -1, 0) } else if facing == "up" { (0, 1, 0) } else if facing == "north" { (0, 0, -1) }
+    else if facing == "south" { (0, 0, 1) } else if facing == "west" { (-1, 0, 0) } else { (1, 0, 0) }
+}
+
+/// Vanilla `dispenseFrom`: one item of a random filled slot goes into a container or into the air.
+// shortcut: a dispenser throws every item out, buckets, arrows, spawn eggs, flint and steel and the other
+// special ones are not used yet.
+fn World.dispense(mut w: World, at: (i32, i32, i32)) {
+    let kind = w.opens(at)
+    if kind != .Dropper && kind != .Dispenser { return }
+    let key = box_key(at)
+    let slot: u64 = 0
+    let seen: u64 = 0
+    if w.boxes.items.get_view(key) is .Some(stacks) {
+        for i in 0..stacks.len() {
+            if stacks[i].is_empty() { continue }
+            seen += 1
+            if (w.ground.chance() * seen.to_f64()).to_u64() == 0 { slot = i }
+        }
+    }
+    if seen == 0 {
+        w.level_event(at.0, at.1, at.2, EMPTY_EVENT, 0, -1)
+        return
+    }
+    let facing = property(w.data, w.block(at.0, at.1, at.2) ?? 0, "facing")
+    if kind == .Dropper {
+        let parts = w.container_at(beside_named(at, facing))
+        if !parts.is_empty() {
+            if w.move_one(at, slot, parts) {
+                w.contents_changed(parts)
+                w.contents_changed([at])
+            }
+            return
+        }
+    }
+    let one = inventory.Stack.empty()
+    if w.boxes.items.remove(key) is .Some(stacks) {
+        one = stacks[slot].split(1)
+        w.boxes.items.insert(key, move stacks)
+        let _ = w.boxes.changed.insert(key)
+    }
+    let d = toward(facing)
+    let (dx, dy, dz) = (d.0.to_f64(), d.1.to_f64(), d.2.to_f64())
+    let from = (at.0.to_f64() + 0.5 + 0.7 * dx, at.1.to_f64() + 0.5 + 0.7 * dy - (if d.1 == 0 { 0.15625 } else { 0.125 }), at.2.to_f64() + 0.5 + 0.7 * dz)
+    let power = w.ground.chance() * 0.1 + 0.2
+    let spread: f64 = 0.1033365
+    let speed: (f64, f64, f64) = (w.ground.triangle(dx * power, spread), w.ground.triangle(0.2, spread), w.ground.triangle(dz * power, spread))
+    w.drop(one, from, speed, 0)
+    w.level_event(at.0, at.1, at.2, CLICK_EVENT, 0, -1)
+    // the direction, numbered as vanilla does
+    let number: i32 = if d.1 < 0 { 0 } else if d.1 > 0 { 1 } else if d.2 < 0 { 2 } else if d.2 > 0 { 3 } else if d.0 < 0 { 4 } else { 5 }
+    w.level_event(at.0, at.1, at.2, SMOKE_EVENT, number, -1)
+    w.contents_changed([at])
+}
+
+/// Vanilla `moveCollidedEntities`, for items: a block on its way shoves them along.
+fn World.push_items(mut w: World) {
+    if w.pulse.moving.len() == 0 || w.ground.items.is_empty() { return }
+    let moving: Vec<pulse.Moving> = []
+    for key in w.pulse.moving.keys_view() {
+        let m = w.pulse.moving.lookup(key) ?? continue
+        if m.progress != m.last { moving.push(m) }
+    }
+    for m in moving {
+        let axis: u64 = if m.dir < 2 { 1 } else if m.dir < 4 { 2 } else { 0 }
+        let forward: f64 = if (m.dir & 1) == 1 { 1.0 } else { -1.0 }
+        let done = m.progress.to_f64() / 2.0
+        let offset = forward * (if m.extending { done - 1.0 } else { 1.0 - done })
+        let way = if m.extending { forward } else { -forward }
+        let slime = w.data.blocks[w.data.states[m.state.to_u64()].block.to_u64()].name == "slime_block"
+        let at: [f64; 3] = [m.pos.x.to_f64(), m.pos.y.to_f64(), m.pos.z.to_f64()]
+        at[axis] += offset
+        for id in w.data.shape_lists[w.data.states[m.state.to_u64()].collision.to_u64()] {
+            let b = w.data.shapes[id.to_u64()]
+            let low: [f64; 3] = [at[0] + b.min_x, at[1] + b.min_y, at[2] + b.min_z]
+            let high: [f64; 3] = [at[0] + b.max_x, at[1] + b.max_y, at[2] + b.max_z]
+            for i in 0..w.ground.items.len() {
+                let (x, y, z) = (w.ground.items[i].x, w.ground.items[i].y, w.ground.items[i].z)
+                let half = ITEM_SIZE / 2.0
+                let from: [f64; 3] = [x - half, y, z - half]
+                let to: [f64; 3] = [x + half, y + ITEM_SIZE, z + half]
+                let touches = true
+                for k in 0..3u64 { touches = touches && to[k] > low[k] && from[k] < high[k] }
+                if !touches { continue }
+                let depth = if way > 0.0 { high[axis] - from[axis] } else { to[axis] - low[axis] }
+                let shove: [f64; 3] = [0.0, 0.0, 0.0]
+                shove[axis] = way * (std.num.min(depth, 0.5) + 0.01)
+                // the moving block itself is not in the way, only what stands behind the item
+                shove[axis] = w.free(from, to, axis, shove[axis])
+                w.ground.items[i].x += shove[0]
+                w.ground.items[i].y += shove[1]
+                w.ground.items[i].z += shove[2]
+                if slime {
+                    if axis == 0 { w.ground.items[i].vx = way }
+                    if axis == 1 { w.ground.items[i].vy = way }
+                    if axis == 2 { w.ground.items[i].vz = way }
+                }
+                w.ground.items[i].ground = false
+                w.ground.items[i].kept = false
+                let body = w.ground.items[i].moved()
+                w.ground.items[i].news.push(move body)
+                w.touch(chunk_at(x.floor().to_i32(), z.floor().to_i32()))
+            }
+        }
+    }
+}
