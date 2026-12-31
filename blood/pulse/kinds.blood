@@ -21,6 +21,10 @@ struct Info {
     instrument: u16
     /// A mob head: its sound is read from above the note block.
     head: bool
+    /// What a fluid does here, one of the `HOLDS` kinds.
+    holds: u8
+    /// Keeps a fluid from looking past it for the way it runs.
+    stops: bool
 }
 
 fn what_of(name: str) -> What {
@@ -83,13 +87,25 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
     for p in data.properties {
         if p.name == "instrument" { instruments = p.values.clone() }
     }
+    let washed = tagged(data, "minecraft:washed_away_by_fluids")
+    let stops = tagged(data, "minecraft:blocks_fluid_flow")
     let out: Vec<Info> = []
     for block in data.blocks {
         let instrument: u16 = 0
         for i in 0..instruments.len() {
             if instruments[i] == block.instrument { instrument = i.to_u16() }
         }
+        let holds = match block.name {
+            "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass" => WATER_PLANT,
+            "bubble_column" => BUBBLES,
+            _ => {
+                if waterloggable(data, block) { WATERLOGGABLE }
+                else if washed.contains(block.name) { WASHED_AWAY }
+                else { HOLDS_NOTHING }
+            },
+        }
         out.push(Info {
+            holds, stops: stops.contains(block.name),
             what: what_of(block.name),
             reaction: block.piston,
             unbreakable: block.hardness < 0.0,
@@ -101,9 +117,33 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
     out
 }
 
+fn liquid_named(data: bloodmoon_data.Data, name: str) -> u64 {
+    let found = block_named(data, name)
+    if found == 0 { std.u64.MAX } else { found }
+}
+
 fn block_named(data: bloodmoon_data.Data, name: str) -> u64 {
     for i in 0..data.blocks.len() {
         if data.blocks[i].name == name { return i }
     }
     0
+}
+
+/// The blocks of a block tag, by name.
+fn tagged(data: bloodmoon_data.Data, tag: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for t in data.tags {
+        if t.registry != "block" || t.name != tag { continue }
+        for id in t.ids {
+            if id.to_u64() < data.blocks.len() { let _ = out.insert(data.blocks[id.to_u64()].name.clone()) }
+        }
+    }
+    out
+}
+
+fn waterloggable(data: bloodmoon_data.Data, block: view bloodmoon_data.Block) -> bool {
+    for p in block.properties {
+        if data.properties[p.to_u64()].name == "waterlogged" { return true }
+    }
+    false
 }

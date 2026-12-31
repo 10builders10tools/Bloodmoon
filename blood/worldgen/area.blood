@@ -283,7 +283,14 @@ fn Palette.value(p: Palette, state: u16, property: str) -> str {
 
 /// One block that decorating a chunk changes.
 @derive(Copy)
-pub struct Write { pub x: i32, pub y: i32, pub z: i32, pub state: u16 }
+pub struct Write {
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    pub state: u16
+    /// A spring: its fluid gets a tick when the chunk loads.
+    pub flows: bool
+}
 
 struct Area {
     start_x: i32
@@ -384,7 +391,7 @@ fn Area.set(mut a: Area, p: Palette, x: i32, y: i32, z: i32, state: u16) {
         return
     }
     a.blocks[at] = state
-    a.writes.push(Write { x, y, z, state })
+    a.writes.push(Write { x, y, z, state, flows: false })
     for map in 0..4u64 {
         let bit = 1u8 << map.to_u32().to_u8()
         if (p.heights[state.to_u64()] & bit) != 0 {

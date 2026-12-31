@@ -151,7 +151,7 @@ test "ticks of one game tick run by priority, then in the order asked for" {
         b.engine.schedule(at(4, 1, 0), torch, 1, EXTREMELY_HIGH)
         // a second request for the same block changes nothing
         b.engine.schedule(at(1, 1, 0), torch, 5, EXTREMELY_HIGH)
-        let list = b.engine.ticks.lookup(1) ?? []
+        let list = b.engine.blocks.ticks.lookup(1) ?? []
         assert list.len() == 4 && b.engine.has_tick(at(1, 1, 0), torch)
         // unlit torches light up as their ticks run, so the writes show the order
         let unlit = b.engine.rules.with_bool(b.of("redstone_torch"), placing.P_LIT, false)
@@ -723,5 +723,110 @@ test "a wire network, a clock, repeaters and zero tick pistons keep their states
             assert repeaters(turns)?.hash() == golden[t][2]
             assert zero_tick_pistons(turns)?.hash() == golden[t][3]
         }
+    }
+}
+
+priv fn Bed.amount(b: Bed, p: placing.Pos) -> u8 { b.engine.fluid(b.get(p)).amount }
+
+priv fn Bed.fill(mut b: Bed, y: i32, reach: i32) {
+    for x in -reach..reach + 1 {
+        for z in -reach..reach + 1 { b.lay(at(x, y, z), "stone") }
+    }
+}
+
+test "water runs seven blocks, washes a torch away and dries without its source" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 3), "torch")
+        b.lay(at(0, 1, 0), "water")
+        b.run(60)
+        assert b.amount(at(7, 1, 0)) == 1 && b.amount(at(8, 1, 0)) == 0 && b.amount(at(3, 1, 4)) == 1
+        assert b.is(at(0, 1, 3), "water") && b.amount(at(0, 1, 3)) == 5
+        b.clear(at(0, 1, 0))
+        b.run(100)
+        assert b.amount(at(1, 1, 0)) == 0 && b.amount(at(7, 1, 0)) == 0
+    }
+}
+
+test "water turns to the hole it can reach and falls down it" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.fill(3, 8)
+        b.clear(at(3, 3, 0))
+        b.lay(at(0, 4, 0), "water")
+        b.run(40)
+        // only toward the hole, not the other way
+        assert b.amount(at(1, 4, 0)) == 7 && b.amount(at(-1, 4, 0)) == 0 && b.amount(at(0, 4, 1)) == 0
+        assert b.engine.fluid(b.get(at(3, 3, 0))).falling && b.engine.fluid(b.get(at(3, 1, 0))).falling
+    }
+}
+
+test "two sources make a third and lava hardens where water meets it" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "water")
+        b.lay(at(2, 1, 0), "water")
+        b.run(10)
+        assert b.engine.fluid(b.get(at(1, 1, 0))).source
+        b.lay(at(20, 1, 0), "lava")
+        b.lay(at(21, 1, 0), "water")
+        b.run(10)
+        assert b.is(at(20, 1, 0), "obsidian")
+        b.lay(at(30, 1, 0), "lava")
+        b.run(40)
+        assert b.amount(at(31, 1, 0)) == 6 && b.amount(at(34, 1, 0)) == 0
+        b.lay(at(33, 1, 0), "water")
+        b.run(60)
+        assert b.is(at(31, 1, 0), "cobblestone") || b.is(at(32, 1, 0), "cobblestone")
+        // from above it turns a pool to stone
+        b.lay(at(40, 1, 0), "water")
+        b.lay(at(40, 2, 0), "lava")
+        b.run(40)
+        assert b.is(at(40, 1, 0), "stone")
+    }
+}
+
+test "buckets fill and empty, and a slab holds water but flowing water does not enter it" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "oak_slab")
+        b.lay(at(-1, 1, 0), "water")
+        b.run(20)
+        assert !b.engine.rules.flag(b.get(at(0, 1, 0)), bloodmoon_data.FLAG_WATERLOGGED)
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        assert b.engine.pour(flat, at(0, 1, 0), placing.UP, false, false)
+        b.apply()
+        assert b.engine.rules.flag(b.get(at(0, 1, 0)), bloodmoon_data.FLAG_WATERLOGGED)
+        b.run(10)
+        // the waterlogged slab feeds its other side
+        assert b.amount(at(1, 1, 0)) == 7
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        let taken = b.engine.scoop(flat, at(0, 1, 0))
+        b.apply()
+        assert taken is .Some(false) && !b.engine.rules.flag(b.get(at(0, 1, 0)), bloodmoon_data.FLAG_WATERLOGGED)
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        let flowing = b.engine.scoop(flat, at(-2, 1, 0))
+        assert flowing is .None
+    }
+}
+
+test "a pending fluid tick survives saving, and water at the edge waits for its chunk" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(5, 1, 8), "water")
+        let saved = b.engine.saved_ticks()
+        assert saved.len() == 1 && saved[0].fluid && saved[0].delay == 5
+        let chunks: Set<(i32, i32)> = Set.new()
+        let _ = chunks.insert((0, 0))
+        b.engine.unload(chunks)
+        assert b.engine.saved_ticks().is_empty()
+        b.engine.restore_tick(saved[0])
+        let _ = b.gone.insert(chunk_key(16, 8))
+        b.run(60)
+        // five blocks from the unloaded chunk the ticks wait
+        assert b.amount(at(11, 1, 8)) == 2 && b.amount(at(12, 1, 8)) == 0 && !b.engine.saved_ticks().is_empty()
+        let _ = b.gone.remove(chunk_key(16, 8))
+        b.run(20)
+        assert b.amount(at(12, 1, 8)) == 1 && b.engine.saved_ticks().is_empty()
     }
 }

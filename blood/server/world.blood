@@ -14,6 +14,7 @@ const MIN_Y: i32 = -64
 const MAX_Y: i32 = 319
 const BREAK_EVENT: i32 = 2001
 const BURNOUT_EVENT: i32 = 1502
+const FIZZ_EVENT: i32 = 1501
 
 struct Column {
     at: (i64, i64),
@@ -150,11 +151,12 @@ fn World.settle(mut w: World) {
             },
             .Broke { x, y, z, state } => w.show_break(x, y, z, state, -1),
             .Burnout { x, y, z } => w.level_event(x, y, z, BURNOUT_EVENT, 0, -1),
+            .Fizz { x, y, z } => w.level_event(x, y, z, FIZZ_EVENT, 0, -1),
         }
     }
 }
 
-/// One game tick of redstone, in vanilla's order. `players` press plates and tripwire.
+/// One game tick of redstone and fluids, in vanilla's order. `players` press plates and tripwire.
 pub fn World.advance(mut w: World, players: Vec<Pose>) {
     w.pulse.scheduled_ticks(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
     w.settle()

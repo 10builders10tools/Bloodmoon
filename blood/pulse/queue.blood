@@ -1,0 +1,67 @@
+/// Vanilla `LevelTicks`: blocks and fluids each have one.
+namespace pulse
+
+@derive(Copy)
+struct Tick {
+    pos: placing.Pos
+    /// Block id, or `WATER` or `LAVA` in the fluids' queue.
+    block: u64
+    priority: i32
+}
+
+struct Queue {
+    /// By the tick they are due.
+    ticks: Map<u64, Vec<Tick>>
+    /// Position and block of every tick still to come.
+    scheduled: Set<(u64, u64)>
+    /// Position and block of the ticks due now and not yet run.
+    due: Set<(u64, u64)>
+    /// The last game time whose ticks ran.
+    ran: u64
+}
+
+fn Queue.new() -> Queue { Queue { ticks: Map.new(), scheduled: Set.new(), due: Set.new(), ran: 0 } }
+
+/// One tick for a position and block, however often it is asked for. False when it has one.
+fn Queue.add(mut q: Queue, p: placing.Pos, block: u64, at: u64, priority: i32) -> bool {
+    if !q.scheduled.insert((placing.key(p), block)) { return false }
+    let list = q.ticks.remove(at) ?? []
+    list.push(Tick { pos: p, block, priority })
+    q.ticks.insert(at, move list)
+    true
+}
+
+/// Everything due at `time`, in the order it runs.
+fn Queue.collect(mut q: Queue, time: u64) -> Vec<Tick> {
+    let waiting: Vec<Tick> = []
+    for at in q.ran + 1..time + 1 {
+        if q.ticks.remove(at) is .Some(list) {
+            for t in list { waiting.push(t) }
+        }
+    }
+    q.ran = time
+    let out: Vec<Tick> = []
+    // priorities run from -3 to 3, in the order they were asked for within one
+    for offset in 0..7 {
+        let priority = offset.to_i64().to_i32() - 3
+        for t in waiting {
+            if t.priority == priority { out.push(t) }
+        }
+    }
+    out
+}
+
+/// Ticks that could not run wait for the next game tick, ahead of what is already there.
+fn Queue.put_off(mut q: Queue, time: u64, move later: Vec<Tick>) {
+    if later.is_empty() { return }
+    for t in q.ticks.remove(time + 1) ?? [] { later.push(t) }
+    q.ticks.insert(time + 1, move later)
+}
+
+/// Marks the ticks about to run: no longer scheduled, but still due.
+fn Queue.start(mut q: Queue, batch: Vec<Tick>) {
+    for t in batch {
+        let _ = q.scheduled.remove((placing.key(t.pos), t.block))
+        let _ = q.due.insert((placing.key(t.pos), t.block))
+    }
+}

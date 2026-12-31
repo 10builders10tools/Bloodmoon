@@ -126,7 +126,8 @@ fn StateNames.encode(s: StateNames, chunk: SavedChunk) -> Vec<u8> fails { marrow
         marrow.Field { name: "Status", tag: .Str("minecraft:full") },
         marrow.Field { name: "block_entities", tag: .List(chunk.boxes.clone()) },
         marrow.Field { name: GROUND, tag: .List(chunk.ground.clone()) },
-        marrow.Field { name: "block_ticks", tag: .List(chunk.ticks.clone()) },
+        marrow.Field { name: "block_ticks", tag: .List(ticks_of(chunk.ticks, false)) },
+        marrow.Field { name: "fluid_ticks", tag: .List(ticks_of(chunk.ticks, true)) },
     ]
     marrow.encode_chunk(marrow.Chunk { root, sections })?
 }
@@ -148,7 +149,7 @@ fn StateNames.decode(s: StateNames, at: (i64, i64), data: Vec<u8>) -> SavedChunk
         seen += 1
     }
     if seen != SECTIONS { fail Bad { why: "it is not complete" } }
-    SavedChunk { at, blocks, boxes: chunk.list("block_entities"), ticks: chunk.list("block_ticks"), ground: chunk.list(GROUND) }
+    SavedChunk { at, blocks, boxes: chunk.list("block_entities"), ticks: all_ticks(chunk), ground: chunk.list(GROUND) }
 }
 
 pub struct Store {
@@ -414,4 +415,19 @@ pub fn world_seed(dir: str, wanted: Option<u64>) -> worldgen.Seed needs { std.sy
     let made = try { read_seed(file)? } catch { _ => fail Bad { why: "level.dat could not be encoded" } }
     std.sys.Fs.write_durable(path, file, .Stable)?
     made
+}
+
+/// The block ticks or the fluid ticks of a chunk.
+fn ticks_of(ticks: Vec<marrow.Tag>, fluid: bool) -> Vec<marrow.Tag> {
+    let out: Vec<marrow.Tag> = []
+    for t in ticks {
+        if is_fluid_tick(t) == fluid { out.push(t.clone()) }
+    }
+    out
+}
+
+fn all_ticks(chunk: marrow.Chunk) -> Vec<marrow.Tag> {
+    let out = chunk.list("block_ticks")
+    for t in chunk.list("fluid_ticks") { out.push(t.clone()) }
+    out
 }

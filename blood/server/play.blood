@@ -33,6 +33,7 @@ pub enum Action {
     Place { hand: i32, position: i64, face: i32, cursor: [f32; 3], pose: Pose },
     Hold { slot: u64 },
     Creative { slot: u64, item: vascular.Slot },
+    Use { hand: i32, pose: Pose },
     Pick { position: i64 },
     Click { click: vascular.ContainerClick },
     Close { window: i32 },
@@ -52,8 +53,14 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             acknowledge(mut c, p.sequence)?
             Action.Place { hand: p.hand, position: p.position, face: p.face, cursor: [p.cursor_x, p.cursor_y, p.cursor_z], pose: c.pose.clone() }
         } else if id == vascular.ID_IN_PLAY_USE_ITEM {
-            acknowledge(mut c, vascular.UseItem.get(mut r)?.sequence)?
-            return true
+            let p = vascular.UseItem.get(mut r)?
+            acknowledge(mut c, p.sequence)?
+            let pose = c.pose.clone()
+            if p.yaw.is_finite() && p.pitch.is_finite() {
+                pose.yaw = p.yaw
+                pose.pitch = p.pitch
+            }
+            Action.Use { hand: p.hand, pose }
         } else if id == vascular.ID_IN_PLAY_SET_CARRIED_ITEM {
             let slot = vascular.CarriedItem.get(mut r)?.slot
             if slot < 0 || slot > 8 { fail Bad { why: "bad hotbar slot" } }
@@ -260,6 +267,7 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 place(mut c, mut w, hand, unpack_position(position), face, cursor, players)
                 c.pose = now
             },
+            .Use { hand, pose } => use_bucket(mut c, mut w, hand, pose),
             .Hold { slot } => c.bag.select(slot),
             .Creative { slot, item } => {
                 let .Some(stack) = w.items.from_wire(item) else { continue }

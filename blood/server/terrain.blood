@@ -273,6 +273,24 @@ fn finished(at: (i64, i64), known: Known) -> Vec<u16> {
     out
 }
 
+/// Vanilla's springs start to run as soon as their chunk is there.
+fn spring_ticks(at: (i64, i64), known: Known) -> Vec<marrow.Tag> {
+    let out: Vec<marrow.Tag> = []
+    for dx in -1i64..2 {
+        for dz in -1i64..2 {
+            let .Some(writes) = known.writes.get_view(chunk_key((at.0 + dx, at.1 + dz))) else { continue }
+            for w in writes {
+                if !w.flows || chunk_at(w.x, w.z) != at { continue }
+                // the tick only runs if this fluid is still there, so naming both does no harm
+                for id in ["minecraft:water", "minecraft:lava"] {
+                    out.push(marrow.Tick { x: w.x, y: w.y, z: w.z, delay: 0, priority: 0, id: id.clone() }.to_tag())
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `saved` takes the place of the generated blocks.
 fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view SavedChunk>) -> Made {
     let biomes: Vec<u16> = Vec.with_capacity(COLUMN_CELLS)
@@ -280,6 +298,7 @@ fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view
     let boxes: Vec<marrow.Tag> = []
     let ground: Vec<marrow.Tag> = []
     let ticks: Vec<marrow.Tag> = []
+    if saved.is_none() { ticks = spring_ticks(at, known) }
     let blocks = if saved is .Some(s) {
         boxes = s.boxes.clone()
         ticks = s.ticks.clone()

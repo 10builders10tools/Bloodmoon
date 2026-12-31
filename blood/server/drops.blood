@@ -15,7 +15,9 @@ const WATER_DRAG: f64 = 0.99
 const FLOAT_DEPTH: f64 = 0.1
 const FLOAT_SPEED: f64 = 0.06
 const FLOAT_LIFT: f64 = 0.0005
-const SOURCE_HEIGHT: f64 = 0.8888889
+const WATER_PUSH: f64 = 0.014
+const LAVA_PUSH: f64 = 0.0023333333333333335
+const WEAKEST_PUSH: f64 = 0.0045
 /// Ticks until an item is gone, and until it can be picked up.
 const LIFETIME: i32 = 6000
 const PICKUP_DELAY: i32 = 10
@@ -166,12 +168,26 @@ fn World.free(w: World, low: [f64; 3], high: [f64; 3], axis: u64, step: f64) -> 
     out
 }
 
-/// One tick of falling and sliding. Like vanilla, but water and lava do not flow yet.
+/// One tick of falling, floating and sliding, as vanilla.
 fn World.move_item(w: World, mut one: Item) {
     let cell = (one.x.floor().to_i32(), one.y.floor().to_i32(), one.z.floor().to_i32())
-    let state = w.block(cell.0, cell.1, cell.2) ?? 0
-    let wet = w.has_flag(state, bloodmoon_data.FLAG_LIQUID | bloodmoon_data.FLAG_WATERLOGGED)
-    let deep = wet && (w.has_flag(w.block(cell.0, cell.1 + 1, cell.2) ?? 0, bloodmoon_data.FLAG_LIQUID) || cell.1.to_f64() + SOURCE_HEIGHT - one.y > FLOAT_DEPTH)
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    let deep = false
+    if w.pulse.flow(seen, placing.Pos { x: cell.0, y: cell.1, z: cell.2 }) is .Some((fx, fy, fz, height, lava)) {
+        let depth = cell.1.to_f64() + height - one.y
+        if depth > 0.0 {
+            deep = depth > FLOAT_DEPTH
+            let scale = (if lava { LAVA_PUSH } else { WATER_PUSH }) * std.num.min(depth / 0.4, 1.0)
+            let (px, pz) = (fx * scale, fz * scale)
+            // a current too weak to notice still moves a resting item a little
+            let weak = std.f64.abs(one.vx) < 0.003 && std.f64.abs(one.vz) < 0.003 && std.f64.sqrt(px * px + pz * pz) < WEAKEST_PUSH
+            let n = std.f64.sqrt(px * px + pz * pz)
+            let grow = if weak && n > 0.0 { WEAKEST_PUSH / n } else { 1.0 }
+            one.vx += px * grow
+            one.vy += fy * scale * grow
+            one.vz += pz * grow
+        }
+    }
     if deep {
         one.vx = one.vx * WATER_DRAG
         one.vz = one.vz * WATER_DRAG

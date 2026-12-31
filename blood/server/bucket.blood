@@ -1,0 +1,105 @@
+/// Buckets: the client only says "use", so the server finds what the player looks at.
+namespace server
+
+const PI: f64 = 3.14159265358979
+/// Vanilla's block reach in creative.
+const LOOK_REACH: f64 = 5.0
+
+/// The first block along the view with the face it is entered by. Liquids are looked through,
+/// unless `sources` asks for still ones.
+fn World.looked_at(w: World, pose: Pose, sources: bool) -> Option<(placing.Pos, u8)> {
+    let (yaw, pitch) = (pose.yaw.to_f64() * PI / 180.0, pose.pitch.to_f64() * PI / 180.0)
+    let from: [f64; 3] = [pose.x, pose.y + (if pose.sneaking { SNEAKING_EYES } else { EYES }), pose.z]
+    let dir: [f64; 3] = [-std.f64.sin(yaw) * std.f64.cos(pitch), -std.f64.sin(pitch), std.f64.cos(yaw) * std.f64.cos(pitch)]
+    let step: f64 = 0.05
+    let distance: f64 = 0.0
+    let last: (i32, i32, i32) = (std.i32.MAX, 0, 0)
+    // shortcut: walks in small steps and may clip a corner, walk cell by cell if it matters.
+    while distance <= LOOK_REACH {
+        let cell = ((from[0] + dir[0] * distance).floor().to_i32(), (from[1] + dir[1] * distance).floor().to_i32(), (from[2] + dir[2] * distance).floor().to_i32())
+        distance += step
+        if cell == last { continue }
+        last = cell
+        let .Some(state) = w.block(cell.0, cell.1, cell.2) else { continue }
+        let at = placing.Pos { x: cell.0, y: cell.1, z: cell.2 }
+        let block = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()]
+        let still = sources && (block.name == "water" || block.name == "lava") && state == block.first_state
+        let low: [f64; 3] = [cell.0.to_f64(), cell.1.to_f64(), cell.2.to_f64()]
+        let best: f64 = LOOK_REACH + 1.0
+        let face: u8 = 0
+        let boxes: Vec<bloodmoon_data.Box3> = []
+        if still { boxes.push(bloodmoon_data.Box3 { min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 1.0, max_y: 1.0, max_z: 1.0 }) }
+        for id in w.data.shape_lists[w.data.states[state.to_u64()].outline.to_u64()] { boxes.push(w.data.shapes[id.to_u64()]) }
+        for b in boxes {
+            if enters(from, dir, low, b) is .Some(hit) {
+                if hit.0 < best {
+                    best = hit.0
+                    face = hit.1
+                }
+            }
+        }
+        if best <= LOOK_REACH { return .Some((at, face)) }
+    }
+    .None
+}
+
+/// How far along the ray it enters the box of the block at `low`, and through which face.
+fn enters(from: [f64; 3], dir: [f64; 3], low: [f64; 3], b: bloodmoon_data.Box3) -> Option<(f64, u8)> {
+    let near: [f64; 3] = [low[0] + b.min_x, low[1] + b.min_y, low[2] + b.min_z]
+    let far: [f64; 3] = [low[0] + b.max_x, low[1] + b.max_y, low[2] + b.max_z]
+    let first: f64 = 0.0
+    let last: f64 = 1000000.0
+    let face: u8 = 1
+    for i in 0..3u64 {
+        if std.f64.abs(dir[i]) < 0.000000001 {
+            if from[i] < near[i] || from[i] > far[i] { return .None }
+            continue
+        }
+        let a = (near[i] - from[i]) / dir[i]
+        let c = (far[i] - from[i]) / dir[i]
+        let enter = std.num.min(a, c)
+        if enter > first {
+            first = enter
+            // down, up, north, south, west, east
+            let sides: [u8; 3] = [4, 0, 2]
+            face = sides[i] + (if dir[i] < 0.0 { 1 } else { 0 })
+        }
+        last = std.num.min(last, std.num.max(a, c))
+    }
+    if first > last { .None } else { .Some((first, face)) }
+}
+
+/// A click with a bucket in the hand.
+fn use_bucket(mut c: Conn, mut w: World, hand: i32, pose: Pose) {
+    if hand < 0 || hand > 1 { return }
+    let item = c.bag.held(hand).item
+    if item >= w.data.items.len() { return }
+    let name = w.data.items[item].name.clone()
+    if name != "bucket" && name != "water_bucket" && name != "lava_bucket" { return }
+    let .Some((at, face)) = w.looked_at(pose, name == "bucket") else { return }
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    if name == "bucket" {
+        let taken = w.pulse.scoop(seen, at)
+        if taken is .Some(lava) { w.give_once(mut c, if lava { "lava_bucket" } else { "water_bucket" }) }
+    } else {
+        // shortcut: creative keeps the full bucket, survival has to swap it for an empty one.
+        let _ = w.pulse.pour(seen, at, face, name == "lava_bucket", pose.sneaking)
+    }
+    w.settle()
+    // the client guesses on its own, so it hears how both blocks really are
+    let p = (at.x, at.y, at.z)
+    correct(mut c, w, p)
+    correct(mut c, w, beside(p, face.to_i32()))
+}
+
+/// Vanilla creative: a filled bucket is added unless the player already has one.
+fn World.give_once(w: World, mut c: Conn, name: str) {
+    for i in 0..w.data.items.len() {
+        if w.data.items[i].name != name { continue }
+        for s in c.bag.menus[0].stacks {
+            if !s.is_empty() && s.item == i { return }
+        }
+        let stack = inventory.Stack.of(i, 1)
+        c.bag.menus[c.bag.top()].give(mut stack, w.items.menus)
+    }
+}

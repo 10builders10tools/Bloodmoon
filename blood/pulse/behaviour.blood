@@ -3,6 +3,10 @@ namespace pulse
 
 /// Something next to `p` changed, told by a block of kind `source`.
 fn Engine.on_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, source: u64) {
+    if e.is_liquid(state) {
+        e.liquid_update(l, p, state)
+        return
+    }
     match e.what(state) {
         .Wire => e.wire_neighbor(l, p, state),
         .Repeater => if e.gate_supported(l, p) { e.repeater_neighbor(l, p, state) } else { e.gate_dropped(l, p, state) },
@@ -25,6 +29,8 @@ fn Engine.on_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, stat
 
 /// Vanilla `updateShape`: what the block becomes after its neighbour in `dir` became `neighbor`.
 fn Engine.shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, dir: u8, neighbor: u16) -> u16 {
+    e.fluid_shape(p, state, neighbor)
+    if e.is_liquid(state) { return state }
     match e.what(state) {
         // rails follow their neighbours in neighbour updates, not shape updates
         .Rail | .PoweredRail | .DetectorRail => state,
@@ -39,6 +45,10 @@ fn Engine.shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16
 }
 
 fn Engine.on_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, old: u16, moved: bool) {
+    if e.is_liquid(state) {
+        e.liquid_update(l, p, state)
+        return
+    }
     match e.what(state) {
         .Wire => e.wire_placed(l, p, state, old),
         .Repeater | .Comparator => e.gate_front(l, p, state),
