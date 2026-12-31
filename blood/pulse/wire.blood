@@ -1,0 +1,134 @@
+/// Redstone dust.
+namespace pulse
+
+fn Engine.wire_side(e: Engine, state: u16, dir: u8) -> bool {
+    e.rules.get(state, dir.to_u64()) != placing.V_NONE
+}
+
+fn Engine.wire_supported<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    let below = e.get(l, p.to(placing.DOWN))
+    e.rules.sturdy(below, placing.UP) || e.what(below) == .Hopper
+}
+
+fn Engine.wire_shaped<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> u16 {
+    e.rules.wire_sides(e.look(l), p, state)
+}
+
+fn Engine.wire_signal<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, dir: u8) -> u8 {
+    let power = e.power_of(state)
+    if power == 0 || dir == placing.DOWN { return 0 }
+    if dir == placing.UP { return power }
+    let toward = placing.opposite(dir)
+    if e.wire_side(e.wire_shaped(l, p, state), toward) { power } else { 0 }
+}
+
+fn Engine.wire_power_at<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> u8 {
+    let state = e.get(l, p)
+    if e.what(state) == .Wire { e.power_of(state) } else { 0 }
+}
+
+fn Engine.wire_target<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> u8 {
+    let block = e.best_signal(l, p, false)
+    if block >= 15 { return block }
+    let wire: u8 = 0
+    let covered = e.solid(e.get(l, p.to(placing.UP)))
+    for d in [placing.NORTH, placing.SOUTH, placing.WEST, placing.EAST] {
+        let side = p.to(d)
+        let solid = e.solid(e.get(l, side))
+        wire = std.num.max(wire, e.wire_power_at(l, side))
+        if solid && !covered {
+            wire = std.num.max(wire, e.wire_power_at(l, side.to(placing.UP)))
+        } else if !solid {
+            wire = std.num.max(wire, e.wire_power_at(l, side.to(placing.DOWN)))
+        }
+    }
+    std.num.max(block, if wire == 0 { 0u8 } else { wire - 1 })
+}
+
+fn Engine.wire_update_power<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let target = e.wire_target(l, p)
+    if e.power_of(state) == target { return }
+    if e.get(l, p) == state {
+        let _ = e.set(l, p, e.rules.with(state, placing.P_POWER, target), UPDATE_CLIENTS)
+    }
+    let around: Vec<placing.Pos> = [p]
+    for d in 0..6 { around.push(p.to(d.to_u8())) }
+    for q in java_order(around) { e.update_neighbors(l, q, e.wire) }
+}
+
+fn Engine.wire_updates_around<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    for d in 0..6 { e.update_neighbors(l, p.to(d.to_u8()), e.wire) }
+}
+
+fn Engine.wire_corner<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    if e.what(e.get(l, p)) != .Wire { return }
+    e.update_neighbors(l, p, e.wire)
+    e.wire_updates_around(l, p)
+}
+
+fn Engine.wire_neighboring<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
+    let sides: [u8; 4] = [placing.NORTH, placing.EAST, placing.SOUTH, placing.WEST]
+    for d in sides { e.wire_corner(l, p.to(d)) }
+    for d in sides {
+        let side = p.to(d)
+        e.wire_corner(l, side.to(if e.solid(e.get(l, side)) { placing.UP } else { placing.DOWN }))
+    }
+}
+
+fn Engine.wire_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, old: u16) {
+    if e.rules.block(old) == e.rules.block(state) { return }
+    e.wire_update_power(l, p, state)
+    e.update_neighbors(l, p.to(placing.UP), e.wire)
+    e.update_neighbors(l, p.to(placing.DOWN), e.wire)
+    e.wire_neighboring(l, p)
+}
+
+fn Engine.wire_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: u16) {
+    e.wire_updates_around(l, p)
+    e.wire_update_power(l, p, old)
+    e.wire_neighboring(l, p)
+}
+
+fn Engine.wire_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if e.wire_supported(l, p) {
+        e.wire_update_power(l, p, state)
+    } else {
+        e.remove(l, p, false)
+    }
+}
+
+/// Dust one step up or down from a connected side hears of this wire too.
+fn Engine.wire_indirect<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, flags: u16, limit: u16) {
+    for d in [placing.NORTH, placing.EAST, placing.SOUTH, placing.WEST] {
+        let side = p.to(d)
+        if !e.wire_side(state, d) || e.what(e.get(l, side)) == .Wire { continue }
+        for v in [placing.DOWN, placing.UP] {
+            let at = side.to(v)
+            if e.what(e.get(l, at)) != .Wire { continue }
+            let neighbor = e.get(l, at.to(placing.opposite(d)))
+            e.add(l, Update.Shape { pos: at, dir: placing.opposite(d), neighbor, flags, limit })
+        }
+    }
+}
+
+/// A click switches lone dust between a dot and a cross.
+fn Engine.wire_use<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
+    let sides: [u8; 4] = [placing.NORTH, placing.EAST, placing.SOUTH, placing.WEST]
+    let count: u64 = 0
+    for d in sides {
+        if e.wire_side(state, d) { count += 1 }
+    }
+    if count != 0 && count != 4 { return false }
+    let fresh = state
+    for d in sides { fresh = e.rules.with(fresh, d.to_u64(), if count == 4 { placing.V_NONE } else { placing.V_SIDE }) }
+    let next = e.wire_shaped(l, p, fresh)
+    if next == state { return false }
+    let _ = e.set(l, p, next, UPDATE_ALL)
+    for d in sides {
+        let side = p.to(d)
+        if e.wire_side(state, d) != e.wire_side(next, d) && e.solid(e.get(l, side)) {
+            e.update_neighbors_except(l, side, e.wire, placing.opposite(d))
+        }
+    }
+    true
+}

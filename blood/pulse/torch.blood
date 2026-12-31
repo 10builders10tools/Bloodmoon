@@ -1,0 +1,57 @@
+/// Redstone torches and their burnout.
+namespace pulse
+
+const TOGGLE_MEMORY: u64 = 60
+const MAX_TOGGLES: u64 = 8
+const RESTART_DELAY: u64 = 160
+const TORCH_DELAY: u64 = 2
+
+@derive(Copy)
+struct Toggle {
+    at: u64
+    when: u64
+}
+
+fn Engine.torch_signaled<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
+    let side = if e.what(state) == .WallTorch { placing.opposite(e.rules.facing(state)) } else { placing.DOWN }
+    e.signal(l, p.to(side), side, true) > 0
+}
+
+fn Engine.toggled_too_often(mut e: Engine, p: placing.Pos, add: bool) -> bool {
+    let at = placing.key(p)
+    if add { e.toggles.push(Toggle { at, when: e.time }) }
+    let count: u64 = 0
+    for t in e.toggles {
+        if t.at == at { count += 1 }
+    }
+    count >= MAX_TOGGLES
+}
+
+fn Engine.torch_updates<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, block: u64) {
+    for d in 0..6 { e.update_neighbors(l, p.to(d.to_u8()), block) }
+}
+
+fn Engine.torch_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let block = e.rules.block(state)
+    if e.rules.is(state, placing.P_LIT) == e.torch_signaled(l, p, state) && !e.will_tick(p, block) {
+        e.schedule(p, block, TORCH_DELAY, NORMAL)
+    }
+}
+
+fn Engine.torch_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let signaled = e.torch_signaled(l, p, state)
+    let old: u64 = 0
+    while old < e.toggles.len() && e.time - e.toggles[old].when > TOGGLE_MEMORY { old += 1 }
+    if old > 0 { e.toggles = e.toggles.slice(old, e.toggles.len()) }
+    if e.rules.is(state, placing.P_LIT) {
+        if signaled {
+            let _ = e.set(l, p, e.rules.with_bool(state, placing.P_LIT, false), UPDATE_ALL)
+            if e.toggled_too_often(p, true) {
+                e.out.push(Out.Burnout { x: p.x, y: p.y, z: p.z })
+                e.schedule(p, e.rules.block(e.get(l, p)), RESTART_DELAY, NORMAL)
+            }
+        }
+    } else if !signaled && !e.toggled_too_often(p, false) {
+        let _ = e.set(l, p, e.rules.with_bool(state, placing.P_LIT, true), UPDATE_ALL)
+    }
+}

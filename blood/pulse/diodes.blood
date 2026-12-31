@@ -1,0 +1,196 @@
+/// Repeater and comparator.
+namespace pulse
+
+// Vanilla `TickPriority`.
+const EXTREMELY_HIGH: i32 = -3
+const VERY_HIGH: i32 = -2
+const HIGH: i32 = -1
+const NORMAL: i32 = 0
+
+fn Engine.gate_supported<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    e.rules.sturdy(e.get(l, p.to(placing.DOWN)), placing.UP)
+}
+
+fn Engine.is_diode(e: Engine, state: u16) -> bool {
+    let what = e.what(state)
+    what == .Repeater || what == .Comparator
+}
+
+fn Engine.input_signal<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> u8 {
+    let facing = e.rules.facing(state)
+    let source = p.to(facing)
+    let level = e.signal(l, source, facing, true)
+    if level >= 15 { return level }
+    std.num.max(level, e.wire_power_at(l, source))
+}
+
+/// Vanilla `getControlInputSignal`.
+fn Engine.control_signal<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, dir: u8, diodes_only: bool) -> u8 {
+    let from = p.to(dir)
+    let state = e.get(l, from)
+    if diodes_only {
+        return if e.is_diode(state) { e.direct(l, from, state, dir, true) } else { 0 }
+    }
+    match e.what(state) {
+        .RedstoneBlock => 15,
+        .Wire => e.power_of(state),
+        _ => if e.emits(state, dir) { e.direct(l, from, state, dir, true) } else { 0 },
+    }
+}
+
+fn Engine.side_signal<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> u8 {
+    let facing = e.rules.facing(state)
+    let diodes_only = e.what(state) == .Repeater
+    std.num.max(
+        e.control_signal(l, p, placing.clockwise(facing), diodes_only),
+        e.control_signal(l, p, placing.counter_clockwise(facing), diodes_only),
+    )
+}
+
+/// The gate in front does not face back at this one.
+fn Engine.prioritized<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
+    let facing = e.rules.facing(state)
+    let front = e.get(l, p.to(placing.opposite(facing)))
+    e.is_diode(front) && e.rules.facing(front) != placing.opposite(facing)
+}
+
+fn Engine.locked<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
+    e.side_signal(l, p, state) > 0
+}
+
+fn Engine.delay(e: Engine, state: u16) -> u64 { (e.rules.get(state, placing.P_DELAY).to_u64()) * 2 }
+
+fn Engine.repeater_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if e.locked(l, p, state) { return }
+    let block = e.rules.block(state)
+    let on = e.powered(state)
+    if on != (e.input_signal(l, p, state) > 0) && !e.will_tick(p, block) {
+        let priority = if e.prioritized(l, p, state) { EXTREMELY_HIGH } else if on { VERY_HIGH } else { HIGH }
+        e.schedule(p, block, e.delay(state), priority)
+    }
+}
+
+// The neighbours in front hear of it through `on_placed`.
+fn Engine.repeater_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    if e.locked(l, p, state) { return }
+    let on = e.powered(state)
+    let should = e.input_signal(l, p, state) > 0
+    if on && !should {
+        let _ = e.set(l, p, e.rules.with_bool(state, placing.P_POWERED, false), UPDATE_CLIENTS)
+    } else if !on {
+        let _ = e.set(l, p, e.rules.with_bool(state, placing.P_POWERED, true), UPDATE_CLIENTS)
+        if !should { e.schedule(p, e.rules.block(state), e.delay(state), VERY_HIGH) }
+    }
+}
+
+fn Engine.repeater_shape<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, dir: u8) -> u16 {
+    if dir == placing.DOWN && !e.gate_supported(l, p) { return AIR }
+    if placing.axis(dir) != placing.axis(e.rules.facing(state)) {
+        return e.rules.with_bool(state, placing.P_LOCKED, e.locked(l, p, state))
+    }
+    state
+}
+
+fn Engine.gate_front<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let facing = e.rules.facing(state)
+    let front = p.to(placing.opposite(facing))
+    let block = e.rules.block(state)
+    e.neighbor_changed(l, front, block)
+    e.update_neighbors_except(l, front, block, facing)
+}
+
+/// A gate whose floor went away comes off.
+fn Engine.gate_dropped<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    e.remove(l, p, false)
+    for d in 0..6 { e.update_neighbors(l, p.to(d.to_u8()), e.rules.block(state)) }
+}
+
+/// What a container or a block with an analog output says, `.None` for other blocks.
+fn Engine.analog<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> Option<u8> {
+    if !e.rules.flag(state, bloodmoon_data.FLAG_ANALOG_OUTPUT) { return .None }
+    let level = e.rules.get(state, placing.P_LEVEL)
+    let bites = e.rules.get(state, placing.P_BITES)
+    if e.what(state) == .CopperBulb {
+        .Some(if e.rules.is(state, placing.P_LIT) { 15 } else { 0 })
+    } else if bites != placing.MISSING {
+        .Some((7 - bites) * 2)
+    } else if level != placing.MISSING {
+        // composters and filled cauldrons
+        .Some(level)
+    } else {
+        // shortcut: sensors, rails with carts and odd containers read as their contents, mostly 0.
+        .Some(level_contents<L>(l, p))
+    }
+}
+
+fn level_contents<L: Level>(level: L, p: placing.Pos) -> u8 {
+    level.contents(p.x, p.y, p.z)
+}
+
+fn Engine.comparator_input<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> u8 {
+    let result = e.input_signal(l, p, state)
+    let facing = e.rules.facing(state)
+    let target = p.to(facing)
+    let behind = e.get(l, target)
+    if e.analog(l, target, behind) is .Some(v) { return v }
+    if result < 15 && e.solid(behind) {
+        // shortcut: item frames are not there to be read.
+        let far = target.to(facing)
+        if e.analog(l, far, e.get(l, far)) is .Some(v) { return v }
+    }
+    result
+}
+
+fn Engine.comparator_output<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> u8 {
+    let input = e.comparator_input(l, p, state)
+    if input == 0 { return 0 }
+    let side = e.side_signal(l, p, state)
+    if side > input { return 0 }
+    if e.rules.get(state, placing.P_MODE) == placing.V_SUBTRACT { input - side } else { input }
+}
+
+fn Engine.comparator_on<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
+    let input = e.comparator_input(l, p, state)
+    if input == 0 { return false }
+    let side = e.side_signal(l, p, state)
+    input > side || (input == side && e.rules.get(state, placing.P_MODE) == placing.V_COMPARE)
+}
+
+fn Engine.comparator_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let block = e.rules.block(state)
+    if e.will_tick(p, block) { return }
+    let output = e.comparator_output(l, p, state)
+    let stored = e.compared.lookup(placing.key(p)) ?? 0
+    if output != stored || e.powered(state) != e.comparator_on(l, p, state) {
+        e.schedule(p, block, 2, if e.prioritized(l, p, state) { HIGH } else { NORMAL })
+    }
+}
+
+fn Engine.comparator_refresh<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let output = e.comparator_output(l, p, state)
+    let old = e.compared.lookup(placing.key(p)) ?? 0
+    e.compared.insert(placing.key(p), output)
+    if old != output { e.touch(p) }
+    if old != output || e.rules.get(state, placing.P_MODE) == placing.V_COMPARE {
+        let on = e.comparator_on(l, p, state)
+        if e.powered(state) != on {
+            let _ = e.set(l, p, e.rules.with_bool(state, placing.P_POWERED, on), UPDATE_CLIENTS)
+        }
+        e.gate_front(l, p, state)
+    }
+}
+
+/// Vanilla `updateNeighbourForOutputSignal`: comparators beside `p`, or one solid block away.
+pub fn Engine.output_changed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, block: u64) {
+    for d in [placing.NORTH, placing.EAST, placing.SOUTH, placing.WEST] {
+        let at = p.to(d)
+        if !e.loaded(l, at) { continue }
+        let state = e.get(l, at)
+        if e.what(state) == .Comparator {
+            e.neighbor_changed(l, at, block)
+        } else if e.solid(state) {
+            let far = at.to(d)
+            if e.what(e.get(l, far)) == .Comparator { e.neighbor_changed(l, far, block) }
+        }
+    }
+}

@@ -1,0 +1,207 @@
+namespace pulse
+
+// Small worlds built by hand: stone at y 0, air above unless set.
+struct Bed {
+    game: bloodmoon_data.Game
+    engine: Engine
+    cells: Map<u64, u16>
+    filled: Map<u64, u8>
+    /// Chunks that are not loaded.
+    gone: Set<u64>
+    out: Vec<Out>
+    ground: u16
+}
+
+@derive(Copy)
+struct Flat {
+    cells: view Map<u64, u16>
+    filled: view Map<u64, u8>
+    gone: view Set<u64>
+    ground: u16
+}
+
+impl Level for Flat {
+    fn state(level: Flat, x: i32, y: i32, z: i32) -> Option<u16> {
+        if level.gone.contains(chunk_key(x, z)) { return .None }
+        .Some(level.cells.lookup(placing.key(placing.Pos { x, y, z })) ?? (if y == 0 { level.ground } else { 0 }))
+    }
+    fn contents(level: Flat, x: i32, y: i32, z: i32) -> u8 {
+        level.filled.lookup(placing.key(placing.Pos { x, y, z })) ?? 0
+    }
+    fn viewers(level: Flat, x: i32, y: i32, z: i32) -> u64 { 0 }
+}
+
+priv fn bed() -> Bed needs { std.sys.Fs } fails { bloodmoon_data.Bad, std.sys.IoError } {
+    let data = bloodmoon_data.generate("../assets")?
+    let engine = Engine.new(data)
+    let game = bloodmoon_data.decode(bloodmoon_data.encode(data))?
+    let ground = game.data.blocks[(game.block_id("stone") ?? 0).to_u64()].default_state
+    Bed { game, engine, cells: Map.new(), filled: Map.new(), gone: Set.new(), out: [], ground }
+}
+
+priv fn Bed.of(b: Bed, name: str) -> u16 {
+    b.game.data.blocks[(b.game.block_id(name) ?? 0).to_u64()].default_state
+}
+
+priv fn at(x: i32, y: i32, z: i32) -> placing.Pos { placing.Pos { x, y, z } }
+
+priv fn Bed.get(b: Bed, p: placing.Pos) -> u16 {
+    b.cells.lookup(placing.key(p)) ?? (if p.y == 0 { b.of("stone") } else { 0 })
+}
+
+priv fn Bed.is(b: Bed, p: placing.Pos, name: str) -> bool {
+    b.engine.rules.block(b.get(p)) == b.engine.rules.block(b.of(name))
+}
+
+priv fn Bed.on(b: Bed, p: placing.Pos, key: u64) -> bool { b.engine.rules.is(b.get(p), key) }
+
+priv fn Bed.power(b: Bed, p: placing.Pos) -> u8 { b.engine.power_of(b.get(p)) }
+
+priv fn Bed.apply(mut b: Bed) {
+    for w in b.engine.take_writes() {
+        b.cells.insert(placing.key(at(w.x, w.y, w.z)), w.state)
+    }
+    for o in std.mem.take(mut b.engine.out) { b.out.push(o) }
+}
+
+/// Puts a block and tells its neighbours.
+priv fn Bed.put(mut b: Bed, p: placing.Pos, state: u16) {
+    let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+    let _ = b.engine.set(flat, p, state, UPDATE_ALL)
+    b.apply()
+}
+
+priv fn Bed.lay(mut b: Bed, p: placing.Pos, name: str) {
+    b.put(p, b.of(name))
+}
+
+priv fn Bed.clear(mut b: Bed, p: placing.Pos) { b.put(p, 0) }
+
+priv fn Bed.facing(mut b: Bed, p: placing.Pos, name: str, dir: u8) {
+    b.put(p, b.engine.rules.face_to(b.of(name), dir))
+}
+
+priv fn Bed.run(mut b: Bed, ticks: u64) {
+    for _ in 0..ticks {
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.scheduled_ticks(flat)
+        b.apply()
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.block_events(flat)
+        b.apply()
+    }
+}
+
+test "dust loses one level a block and goes out with its source" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        for x in 0..18 { b.lay(at(x.to_i32(), 1, 0), "redstone_wire") }
+        b.lay(at(-1, 1, 0), "redstone_block")
+        for x in 0..18 { assert b.power(at(x.to_i32(), 1, 0)) == (if x < 15 { (15 - x).to_u8() } else { 0 }) }
+        b.clear(at(-1, 1, 0))
+        for x in 0..18 { assert b.power(at(x.to_i32(), 1, 0)) == 0 }
+    }
+}
+
+test "dust crosses a chunk edge and stops at a chunk that is not loaded" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        for x in 12..20 { b.lay(at(x.to_i32(), 1, 0), "redstone_wire") }
+        b.lay(at(11, 1, 0), "redstone_block")
+        assert b.power(at(19, 1, 0)) == 8
+        let _ = b.gone.insert(chunk_key(16, 0))
+        b.clear(at(11, 1, 0))
+        assert b.power(at(15, 1, 0)) == 0
+        // nothing is written where nothing is loaded
+        assert b.power(at(19, 1, 0)) == 8
+    }
+}
+
+test "a repeater passes a signal after its delay" {
+    provide { std.sys.Host } {
+        for delay in 1..5 {
+            let b = bed()?
+            let p = at(0, 1, 0)
+            b.put(p, b.engine.rules.with(b.engine.rules.face_to(b.of("repeater"), placing.WEST), placing.P_DELAY, delay.to_u8()))
+            b.lay(at(1, 1, 0), "redstone_wire")
+            b.lay(at(-1, 1, 0), "redstone_block")
+            b.run(delay * 2 - 1)
+            assert b.power(at(1, 1, 0)) == 0
+            b.run(1)
+            assert b.on(p, placing.P_POWERED) && b.power(at(1, 1, 0)) == 15
+            b.clear(at(-1, 1, 0))
+            b.run(delay * 2 - 1)
+            assert b.on(p, placing.P_POWERED)
+            b.run(1)
+            assert !b.on(p, placing.P_POWERED) && b.power(at(1, 1, 0)) == 0
+        }
+    }
+}
+
+test "ticks of one game tick run by priority, then in the order asked for" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        let torch = b.engine.rules.block(b.of("redstone_torch"))
+        b.engine.schedule(at(1, 1, 0), torch, 1, NORMAL)
+        b.engine.schedule(at(2, 1, 0), torch, 1, HIGH)
+        b.engine.schedule(at(3, 1, 0), torch, 1, NORMAL)
+        b.engine.schedule(at(4, 1, 0), torch, 1, EXTREMELY_HIGH)
+        // a second request for the same block changes nothing
+        b.engine.schedule(at(1, 1, 0), torch, 5, EXTREMELY_HIGH)
+        let list = b.engine.ticks.lookup(1) ?? []
+        assert list.len() == 4 && b.engine.has_tick(at(1, 1, 0), torch)
+        // unlit torches light up as their ticks run, so the writes show the order
+        let unlit = b.engine.rules.with_bool(b.of("redstone_torch"), placing.P_LIT, false)
+        for x in 1..5 { b.cells.insert(placing.key(at(x.to_i32(), 1, 0)), unlit) }
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.scheduled_ticks(flat)
+        let order: Vec<i32> = []
+        for w in b.engine.take_writes() { order.push(w.x) }
+        assert order.len() == 4 && order[0] == 4 && order[1] == 2 && order[2] == 1 && order[3] == 3
+    }
+}
+
+test "a tick waits while its chunk is not loaded" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(0, 1, 0), "redstone_torch")
+        b.lay(at(0, 0, 0), "redstone_block")
+        let _ = b.gone.insert(chunk_key(0, 0))
+        b.run(10)
+        assert b.on(at(0, 1, 0), placing.P_LIT)
+        let _ = b.gone.remove(chunk_key(0, 0))
+        b.run(1)
+        assert !b.on(at(0, 1, 0), placing.P_LIT)
+    }
+}
+
+test "a torch in a loop burns out" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(2, 2, 2), "stone")
+        b.lay(at(3, 3, 2), "stone")
+        b.lay(at(2, 3, 2), "redstone_wire")
+        let torch = at(3, 2, 2)
+        b.facing(torch, "redstone_wall_torch", placing.EAST)
+        b.run(45)
+        for _ in 0..12 {
+            assert !b.on(torch, placing.P_LIT)
+            b.run(1)
+        }
+    }
+}
+
+test "a comparator reads what a container holds" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        let p = at(1, 1, 0)
+        b.lay(at(0, 1, 0), "hopper")
+        b.filled.insert(placing.key(at(0, 1, 0)), 5)
+        b.facing(p, "comparator", placing.WEST)
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.output_changed(flat, at(0, 1, 0), 0)
+        b.apply()
+        b.run(2)
+        assert (b.engine.compared.lookup(placing.key(p)) ?? 0) == 5 && b.on(p, placing.P_POWERED)
+    }
+}

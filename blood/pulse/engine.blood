@@ -101,6 +101,9 @@ pub struct Engine {
     events: Vec<BlockEvent>
     queued: Set<(u64, u64, u8, u8)>
     handling: bool
+    /// What comparators last read, by position.
+    compared: Map<u64, u8>
+    toggles: Vec<Toggle>
     pub out: Vec<Out>
     /// Chunks whose saved ticks or block entities changed.
     touched: Set<u64>
@@ -114,7 +117,7 @@ pub fn Engine.new(data: bloodmoon_data.Data) -> Engine {
         moving_piston: block_named(data, "moving_piston"), wire: block_named(data, "redstone_wire"), water,
         time: 0, over: Map.new(), writes: [], stack: [], added: [], running: false, chained: 0,
         ticks: Map.new(), scheduled: Set.new(), due: Set.new(), ran: 0, events: [], queued: Set.new(),
-        handling: false, out: [], touched: Set.new(),
+        handling: false, compared: Map.new(), toggles: [], out: [], touched: Set.new(),
     }
 }
 
