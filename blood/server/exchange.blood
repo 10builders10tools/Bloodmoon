@@ -1,0 +1,146 @@
+/// The login key exchange of Java 26.4: X25519, then HKDF-SHA256 for a stream key each way and
+/// for the two MACs. Names follow vanilla's `SessionKeyExchange` and `SessionKeys`, where side
+/// `a` is the server.
+namespace server
+
+/// What Java puts before an X25519 public key to make it a `SubjectPublicKeyInfo`.
+const X509_X25519: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00]
+pub const PUBLIC_KEY_LEN: u64 = 44
+pub const SIGNATURE_LEN: u64 = 32
+/// The server's side of the parameters, sent as the server id too.
+pub const SERVER_NAME: str = "server"
+/// Vanilla's salt after the one from the request: three longs, big endian.
+const SALT: [u64; 3] = [3195254534265565831, 8302438179253405948, 6794457759077931664]
+const SEPARATOR: u8 = '+'
+/// Bytes of the authentication MAC that go to the session server.
+const DIGEST_LEN: u64 = 25
+
+/// The two ciphers of an encrypted connection.
+pub struct Link {
+    inbound: Cfb8,
+    outbound: Cfb8,
+}
+
+pub struct Secrets {
+    link: Link,
+    /// What the client told the session server it was joining.
+    digest: str,
+}
+
+/// The server's key pair, made at start and kept in memory only.
+pub struct KeyPair {
+    private: [u8; 32],
+    public: [u8; 44],
+}
+
+pub fn KeyPair.from_private(private: [u8; 32]) -> KeyPair {
+    let point = std.crypto.x25519_public(private)
+    let public: [u8; 44] = [0; 44]
+    for i in 0..12u64 { public[i] = X509_X25519[i] }
+    for i in 0..32u64 { public[12 + i] = point[i] }
+    KeyPair { private, public }
+}
+
+fn Secrets.info(label: str, client: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$label;a=$SERVER_NAME;b=$client")
+    out
+}
+
+fn expand(prk: [u8; 32], info: std.bytes.Bytes, len: u64) -> Vec<u8> fails { Bad } {
+    try { std.crypto.hkdf_sha256_expand(prk, info.view_of(), len)? } catch { _ => fail Bad { why: "key derivation failed" } }
+}
+
+fn first_16(v: Vec<u8>) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16u64 { out[i] = v[i] }
+    out
+}
+
+/// Java's `new Random(Arrays.hashCode(signature))`, which the two IVs are drawn from.
+@overflow(wrap)
+fn ivs(signature: [u8]) -> ([u8; 16], [u8; 16]) {
+    let hash: u32 = 1
+    for b in signature { hash = hash * 31 + (if b < 128 { b.to_u32() } else { 0xFFFFFF00 + b.to_u32() }) }
+    let extended = if hash < 2147483648 { hash.to_u64() } else { 0xFFFFFFFF00000000 | hash.to_u64() }
+    let seed = (extended ^ 0x5DEECE66D) & 0xFFFFFFFFFFFF
+    let server_to_client: [u8; 16] = [0; 16]
+    let client_to_server: [u8; 16] = [0; 16]
+    for word in 0..8u64 {
+        seed = (seed * 0x5DEECE66D + 0xB) & 0xFFFFFFFFFFFF
+        let value = seed >> 16
+        for i in 0..4u64 {
+            let byte = ((value >> (8 * i)) & 255).to_u8()
+            if word < 4 { server_to_client[4 * word + i] = byte } else { client_to_server[4 * (word - 4) + i] = byte }
+        }
+    }
+    (server_to_client, client_to_server)
+}
+
+/// Agrees on the secrets with the client, and fails unless the client's signature shows that it
+/// saw the same names, version, salt and keys as the server.
+pub fn agree(keys: KeyPair, salt: u64, protocol: u64, name: str, client_key: [u8], signature: [u8]) -> Secrets fails { Bad } {
+    let bad = Bad { why: "bad key exchange" }
+    if client_key.len() != PUBLIC_KEY_LEN || !std.crypto.ct_eq(client_key[0..12], X509_X25519) { fail bad }
+    let point: [u8; 32] = [0; 32]
+    for i in 0..32u64 { point[i] = client_key[12 + i] }
+    let shared = try { std.crypto.x25519_shared(keys.private, point)? } catch { _ => fail Bad { why: "bad key exchange" } }
+    let all_salt = std.bytes.Bytes.new()
+    all_salt.push_u64_be(salt)
+    for part in SALT { all_salt.push_u64_be(part) }
+    let prk = std.crypto.hkdf_sha256_extract(all_salt.view_of(), shared)
+
+    let verify = expand(prk, Secrets.info("verify", name), 32)?
+    let signed = std.bytes.Bytes.new()
+    signed.push_u32_be(protocol.to_u32())
+    signed.push_byte(SEPARATOR)
+    signed.push_u64_be(salt)
+    signed.push_byte(SEPARATOR)
+    // Authentication was asked for.
+    signed.push_byte(1)
+    signed.push_byte(SEPARATOR)
+    signed.push_str(SERVER_NAME)
+    signed.push_byte(SEPARATOR)
+    signed.push_bytes(keys.public)
+    signed.push_byte(SEPARATOR)
+    signed.push_str(name)
+    signed.push_byte(SEPARATOR)
+    signed.push_bytes(client_key)
+    if !std.crypto.hmac_sha256_verify(verify.view_of(), signed.view_of(), signature) { fail bad }
+
+    let authenticate = expand(prk, Secrets.info("authenticate", name), 32)?
+    let both = std.bytes.Bytes.new()
+    both.push_bytes(keys.public)
+    both.push_byte(SEPARATOR)
+    both.push_bytes(client_key)
+    let mac = std.crypto.hmac_sha256(authenticate.view_of(), both.view_of())
+
+    let a_info = Secrets.info("a_to_b", name)
+    a_info.push_str(";protocol=$protocol")
+    let b_info = Secrets.info("b_to_a", name)
+    b_info.push_str(";protocol=$protocol")
+    let (server_to_client, client_to_server) = ivs(signature)
+    let link = Link {
+        inbound: Cfb8.new(first_16(expand(prk, b_info, 16)?), client_to_server),
+        outbound: Cfb8.new(first_16(expand(prk, a_info, 16)?), server_to_client),
+    }
+    Secrets { link, digest: base32_hex(mac[0..DIGEST_LEN]) }
+}
+
+/// RFC 4648 section 7, upper case. `data` is a multiple of five bytes, so there is no padding.
+fn base32_hex(data: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let held: u64 = 0
+    let bits: u64 = 0
+    for b in data {
+        held = (held << 8) | b.to_u64()
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            let digit = ((held >> bits) & 31).to_u8()
+            out.push_byte(if digit < 10 { '0' + digit } else { 'A' + digit - 10 })
+        }
+        held = held & 31
+    }
+    out.to_str() catch { _ => "" }
+}

@@ -1,0 +1,42 @@
+namespace server
+
+fn run_of(n: u64, from: u8, step: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..n { out.push(((from.to_u64() + i * step.to_u64()) % 256).to_u8()) }
+    out
+}
+
+fn block(from: u8) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16u64 { out[i] = from + i.to_u8() }
+    out
+}
+
+/// NIST SP 800-38A, F.3.7 and F.3.8.
+test "cfb8 matches the NIST vector both ways" {
+    let key: [u8; 16] = [0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c]
+    let plain: Vec<u8> = [0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a, 0xae, 0x2d]
+    let sealed: Vec<u8> = [0x3b, 0x79, 0x42, 0x4c, 0x9c, 0x0d, 0xd4, 0x36, 0xba, 0xce, 0x9e, 0x0e, 0xd4, 0x58, 0x6a, 0x4f, 0x32, 0xb9]
+    let data = plain.clone()
+    let out = Cfb8.new(key, block(0))
+    out.encrypt(mut data)
+    assert data == sealed
+    let back = Cfb8.new(key, block(0))
+    back.decrypt(mut data)
+    assert data == plain
+}
+
+/// Split into uneven pieces, against a digest of what OpenSSL gives for the whole run.
+test "cfb8 carries its register from one call to the next" {
+    let data = run_of(1000, 0, 7)
+    let c = Cfb8.new(block(16), block(32))
+    let at: u64 = 0
+    let pieces: Vec<u64> = [1, 15, 16, 17, 300, 651]
+    for n in pieces {
+        c.encrypt(mut data[at..at + n])
+        at += n
+    }
+    let want: Vec<u8> = [0xa1, 0x4c, 0xa4, 0x0d, 0xd5, 0x79, 0x52, 0x3e, 0x50, 0x28, 0x44, 0x5c, 0x48, 0xb8, 0x89, 0xfc, 0x1d, 0x88, 0xc4, 0xff, 0x91, 0x2f, 0xe2, 0x01, 0xf0, 0x11, 0x26, 0x2d, 0x0a, 0x13, 0x37, 0x90]
+    let digest = std.crypto.sha256(data)
+    for i in 0..32u64 { assert digest[i] == want[i] }
+}
