@@ -238,7 +238,12 @@ fn World.box_tag(w: World, at: (i32, i32, i32), stacks: Vec<inventory.Stack>) ->
     // an empty hopper is still saved, so it is known again and runs
     let hopper = w.opens(at) == .Hopper
     let furnace = w.is_furnace(at)
-    if !any && !hopper && !furnace { return .None }
+    let off = w.boxes.off.lookup(box_key(at)) ?? 0
+    let ticks: u8 = 0
+    for one in w.boxes.crafting {
+        if one.key == box_key(at) { ticks = one.ticks }
+    }
+    if !any && !hopper && !furnace && off == 0 && ticks == 0 { return .None }
     let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
     let id = if name.ends_with("copper_chest") { "chest" }
         else if name.ends_with("shulker_box") { "shulker_box" }
@@ -249,6 +254,13 @@ fn World.box_tag(w: World, at: (i32, i32, i32), stacks: Vec<inventory.Stack>) ->
     ]
     if hopper && w.hoppers.index.lookup(box_key(at)) is .Some(i) { fields.push(field("TransferCooldown", .Int(w.hoppers.list[i].cooldown))) }
     if furnace { w.furnace_tag(at, mut fields) }
+    if w.opens(at) == .Crafter {
+        let slots: Vec<i32> = []
+        for i in 0..9u32 { if (off & (1u16 << i.to_u16())) != 0 { slots.push(i.to_i64().to_i32()) } }
+        fields.push(field("disabled_slots", .IntArray(slots)))
+        fields.push(field("crafting_ticks_remaining", .Int(ticks.to_u32().to_i32())))
+        fields.push(field("triggered", .Int(if property(w.data, state, "triggered") == "true" { 1 } else { 0 })))
+    }
     .Some(.Compound(fields))
 }
 
@@ -267,6 +279,7 @@ fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         w.boxes.items.insert(box_key((x, y, z)), move stacks)
         if w.opens((x, y, z)) == .Hopper { w.add_hopper((x, y, z), marrow.int_field(fields, "TransferCooldown") ?? 0) }
         if w.is_furnace((x, y, z)) { w.fill_furnace((x, y, z), fields) }
+        if w.opens((x, y, z)) == .Crafter { w.fill_crafter((x, y, z), fields) }
     }
 }
 

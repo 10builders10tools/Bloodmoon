@@ -164,7 +164,6 @@ pub fn World.tick_orbs(mut w: World, players: Vec<Drawn>) {
     let old = std.mem.replace(mut w.ground.orbs, [])
     for one in move old {
         let orb = one
-        orb.news.clear()
         let here = chunk_at(orb.x.floor().to_i32(), orb.z.floor().to_i32())
         let active = false
         for p in players { active = active || near(here, (chunk_of(p.x), chunk_of(p.z))) }

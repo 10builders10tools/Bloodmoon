@@ -59,6 +59,8 @@ pub enum Out {
     Fall { x: i32, y: i32, z: i32, state: u16 },
     /// A dropper or dispenser is to give out an item.
     Dispense { x: i32, y: i32, z: i32 },
+    /// A crafter is to make something.
+    Craft { x: i32, y: i32, z: i32 },
     /// A sapling that is ready for its tree.
     Grow { x: i32, y: i32, z: i32 },
     /// A TNT block left its place, lit.

@@ -1,0 +1,265 @@
+/// What a block on its way does to the entities around it, as vanilla's `moveCollidedEntities` and
+/// `moveStuckEntities`. A player is left alone: their client moves them from the same block event.
+// shortcut: a block on its way holds nobody up between its pushes, so what rides one dips a little, and
+// honey carries only what has its middle over the block. Give `moving_piston` its shape for both.
+namespace server
+
+/// The most one entity is moved along an axis in a tick, however many blocks push it.
+const SHOVE_MOST: f64 = 0.51
+const SHOVE_EXTRA: f64 = 0.01
+const HONEY_TOP: f64 = 0.9375
+/// How far up from a block honey still holds what rides on it, and how far down it may have dipped.
+const HONEY_REACH: f64 = 1.500001
+const HONEY_DIP: f64 = 0.1
+
+@derive(Copy)
+enum Rider { Item, Tnt, Orb, Fall, Arrow, Mob }
+
+@derive(Copy)
+struct Ride {
+    what: Rider,
+    /// Its place in its list, or a mob's id.
+    at: i64,
+    low: [f64; 3],
+    high: [f64; 3],
+    moved: [f64; 3],
+    /// The speed slime gave each axis, 0 for none.
+    flung: [f64; 3],
+    pushed: bool,
+    carried: bool,
+}
+
+fn ride(what: Rider, at: i64, x: f64, y: f64, z: f64, width: f64, height: f64) -> Ride {
+    let half = width / 2.0
+    let none: [f64; 3] = [0.0, 0.0, 0.0]
+    Ride { what, at, low: [x - half, y, z - half], high: [x + half, y + height, z + half], moved: none, flung: none, pushed: false, carried: false }
+}
+
+fn overlaps(r: Ride, low: [f64; 3], high: [f64; 3]) -> bool {
+    r.low[0] < high[0] && r.high[0] > low[0] && r.low[1] < high[1] && r.high[1] > low[1] && r.low[2] < high[2] && r.high[2] > low[2]
+}
+
+/// Moves a rider as far as the blocks let it.
+fn World.shift(w: World, mut r: Ride, axis: u64, step: f64) {
+    let sum = std.num.clamp(r.moved[axis] + step, -SHOVE_MOST, SHOVE_MOST)
+    let got = w.free(r.low, r.high, axis, sum - r.moved[axis])
+    r.moved[axis] += got
+    r.low[axis] += got
+    r.high[axis] += got
+    r.pushed = true
+}
+
+fn World.riders(w: World) -> Vec<Ride> {
+    let out: Vec<Ride> = []
+    for i in 0..w.ground.items.len() {
+        let e = w.ground.items[i]
+        out.push(ride(.Item, i.to_i64(), e.x, e.y, e.z, ITEM_SIZE, ITEM_SIZE))
+    }
+    for i in 0..w.ground.tnt.len() {
+        let e = w.ground.tnt[i]
+        out.push(ride(.Tnt, i.to_i64(), e.x, e.y, e.z, TNT_SIZE, TNT_SIZE))
+    }
+    for i in 0..w.ground.orbs.len() {
+        let e = w.ground.orbs[i]
+        out.push(ride(.Orb, i.to_i64(), e.x, e.y, e.z, ORB_SIZE, ORB_SIZE))
+    }
+    for i in 0..w.ground.falling.len() {
+        let e = w.ground.falling[i]
+        out.push(ride(.Fall, i.to_i64(), e.x, e.y, e.z, FALLING_SIZE, FALLING_SIZE))
+    }
+    for i in 0..w.herd.arrows.len() {
+        let e = w.herd.arrows[i]
+        out.push(ride(.Arrow, i.to_i64(), e.x, e.y, e.z, 2.0 * ARROW_HALF, 2.0 * ARROW_HALF))
+    }
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(m) && m.alive() { out.push(ride(.Mob, id, m.x, m.y, m.z, m.width, m.height)) }
+    }
+    out
+}
+
+fn World.shove_by(w: World, m: pulse.Moving, mut riders: Vec<Ride>) {
+    let axis: u64 = if m.dir < 2 { 1 } else if m.dir < 4 { 2 } else { 0 }
+    let forward: f64 = if (m.dir & 1) == 1 { 1.0 } else { -1.0 }
+    let before = m.last.to_u32().to_f64() / 2.0
+    let step = (m.progress - m.last).to_u32().to_f64() / 2.0
+    let way = if m.extending { forward } else { -forward }
+    let name = w.data.blocks[w.data.states[m.state.to_u64()].block.to_u64()].name.clone()
+    let (slime, honey) = (name == "slime_block", name == "honey_block")
+    let cell: [f64; 3] = [m.pos.x.to_f64(), m.pos.y.to_f64(), m.pos.z.to_f64()]
+    let at = cell
+    at[axis] += forward * (if m.extending { before - 1.0 } else { 1.0 - before })
+    let shape = w.data.shape_lists[w.data.states[w.pulse.moving_shape(m).to_u64()].collision.to_u64()]
+    if shape.is_empty() { return }
+    // each part of the shape, and the strip it sweeps
+    let lows: Vec<[f64; 3]> = []
+    let highs: Vec<[f64; 3]> = []
+    // the box around all of it and what it sweeps, for slime
+    let all_low: [f64; 3] = [1.0e30, 1.0e30, 1.0e30]
+    let all_high: [f64; 3] = [-1.0e30, -1.0e30, -1.0e30]
+    for id in shape {
+        let b = w.data.shapes[id.to_u64()]
+        let low: [f64; 3] = [at[0] + b.min_x, at[1] + b.min_y, at[2] + b.min_z]
+        let high: [f64; 3] = [at[0] + b.max_x, at[1] + b.max_y, at[2] + b.max_z]
+        for k in 0..3u64 {
+            all_low[k] = std.num.min(all_low[k], low[k])
+            all_high[k] = std.num.max(all_high[k], high[k])
+        }
+        if way > 0.0 {
+            low[axis] = high[axis]
+            high[axis] += step
+        } else {
+            high[axis] = low[axis]
+            low[axis] -= step
+        }
+        lows.push(low)
+        highs.push(high)
+    }
+    if way > 0.0 { all_high[axis] += step } else { all_low[axis] -= step }
+    for i in 0..riders.len() {
+        let r = riders[i]
+        if slime && overlaps(r, all_low, all_high) { r.flung[axis] = way }
+        let far = 0.0
+        for k in 0..lows.len() {
+            if !overlaps(r, lows[k], highs[k]) { continue }
+            far = std.num.max(far, if way > 0.0 { highs[k][axis] - r.low[axis] } else { r.high[axis] - lows[k][axis] })
+        }
+        if far > 0.0 {
+            w.shift(mut r, axis, way * (std.num.min(far, step) + SHOVE_EXTRA))
+            // a base taking its head back lets out what got inside it
+            if m.source && !m.extending {
+                let top: [f64; 3] = [cell[0] + 1.0, cell[1] + 1.0, cell[2] + 1.0]
+                if overlaps(r, cell, top) {
+                    let out = if forward > 0.0 { top[axis] - r.low[axis] } else { r.high[axis] - cell[axis] }
+                    w.shift(mut r, axis, forward * (std.num.min(out, step) + SHOVE_EXTRA))
+                }
+            }
+        }
+        if honey && axis != 1 {
+            let x = (r.low[0] + r.high[0]) / 2.0
+            let z = (r.low[2] + r.high[2]) / 2.0
+            let over = x >= at[0] && x <= at[0] + 1.0 && z >= at[2] && z <= at[2] + 1.0
+            if over && r.low[1] >= at[1] + HONEY_TOP - HONEY_DIP && r.low[1] <= at[1] + HONEY_REACH {
+                w.shift(mut r, axis, way * step)
+                r.carried = true
+            }
+        }
+        riders[i] = r
+    }
+}
+
+/// Pushes what the blocks that moved this tick run into.
+fn World.shove_entities(mut w: World) {
+    if w.pulse.moving.len() == 0 { return }
+    let moving: Vec<pulse.Moving> = []
+    for key in w.pulse.moving.keys_view() {
+        let m = w.pulse.moving.lookup(key) ?? continue
+        if m.progress != m.last { moving.push(m) }
+    }
+    if moving.is_empty() { return }
+    let riders = w.riders()
+    for m in moving { w.shove_by(m, mut riders) }
+    for r in riders {
+        if !r.pushed && r.flung[0] == 0.0 && r.flung[1] == 0.0 && r.flung[2] == 0.0 { continue }
+        w.ridden(r)
+    }
+}
+
+fn fling(speed: f64, flung: f64) -> f64 { if flung != 0.0 { flung } else { speed } }
+
+/// Puts a pushed rider back where it came from.
+fn World.ridden(mut w: World, r: Ride) {
+    let x = (r.low[0] + r.high[0]) / 2.0
+    let y = r.low[1]
+    let z = (r.low[2] + r.high[2]) / 2.0
+    let flung = r.flung[0] != 0.0 || r.flung[1] != 0.0 || r.flung[2] != 0.0
+    w.touch(chunk_at(x.floor().to_i32(), z.floor().to_i32()))
+    let i = r.at.to_u64()
+    match r.what {
+        .Item => {
+            let e = std.mem.replace(mut w.ground.items[i].news, [])
+            w.ground.items[i].x = x
+            w.ground.items[i].y = y
+            w.ground.items[i].z = z
+            w.ground.items[i].vx = fling(w.ground.items[i].vx, r.flung[0])
+            w.ground.items[i].vy = fling(if r.carried { 0.0 } else { w.ground.items[i].vy }, r.flung[1])
+            w.ground.items[i].vz = fling(w.ground.items[i].vz, r.flung[2])
+            w.ground.items[i].ground = r.carried
+            w.ground.items[i].kept = false
+            e.push(w.ground.items[i].moved())
+            if flung { e.push(w.ground.items[i].speed()) }
+            w.ground.items[i].news = move e
+        },
+        .Tnt => {
+            w.ground.tnt[i].x = x
+            w.ground.tnt[i].y = y
+            w.ground.tnt[i].z = z
+            w.ground.tnt[i].vx = fling(w.ground.tnt[i].vx, r.flung[0])
+            w.ground.tnt[i].vy = fling(if r.carried { 0.0 } else { w.ground.tnt[i].vy }, r.flung[1])
+            w.ground.tnt[i].vz = fling(w.ground.tnt[i].vz, r.flung[2])
+            w.ground.tnt[i].kept = false
+            w.ground.tnt[i].report()
+        },
+        .Orb => {
+            w.ground.orbs[i].x = x
+            w.ground.orbs[i].y = y
+            w.ground.orbs[i].z = z
+            w.ground.orbs[i].vx = fling(w.ground.orbs[i].vx, r.flung[0])
+            w.ground.orbs[i].vy = fling(if r.carried { 0.0 } else { w.ground.orbs[i].vy }, r.flung[1])
+            w.ground.orbs[i].vz = fling(w.ground.orbs[i].vz, r.flung[2])
+            w.ground.orbs[i].kept = false
+            let e = std.mem.replace(mut w.ground.orbs[i].news, [])
+            e.push(position_sync(w.ground.orbs[i].entity, (x, y, z), false))
+            if flung { e.push(motion(w.ground.orbs[i].entity, (w.ground.orbs[i].vx, w.ground.orbs[i].vy, w.ground.orbs[i].vz))) }
+            w.ground.orbs[i].news = move e
+        },
+        .Fall => {
+            w.ground.falling[i].x = x
+            w.ground.falling[i].y = y
+            w.ground.falling[i].z = z
+            w.ground.falling[i].vx = fling(w.ground.falling[i].vx, r.flung[0])
+            w.ground.falling[i].vy = fling(w.ground.falling[i].vy, r.flung[1])
+            w.ground.falling[i].vz = fling(w.ground.falling[i].vz, r.flung[2])
+            w.ground.falling[i].kept = false
+            let e = std.mem.replace(mut w.ground.falling[i].news, [])
+            e.push(position_sync(w.ground.falling[i].entity, (x, y, z), false))
+            w.ground.falling[i].news = move e
+        },
+        .Arrow => {
+            w.herd.arrows[i].x = x
+            w.herd.arrows[i].y = y
+            w.herd.arrows[i].z = z
+            // one stuck in a block comes loose, and sticks again where it falls
+            if w.herd.arrows[i].stuck is .Some(_) {
+                w.herd.arrows[i].stuck = .None
+                w.herd.arrows[i].life = 0
+                w.herd.arrows[i].vx = 0.0
+                w.herd.arrows[i].vy = 0.0
+                w.herd.arrows[i].vz = 0.0
+            }
+            w.herd.arrows[i].vx = fling(w.herd.arrows[i].vx, r.flung[0])
+            w.herd.arrows[i].vy = fling(w.herd.arrows[i].vy, r.flung[1])
+            w.herd.arrows[i].vz = fling(w.herd.arrows[i].vz, r.flung[2])
+            w.herd.arrows[i].kept = false
+            let e = std.mem.replace(mut w.herd.arrows[i].news, [])
+            e.push(w.herd.arrows[i].grounded())
+            e.push(position_sync(w.herd.arrows[i].entity, (x, y, z), false))
+            e.push(motion(w.herd.arrows[i].entity, (w.herd.arrows[i].vx, w.herd.arrows[i].vy, w.herd.arrows[i].vz)))
+            w.herd.arrows[i].news = move e
+        },
+        .Mob => {
+            let .Some(m) = w.herd.mobs.remove(r.at) else { return }
+            m.x = x
+            m.y = y
+            m.z = z
+            m.vx = fling(m.vx, r.flung[0])
+            m.vy = fling(if r.carried { 0.0 } else { m.vy }, r.flung[1])
+            m.vz = fling(m.vz, r.flung[2])
+            if r.carried { m.ground = true }
+            if r.flung[1] > 0.0 { m.ground = false }
+            m.kept = false
+            m.report()
+            if flung { m.news.push(motion(m.entity, (m.vx, m.vy, m.vz))) }
+            w.herd.mobs.insert(r.at, move m)
+        },
+    }
+}

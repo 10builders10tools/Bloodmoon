@@ -25,7 +25,7 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Water and lava flow as in the official game, fill and empty with buckets, wash plants and dust away and carry items
 - Sand, gravel, concrete powder, anvils and the dragon egg fall
 - Crops, stems, sugar cane, cactus, bamboo, kelp and vines grow, grass spreads, leaves decay, farmland dries and ice and snow melt
-- Hoppers, droppers and dispensers move items, items press plates and tripwire and pistons push them
+- Hoppers, droppers and dispensers move items, items press plates and tripwire, crafters craft and pistons push blocks, items, mobs and players
 - Day and night
 - Chat, and messages when players join and leave
 - Experience as vanilla: orbs from mobs a player killed, from mined ores and from furnaces (paid when you take the result or break the furnace), levels and the bar, seven points a level dropped on death. Orbs and levels are saved. There is no enchanting or mending yet, and no experience from breeding, fishing or trading.
@@ -40,7 +40,7 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Players hitting each other, with weapons, cooldown, critical and sweeping attacks and knockback
 - Online mode: Mojang accounts are checked, traffic is encrypted and players have their skins
 
-Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. The other commands and the other dimensions are not in this version. Crafters take power but craft nothing, dispensers shoot nothing but arrows, and pistons do not push players.
+Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. The other commands and the other dimensions are not in this version. Dispensers shoot nothing but arrows, and crafters leave out the recipes the game works out itself, such as fireworks and map copies.
 
 ## Build and start
 

@@ -1107,3 +1107,127 @@ test "what a blast keeps about its surroundings changes nothing of what a box se
         assert shadowed > 20 && shadowed < 780
     }
 }
+
+/// A piston at (3, 1, 3) with `block` before it, and the redstone that sets it off.
+fn push_with(mut w: World, facing: str, block: str) {
+    put(mut w, (3, 1, 3), state_of(w, "piston", [("facing", facing.clone()), ("extended", "false")]))
+    let front = beside_named((3, 1, 3), facing)
+    put(mut w, front, state_of(w, block, []))
+}
+
+fn power_from_west(mut w: World) {
+    let power = state_of(w, "redstone_block", [])
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    let _ = w.pulse.set(seen, placing.Pos { x: 2, y: 1, z: 3 }, power, pulse.UPDATE_ALL)
+    w.settle()
+}
+
+test "a piston pushes mobs, items and TNT before the block it moves" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        push_with(mut w, "east", "stone")
+        let .Some(pig) = w.spawn_mob(.Pig, 5.46, 1.0, 3.5) else { assert false
+            return }
+        w.drop(item(w, "diamond", 1), (5.13, 1.0, 3.5), (0.0, 0.0, 0.0), 100)
+        w.add_tnt(5.5, 1.0, 3.5, (0.0, 0.0, 0.0), 80)
+        power_from_west(mut w)
+        pass_ticks(mut w, 4)
+        assert name_of(w, (5, 1, 3)) == "stone"
+        let .Some(m) = w.herd.mobs.remove(pig) else { assert false
+            return }
+        // past the block, which ends at 6
+        assert m.x >= 6.0 + m.width / 2.0
+        assert w.ground.items[0].x >= 6.0 && w.ground.tnt[0].x >= 6.0 + 0.49
+    }
+}
+
+test "slime launches what it pushes and honey carries what rides it" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        push_with(mut w, "up", "slime_block")
+        w.drop(item(w, "diamond", 1), (3.5, 3.0, 3.5), (0.0, 0.0, 0.0), 100)
+        power_from_west(mut w)
+        let most = 0.0
+        for _ in 0..8 {
+            pass_ticks(mut w, 1)
+            most = std.num.max(most, w.ground.items[0].y)
+        }
+        assert most > 5.0
+        let w = survival_world()?
+        push_with(mut w, "east", "honey_block")
+        w.drop(item(w, "diamond", 1), (4.5, 1.9375, 3.5), (0.0, 0.0, 0.0), 100)
+        pass_ticks(mut w, 2)
+        power_from_west(mut w)
+        pass_ticks(mut w, 5)
+        assert name_of(w, (5, 1, 3)) == "honey_block"
+        assert w.ground.items[0].x >= 5.0 && w.ground.items[0].x <= 6.0 && w.ground.items[0].y >= 1.8
+    }
+}
+
+fn crafter_with(mut w: World, slots: [u64], count: u64) {
+    put(mut w, (3, 1, 3), state_of(w, "crafter", [("orientation", "east_up"), ("triggered", "false"), ("crafting", "false")]))
+    let grid = Vec.filled(9, inventory.Stack.empty())
+    for i in slots { grid[i] = item(w, "oak_planks", count) }
+    w.boxes.items.insert(box_key((3, 1, 3)), move grid)
+}
+
+fn held(w: World, at: (i32, i32, i32), name: str) -> u64 {
+    let total = 0u64
+    if w.boxes.items.get_view(box_key(at)) is .Some(stacks) {
+        for s in stacks {
+            if !s.is_empty() && w.item_name(s.item) == name { total += s.count }
+        }
+    }
+    total
+}
+
+test "a powered crafter crafts once into the chest in front and looks busy for a while" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        put(mut w, (4, 1, 3), state_of(w, "chest", [("facing", "north"), ("type", "single"), ("waterlogged", "false")]))
+        crafter_with(mut w, [0, 1, 3, 4], 3)
+        power_from_west(mut w)
+        for _ in 0..3 { pass_ticks(mut w, 1) }
+        assert held(w, (3, 1, 3), "oak_planks") == 12
+        for _ in 0..3 { pass_ticks(mut w, 1) }
+        assert held(w, (3, 1, 3), "oak_planks") == 8 && held(w, (4, 1, 3), "crafting_table") == 1
+        assert property(w.data, w.block(3, 1, 3) ?? 0, "crafting") == "true"
+        for _ in 0..8 { pass_ticks(mut w, 1) }
+        assert property(w.data, w.block(3, 1, 3) ?? 0, "crafting") == "false"
+        assert held(w, (4, 1, 3), "crafting_table") == 1
+    }
+}
+
+test "a crafter with nothing in front drops the result and keeps what makes nothing" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        crafter_with(mut w, [0, 1, 3, 4], 1)
+        power_from_west(mut w)
+        for _ in 0..6 { pass_ticks(mut w, 1) }
+        assert held(w, (3, 1, 3), "oak_planks") == 0
+        assert w.ground.items.len() == 1 && w.ground.items[0].stack.count == 1
+        let w = survival_world()?
+        crafter_with(mut w, [0, 4], 1)
+        w.boxes.off.insert(box_key((3, 1, 3)), 1u16)
+        power_from_west(mut w)
+        for _ in 0..6 { pass_ticks(mut w, 1) }
+        // two planks corner to corner make nothing
+        assert held(w, (3, 1, 3), "oak_planks") == 2 && w.ground.items.len() == 0
+    }
+}
+
+test "a crafter is filled evenly and not through a switched off slot" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        put(mut w, (3, 1, 3), state_of(w, "crafter", [("orientation", "east_up"), ("triggered", "false"), ("crafting", "false")]))
+        w.boxes.off.insert(box_key((3, 1, 3)), 2u16)
+        for _ in 0..10 {
+            let one = item(w, "cobblestone", 1)
+            assert w.put_in([(3, 1, 3)], mut one, placing.UP)
+        }
+        let grid = w.crafter_grid((3, 1, 3))
+        assert grid[0].count == 2 && grid[1].is_empty() && grid[2].count == 2 && grid[3].count == 1 && grid[8].count == 1
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        assert container_signal(seen, (3, 1, 3)) == 9
+    }
+}

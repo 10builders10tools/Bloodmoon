@@ -184,6 +184,15 @@ fn Bag.fetch(mut b: Bag, boxes: Boxes) {
     let i = b.top()
     let at = inventory.PLAYER_SIZE
     for part in b.parts {
+        // a crafter's switched off slots take nothing
+        if boxes.off.lookup(box_key(part)) is .Some(off) {
+            for k in 0..b.menus[i].slots.len() {
+                let slot = b.menus[i].slots[k]
+                if slot.at < at || slot.at >= at + 9 { continue }
+                let shut = (off & (1u16 << (slot.at - at).to_u16())) != 0
+                b.menus[i].slots[k] = inventory.Slot { at: slot.at, kind: if shut { .Disabled } else { .Normal } }
+            }
+        }
         let .Some(stacks) = boxes.items.get_view(box_key(part)) else { continue }
         for s in stacks {
             if at < b.menus[i].stacks.len() { b.menus[i].stacks[at] = s.dup() }

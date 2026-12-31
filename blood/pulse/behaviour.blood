@@ -127,6 +127,7 @@ fn Engine.on_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u
         .Falling => e.fall_tick(l, p, state),
         .Fire => e.fire_tick(l, p, state),
         .Dispenser => e.out.push(Out.Dispense { x: p.x, y: p.y, z: p.z }),
+        .Crafter => e.out.push(Out.Craft { x: p.x, y: p.y, z: p.z }),
         .Repeater => e.repeater_tick(l, p, state),
         .Comparator => e.comparator_refresh(l, p, state),
         .Torch | .WallTorch => e.torch_tick(l, p, state),

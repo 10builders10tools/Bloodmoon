@@ -222,6 +222,13 @@ fn Engine.moving_tick<L: Level + Copy>(mut e: Engine, l: L, m: Moving) {
     }
 }
 
+/// The shape a block on its way collides with: a piston drawing its head back has the head's.
+pub fn Engine.moving_shape(e: Engine, m: Moving) -> u16 {
+    if m.extending || !m.source || e.what(m.state) != .Piston { return m.state }
+    let head = e.rules.face_to(e.rules.default_state(e.piston_head), m.dir)
+    e.rules.with_bool(e.piston_type(head, e.sticky_piston(m.state)), placing.P_SHORT, m.last >= 1)
+}
+
 /// The blocks in motion go on, oldest first. Runs after the block events.
 pub fn Engine.move_tick<L: Level + Copy>(mut e: Engine, l: L) {
     if e.carried.is_empty() { return }
