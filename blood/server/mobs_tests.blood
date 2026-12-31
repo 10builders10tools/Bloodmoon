@@ -366,7 +366,10 @@ test "a creeper fuses near a player and its blast breaks, drops by chance and sp
         }
         put(mut w, (1, 0, 1), chest)
         w.boxes.items.insert(box_key((1, 0, 1)), [item(w, "diamond", 40)])
-        for blast in std.mem.replace(mut w.blasts, []) { w.explode(blast, w.ground.next) }
+        for blast in std.mem.replace(mut w.blasts, []) {
+            let around = w.look_around(blast)
+            w.explode(blast, move around, w.ground.next)
+        }
         assert w.block(1, 0, 1) == .Some(0) && w.block(0, -1, 0) == .Some(0)
         let diamonds = 0u64
         let dirts = 0u64

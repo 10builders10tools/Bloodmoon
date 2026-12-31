@@ -25,6 +25,8 @@ pub struct Tnt {
     /// On disk as it is now.
     kept: bool,
     done: bool,
+    /// A blast moved it since the players last heard.
+    pushed: bool,
     /// What the players who already see it have to hear.
     news: Vec<std.bytes.Bytes>,
 }
@@ -32,7 +34,7 @@ pub struct Tnt {
 fn World.add_tnt(mut w: World, x: f64, y: f64, z: f64, speed: (f64, f64, f64), fuse: i32) {
     let entity = w.ground.next
     w.ground.next += 1
-    w.ground.tnt.push(Tnt { entity, x, y, z, vx: speed.0, vy: speed.1, vz: speed.2, ground: false, fuse, kept: false, done: false, news: [] })
+    w.ground.tnt.push(Tnt { entity, x, y, z, vx: speed.0, vy: speed.1, vz: speed.2, ground: false, fuse, kept: false, done: false, pushed: false, news: [] })
 }
 
 /// A primed TNT in the cell `at`, with vanilla's hop to a random side.
@@ -94,7 +96,7 @@ pub fn tick_tnt(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64, 
     let count = w.ground.tnt.len()
     for i in 0..count {
         if w.ground.tnt[i].done { continue }
-        let one = std.mem.replace(mut w.ground.tnt[i], Tnt { entity: 0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, ground: false, fuse: 0, kept: true, done: true, news: [] })
+        let one = std.mem.replace(mut w.ground.tnt[i], Tnt { entity: 0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, ground: false, fuse: 0, kept: true, done: true, pushed: false, news: [] })
         let here = chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32())
         let active = false
         for c in near_to { active = active || near(here, c) }
@@ -126,6 +128,7 @@ pub fn tick_tnt(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64, 
         if !one.done { left.push(move one) }
     }
     w.ground.tnt = move left
+    w.after_blasts()
 }
 
 fn Tnt.report(mut one: Tnt) {

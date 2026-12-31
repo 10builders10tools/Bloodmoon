@@ -9,6 +9,33 @@ const BLAST_STACK: u64 = 16
 /// Vanilla's `explosion_emitter` particle.
 const EMITTER_PARTICLE: i32 = 29
 
+/// How far around its cell a blast looks, past what its rays and its push reach, and the cells across that.
+const AROUND_REACH: i32 = 10
+const AROUND_SIDE: u64 = 21
+/// A cell whose land is not loaded.
+const UNLOADED: u16 = 65535
+
+/// What stands around one cell, kept until a block changes, for every blast there.
+struct Nearby {
+    low: (i32, i32, i32),
+    states: Vec<u16>,
+    /// Running sums of the cells with a shape, and of those whose shape reaches into the cell above.
+    shaped: Vec<u32>,
+    tall: Vec<u32>,
+    /// Nothing but air, so no ray finds anything.
+    empty: bool,
+    /// Whether any shape reaches into the cell above.
+    any_tall: bool,
+    /// What a ray loses at each step in a cell, negative until one has been there.
+    loss: Vec<f64>,
+    /// The number of the last blast whose rays added a cell.
+    taken: Vec<u32>,
+    blasts: u32,
+    /// The blast these exposures were seen from, and what each box saw of it.
+    from: (u64, u64, u64),
+    seen: Map<(u64, u64, u64, u64), f64>,
+}
+
 /// One explosion waiting for the players to be at hand.
 pub struct Blast {
     /// The mob that blew up, and the key of its name.
@@ -22,9 +49,103 @@ pub struct Blast {
     decay: bool,
 }
 
+/// Takes out what stands around the blast, reading it if no blast has been there since a block changed.
+fn World.look_around(mut w: World, blast: Blast) -> Nearby {
+    let at = (blast.x.floor().to_i32(), blast.y.floor().to_i32(), blast.z.floor().to_i32())
+    if w.around.remove(pack_position(at.0, at.1, at.2)) is .Some(one) { return one }
+    let low = (at.0 - AROUND_REACH, at.1 - AROUND_REACH, at.2 - AROUND_REACH)
+    let states = Vec.filled<u16>(AROUND_SIDE * AROUND_SIDE * AROUND_SIDE, 0)
+    let wide = AROUND_SIDE + 1
+    let shaped = Vec.filled<u32>(wide * wide * wide, 0)
+    let tall = Vec.filled<u32>(wide * wide * wide, 0)
+    let empty = true
+    let any_tall = false
+    let i: u64 = 0
+    // sums so far in the x plane, by y and z
+    let plane = Vec.filled<u32>(wide * wide, 0)
+    let tall_plane = Vec.filled<u32>(wide * wide, 0)
+    for x in 0..AROUND_SIDE {
+        for y in 0..AROUND_SIDE {
+            let row: u32 = 0
+            let tall_row: u32 = 0
+            for z in 0..AROUND_SIDE {
+                let state = w.block(low.0 + x.to_u32().to_i32(), low.1 + y.to_u32().to_i32(), low.2 + z.to_u32().to_i32()) ?? UNLOADED
+                states[i] = state
+                i += 1
+                if state != 0 {
+                    empty = false
+                    if state != UNLOADED {
+                        let shape = w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()]
+                        if !shape.is_empty() {
+                            row += 1
+                            for one in shape {
+                                if w.data.shapes[one.to_u64()].max_y > 1.0 {
+                                    tall_row += 1
+                                    any_tall = true
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+                let c = (y + 1) * wide + z + 1
+                plane[c] = plane[c - wide] + row
+                tall_plane[c] = tall_plane[c - wide] + tall_row
+                let cell = (x + 1) * wide * wide + c
+                shaped[cell] = shaped[cell - wide * wide] + plane[c]
+                tall[cell] = tall[cell - wide * wide] + tall_plane[c]
+            }
+        }
+    }
+    let cells = AROUND_SIDE * AROUND_SIDE * AROUND_SIDE
+    Nearby { low, states, shaped, tall, empty, any_tall, loss: Vec.filled(cells, -1.0), taken: Vec.filled<u32>(cells, 0), blasts: 0, from: (0, 0, 0), seen: Map.new() }
+}
+
+fn World.keep_around(mut w: World, blast: Blast, move around: Nearby) {
+    w.around.insert(pack_position(blast.x.floor().to_i32(), blast.y.floor().to_i32(), blast.z.floor().to_i32()), move around)
+}
+
+/// The cells from `a` to `b` that a sum counts, all of them counted from the low corner of the region.
+fn summed(sums: Vec<u32>, a: (u64, u64, u64), b: (u64, u64, u64)) -> u32 {
+    let wide = AROUND_SIDE + 1
+    let (x, y, z) = (b.0 + 1, b.1 + 1, b.2 + 1)
+    // added first, so it never goes below zero on the way
+    let plus = sums[(x * wide + y) * wide + z] + sums[(a.0 * wide + a.1) * wide + z] + sums[(a.0 * wide + y) * wide + a.2] + sums[(x * wide + a.1) * wide + a.2]
+    plus - sums[(a.0 * wide + y) * wide + z] - sums[(x * wide + a.1) * wide + z] - sums[(x * wide + y) * wide + a.2] - sums[(a.0 * wide + a.1) * wide + a.2]
+}
+
+/// Whether no shape can stop a ray anywhere between `low` and `high`. `false` when it cannot tell.
+fn Nearby.clear(a: Nearby, low: (f64, f64, f64), high: (f64, f64, f64)) -> bool {
+    let x0 = low.0.floor().to_i32() - a.low.0
+    let y0 = low.1.floor().to_i32() - a.low.1
+    let z0 = low.2.floor().to_i32() - a.low.2
+    let x1 = high.0.floor().to_i32() - a.low.0
+    let y1 = high.1.floor().to_i32() - a.low.1
+    let z1 = high.2.floor().to_i32() - a.low.2
+    let side = AROUND_SIDE.to_u32().to_i32()
+    // one layer more below, where a fence would reach up from
+    if x0 < 0 || y0 < 1 || z0 < 0 || x1 >= side || y1 >= side || z1 >= side { return false }
+    let from = (x0.to_i64().to_u64(), y0.to_i64().to_u64(), z0.to_i64().to_u64())
+    let to = (x1.to_i64().to_u64(), y1.to_i64().to_u64(), z1.to_i64().to_u64())
+    summed(a.shaped, from, to) == 0 && (!a.any_tall || summed(a.tall, (from.0, from.1 - 1, from.2), (to.0, from.1 - 1, to.2)) == 0)
+}
+
+fn World.ray_loss(w: World, at: (i32, i32, i32), state: u16) -> f64 {
+    let block = w.data.states[state.to_u64()].block.to_u64()
+    let wet = w.fluid(at.0, at.1, at.2) != 0
+    (std.f32.max(w.data.blocks[block].blast_resistance, if wet { 100.0 } else { 0.0 }).to_f64() + 0.3) * 0.3
+}
+
 /// The blocks the rays from the centre are strong enough to break.
-fn World.blown(mut w: World, blast: Blast) -> Vec<(i32, i32, i32)> {
+fn World.blown(mut w: World, blast: Blast, mut around: Nearby) -> Vec<(i32, i32, i32)> {
+    // the draws are the same whether there is anything to hit or not
+    if around.empty && blast.radius <= 5.0 {
+        for _ in 0..(16 * 16 * 16 - 14 * 14 * 14u64) { let _ = w.ground.chance() }
+        return []
+    }
+    // cells past the region, for a radius that reaches so far
     let seen: Set<i64> = Set.new()
+    around.blasts += 1
     let out: Vec<(i32, i32, i32)> = []
     for i in 0i32..16 {
         for j in 0i32..16 {
@@ -34,19 +155,49 @@ fn World.blown(mut w: World, blast: Blast) -> Vec<(i32, i32, i32)> {
                 let length = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
                 let power = blast.radius.to_f64() * (0.7 + w.ground.chance() * 0.6)
                 let (x, y, z) = (blast.x, blast.y, blast.z)
+                let (sx, sy, sz) = (dx / length * RAY_STEP, dy / length * RAY_STEP, dz / length * RAY_STEP)
+                // a ray takes three or so steps through a cell, which is read once
+                let last: (i32, i32, i32) = (2147483647, 0, 0)
+                let loss: f64 = 0.0
+                let side = AROUND_SIDE.to_u32().to_i32()
                 while power > 0.0 {
                     let at = (x.floor().to_i32(), y.floor().to_i32(), z.floor().to_i32())
-                    let .Some(state) = w.block(at.0, at.1, at.2) else { break }
-                    let block = w.data.states[state.to_u64()].block.to_u64()
-                    let wet = w.fluid(at.0, at.1, at.2) != 0
-                    if state != 0 || wet {
-                        let resistance = std.f32.max(w.data.blocks[block].blast_resistance, if wet { 100.0 } else { 0.0 })
-                        power -= (resistance.to_f64() + 0.3) * 0.3
+                    let entered = at.0 != last.0 || at.1 != last.1 || at.2 != last.2
+                    let state: u16 = 0
+                    let cell: u64 = std.u64.MAX
+                    if entered {
+                        last = at
+                        let (ax, ay, az) = (at.0 - around.low.0, at.1 - around.low.1, at.2 - around.low.2)
+                        if ax >= 0 && ay >= 0 && az >= 0 && ax < side && ay < side && az < side {
+                            cell = (ax.to_i64().to_u64() * AROUND_SIDE + ay.to_i64().to_u64()) * AROUND_SIDE + az.to_i64().to_u64()
+                            state = around.states[cell]
+                        } else {
+                            state = w.block(at.0, at.1, at.2) ?? UNLOADED
+                        }
+                        if state == UNLOADED { break }
+                        loss = 0.0
+                        if state != 0 {
+                            if cell != std.u64.MAX && around.loss[cell] >= 0.0 {
+                                loss = around.loss[cell]
+                            } else {
+                                loss = w.ray_loss(at, state)
+                                if cell != std.u64.MAX { around.loss[cell] = loss }
+                            }
+                        }
                     }
-                    if power > 0.0 && state != 0 && seen.insert(pack_position(at.0, at.1, at.2)) { out.push(at) }
-                    x += dx / length * RAY_STEP
-                    y += dy / length * RAY_STEP
-                    z += dz / length * RAY_STEP
+                    power -= loss
+                    // later steps in the same cell are weaker, so only the first can add it
+                    if entered && power > 0.0 && state != 0 {
+                        if cell == std.u64.MAX {
+                            if seen.insert(pack_position(at.0, at.1, at.2)) { out.push(at) }
+                        } else if around.taken[cell] != around.blasts {
+                            around.taken[cell] = around.blasts
+                            out.push(at)
+                        }
+                    }
+                    x += sx
+                    y += sy
+                    z += sz
                     power -= RAY_LOSS
                 }
             }
@@ -97,10 +248,36 @@ fn World.blow_up(mut w: World, blast: Blast, blocks: Vec<(i32, i32, i32)>) {
     for i in 0..stacks.len() { w.pop(places[i], stacks[i].dup()) }
 }
 
+/// Where the points of a ray can lie on one axis, from ends at `a` to `b` towards `c`, none
+/// closer to an end than `part` of the way.
+fn span(a: f64, b: f64, c: f64, part: f64) -> (f64, f64) {
+    let slack = 0.001001
+    let (near_a, near_b) = (a + (c - a) * part, b + (c - b) * part)
+    let (far_a, far_b) = (a + (c - a) * (1.0 - part), b + (c - b) * (1.0 - part))
+    (std.num.min(std.num.min(near_a, near_b), std.num.min(far_a, far_b)) - slack,
+        std.num.max(std.num.max(near_a, near_b), std.num.max(far_a, far_b)) + slack)
+}
+
 /// How much of a box the centre sees, from 0 to 1.
-fn World.exposed(w: World, blast: Blast, feet: (f64, f64, f64), half: f64, height: f64) -> f64 {
+fn World.exposed(w: World, blast: Blast, mut around: Nearby, feet: (f64, f64, f64), half: f64, height: f64) -> f64 {
     let (xs, ys) = (1.0 / (half * 4.0 + 1.0), 1.0 / (height * 2.0 + 1.0))
     let off = (1.0 - (1.0 / xs).floor() * xs) / 2.0
+    // Every ray is seen at points between its ends, never closer to one than a fifth of a block
+    // over its length. With no shape anywhere around those points, every ray gets through.
+    let low = (feet.0 - half + off, feet.1, feet.2 - half + off)
+    let high = (feet.0 + half + off, feet.1 + height, feet.2 + half + off)
+    // no point of the box is farther off than the push reaches and the box is wide
+    let part = 1.0 / ((blast.radius.to_f64() * 2.0 + 4.0) * 5.0)
+    let (sx, sy, sz) = (span(low.0, high.0, blast.x, part), span(low.1, high.1, blast.y, part), span(low.2, high.2, blast.z, part))
+    if around.clear((sx.0, sy.0, sz.0), (sx.1, sy.1, sz.1)) { return 1.0 }
+    // boxes stacked in one place see the same
+    let from = (blast.x.to_bits(), blast.y.to_bits(), blast.z.to_bits())
+    if from.0 != around.from.0 || from.1 != around.from.1 || from.2 != around.from.2 {
+        around.from = from
+        around.seen.clear()
+    }
+    let key = (feet.0.to_bits(), feet.1.to_bits(), feet.2.to_bits(), half.to_bits() ^ (height.to_bits() << 1))
+    if around.seen.lookup(key) is .Some(share) { return share }
     let hits = 0u64
     let count = 0u64
     let a: f64 = 0.0
@@ -118,16 +295,18 @@ fn World.exposed(w: World, blast: Blast, feet: (f64, f64, f64), half: f64, heigh
         }
         a += xs
     }
-    hits.to_f64() / count.to_f64()
+    let share = hits.to_f64() / count.to_f64()
+    around.seen.insert(key, share)
+    share
 }
 
 /// What an explosion does to a body: the damage, and the speed it adds.
-fn World.impact(w: World, blast: Blast, feet: (f64, f64, f64), half: f64, height: f64, eyes: f64) -> Option<(f32, (f64, f64, f64))> {
+fn World.impact(w: World, blast: Blast, mut around: Nearby, feet: (f64, f64, f64), half: f64, height: f64, eyes: f64) -> Option<(f32, (f64, f64, f64))> {
     let across = blast.radius.to_f64() * 2.0
     let (dx, dy, dz) = (feet.0 - blast.x, feet.1 - blast.y, feet.2 - blast.z)
     let far = std.f64.sqrt(dx * dx + dy * dy + dz * dz) / across
     if far > 1.0 { return .None }
-    let seen = w.exposed(blast, feet, half, height)
+    let seen = w.exposed(blast, mut around, feet, half, height)
     let power = (1.0 - far) * seen
     let damage = ((power * power + power) / 2.0 * 7.0 * across + 1.0).to_f32()
     let up = dy + eyes
@@ -136,23 +315,23 @@ fn World.impact(w: World, blast: Blast, feet: (f64, f64, f64), half: f64, height
 }
 
 /// Hurts and pushes TNT and the items that were there before the blast, not what it leaves.
-fn World.scatter(mut w: World, blast: Blast, first_new: i64) {
+fn World.scatter(mut w: World, blast: Blast, mut around: Nearby, first_new: i64) {
     for i in 0..w.ground.tnt.len() {
         let t = w.ground.tnt[i]
         if t.done || t.entity >= first_new { continue }
         // TNT is pushed from its feet, not its eyes
-        let .Some(hit) = w.impact(blast, (t.x, t.y, t.z), TNT_SIZE / 2.0, TNT_SIZE, 0.0) else { continue }
+        let .Some(hit) = w.impact(blast, mut around, (t.x, t.y, t.z), TNT_SIZE / 2.0, TNT_SIZE, 0.0) else { continue }
         w.ground.tnt[i].vx += hit.1.0
         w.ground.tnt[i].vy += hit.1.1
         w.ground.tnt[i].vz += hit.1.2
         w.ground.tnt[i].kept = false
-        w.ground.tnt[i].report()
+        w.ground.tnt[i].pushed = true
     }
     for i in 0..w.ground.items.len() {
         let one = w.ground.items[i]
         if one.entity >= first_new || one.stack.is_empty() || w.items.menus.items.list[one.stack.item].name == "nether_star" { continue }
         let (x, y, z) = (one.x, one.y, one.z)
-        let .Some(hit) = w.impact(blast, (x, y, z), ITEM_SIZE / 2.0, ITEM_SIZE, ITEM_SIZE * 0.85) else { continue }
+        let .Some(hit) = w.impact(blast, mut around, (x, y, z), ITEM_SIZE / 2.0, ITEM_SIZE, ITEM_SIZE * 0.85) else { continue }
         w.ground.items[i].kept = false
         w.ground.items[i].burning = std.num.min(w.ground.items[i].burning.to_u32().to_f32() + hit.0.ceil(), ITEM_HEALTH.to_u32().to_f32()).to_u32().to_u8()
         if w.ground.items[i].burning >= ITEM_HEALTH {
@@ -163,6 +342,20 @@ fn World.scatter(mut w: World, blast: Blast, first_new: i64) {
         w.ground.items[i].vy += hit.1.1
         w.ground.items[i].vz += hit.1.2
         w.ground.items[i].ground = false
+        w.ground.items[i].pushed = true
+    }
+}
+
+/// Tells of what the blasts pushed, once however many did, and takes out what they destroyed.
+fn World.after_blasts(mut w: World) {
+    for i in 0..w.ground.tnt.len() {
+        if !w.ground.tnt[i].pushed { continue }
+        w.ground.tnt[i].pushed = false
+        w.ground.tnt[i].report()
+    }
+    for i in 0..w.ground.items.len() {
+        if !w.ground.items[i].pushed || w.ground.items[i].stack.is_empty() { continue }
+        w.ground.items[i].pushed = false
         let speed = w.ground.items[i].speed()
         w.ground.items[i].news.push(speed)
     }
@@ -171,15 +364,15 @@ fn World.scatter(mut w: World, blast: Blast, first_new: i64) {
 
 /// Hurts and pushes what is around, then takes the blocks.
 // shortcut: arrows and falling blocks are not pushed.
-fn World.explode(mut w: World, blast: Blast, first_new: i64) {
+fn World.explode(mut w: World, blast: Blast, move around: Nearby, first_new: i64) {
     // What breaks is settled before anything is hurt, and seen with the blocks still there.
-    let blocks = w.blown(blast)
-    w.scatter(blast, first_new)
+    let blocks = w.blown(blast, mut around)
+    w.scatter(blast, mut around, first_new)
     let ids: Vec<i64> = []
     for id in w.herd.mobs.keys_view() { ids.push(id) }
     for id in ids {
         let .Some(m) = w.herd.mobs.remove(id) else { continue }
-        if m.alive() && w.impact(blast, (m.x, m.y, m.z), m.width / 2.0, m.height, m.eyes) is .Some(hit) {
+        if m.alive() && w.impact(blast, mut around, (m.x, m.y, m.z), m.width / 2.0, m.height, m.eyes) is .Some(hit) {
             let _ = m.hurt_by(mut w, .Explosion, hit.0, .None)
             m.vx += hit.1.0
             m.vy += hit.1.1
@@ -187,6 +380,8 @@ fn World.explode(mut w: World, blast: Blast, first_new: i64) {
         }
         w.herd.mobs.insert(id, move m)
     }
+    // a block that goes drops all of these
+    w.keep_around(blast, move around)
     w.blow_up(blast, blocks)
     // The blast and what it left reach the disk soon, and together.
     w.save_soon = true
@@ -216,18 +411,21 @@ fn World.boom(w: World, blast: Blast, push: Option<(f64, f64, f64)>) -> std.byte
 /// Applies this tick's explosions, now that the players are at hand.
 pub fn explosions(mut clients: Map<i32, Client>, mut w: World) {
     for blast in std.mem.replace(mut w.blasts, []) { detonate(mut clients, mut w, blast) }
+    w.after_blasts()
+    w.around.clear()
 }
 
 fn detonate(mut clients: Map<i32, Client>, mut w: World, blast: Blast) {
     // what dies of this blast drops after it has passed
     let first_new = w.ground.next
+    let around = w.look_around(blast)
     // Players first: the blocks still shield them.
     for fd in fds(clients) {
         let .Some(one) = clients.remove(fd) else { continue }
         if one.conn.state == .Play && !one.conn.closing {
             let at = one.conn.pose
             let tall = if at.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
-            let hit: Option<(f32, (f64, f64, f64))> = if one.conn.vitals.dead() { .None } else { w.impact(blast, (at.x, at.y, at.z), HALF_WIDTH, tall, if at.sneaking { SNEAKING_EYES } else { EYES }) }
+            let hit: Option<(f32, (f64, f64, f64))> = if one.conn.vitals.dead() { .None } else { w.impact(blast, mut around, (at.x, at.y, at.z), HALF_WIDTH, tall, if at.sneaking { SNEAKING_EYES } else { EYES }) }
             let push: Option<(f64, f64, f64)> = .None
             if hit is .Some(h) {
                 let by: Option<Killer> = if blast.mob < 0 { .None } else { .Some(Killer { entity: blast.mob, name: blast.name.clone(), looting: 0, smelts: false }) }
@@ -239,5 +437,5 @@ fn detonate(mut clients: Map<i32, Client>, mut w: World, blast: Blast) {
         }
         clients.insert(fd, move one)
     }
-    w.explode(blast, first_new)
+    w.explode(blast, move around, first_new)
 }
