@@ -441,3 +441,21 @@ fn Engine.vine_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state:
     }
     if before != after && e.has_sides(after) { let _ = e.set(l, below, after, UPDATE_CLIENTS) }
 }
+
+/// Vanilla's bone meal on what grows in the ground. `false` when it does nothing there.
+// shortcut: crops, stems, cocoa and berries; grass, moss, flowers, water plants and saplings come later.
+pub fn Engine.fertilize<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) -> bool {
+    let state = e.get(l, p)
+    let kind = e.info[e.rules.block(state)].grows
+    let (ripe, more): (u16, u16) = if kind == CROP { (7, 2 + (e.next_random() % 4).to_u32().to_u16()) }
+        else if kind == STEM { (7, 2 + (e.next_random() % 4).to_u32().to_u16()) }
+        // a third of what other crops get
+        else if kind == BEETROOT { (3, (2 + (e.next_random() % 4).to_u32().to_u16()) / 3) }
+        else if kind == COCOA { (2, 1) }
+        else if kind == BERRIES { (3, 1) }
+        else { return false }
+    let age = e.age(state)
+    if age >= ripe { return false }
+    let _ = e.set(l, p, e.aged(state, std.num.min(age + more, ripe)), UPDATE_CLIENTS)
+    true
+}

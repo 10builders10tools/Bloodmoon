@@ -1,0 +1,262 @@
+/// What a dispenser does with an item: the behaviour the item names in the data.
+// shortcut: arrows are the only thing shot and no player can pick them up again, boats, minecarts, TNT,
+// bottles, shears, fish buckets and the rest are thrown out as items. Add each with what it needs.
+namespace server
+
+const DISPENSER_SLOTS: u64 = 9
+const BONE_MEAL_EVENT: i32 = 1505
+const BONE_MEAL_PARTICLES: i32 = 15
+/// Vanilla's `ProjectileDispenseBehavior` for arrows.
+const SHOT_POWER: f64 = 1.1
+const SHOT_SPREAD: f64 = 0.103365
+const SHOT_DAMAGE: f64 = 2.0
+
+/// What became of the item.
+enum Used {
+    /// Thrown out, as by a dropper.
+    Spit,
+    /// Nothing happened and it stays.
+    Failed,
+    /// One is gone.
+    One,
+    /// One is gone and leaves another item.
+    Left { rest: inventory.Stack },
+    /// The stack in the slot is now this one.
+    Now { stack: inventory.Stack },
+}
+
+/// Who an armor piece could be put on.
+pub struct Wearer {
+    entity: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    height: f64,
+    /// Feet, legs, chest and head with nothing on them, as the inventory counts them.
+    bare: [bool; 4],
+}
+
+fn World.item_of(w: World, name: str) -> Option<inventory.Stack> {
+    let .Some(id) = w.items.menus.items.find(name) else { return .None }
+    .Some(inventory.Stack.of(id, 1))
+}
+
+fn World.at_state(w: World, at: (i32, i32, i32)) -> u16 { w.block(at.0, at.1, at.2) ?? 0 }
+
+fn World.put_state(mut w: World, at: (i32, i32, i32), state: u16) {
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    let _ = w.pulse.place(seen, placing.Set { x: at.0, y: at.1, z: at.2, state })
+    w.settle()
+}
+
+fn World.state_named(w: World, name: str) -> Option<u16> {
+    let .Some(block) = w.block_ids.lookup(name.clone()) else { return .None }
+    .Some(w.data.blocks[block.to_u64()].default_state)
+}
+
+fn World.pour_out(mut w: World, front: (i32, i32, i32), name: str) -> Used {
+    if name == "water_bucket" || name == "lava_bucket" {
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        if !w.pulse.fill(seen, placing.Pos { x: front.0, y: front.1, z: front.2 }, name == "lava_bucket") { return .Spit }
+        w.settle()
+    } else if name == "powder_snow_bucket" {
+        let .Some(snow) = w.state_named("powder_snow") else { return .Spit }
+        if w.block(front.0, front.1, front.2) != .Some(0) { return .Spit }
+        w.put_state(front, snow)
+    } else {
+        return .Spit
+    }
+    let .Some(rest) = w.item_of("bucket") else { return .One }
+    .Left { rest: move rest }
+}
+
+fn World.take_up(mut w: World, front: (i32, i32, i32)) -> Used {
+    let state = w.at_state(front)
+    let full = if w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name == "powder_snow" {
+        w.put_state(front, 0)
+        "powder_snow_bucket"
+    } else {
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        let .Some(lava) = w.pulse.scoop(seen, placing.Pos { x: front.0, y: front.1, z: front.2 }) else { return .Spit }
+        w.settle()
+        if lava { "lava_bucket" } else { "water_bucket" }
+    }
+    let .Some(rest) = w.item_of(full) else { return .Spit }
+    .Left { rest: move rest }
+}
+
+/// Flint and steel: a fire on solid ground, or a candle or campfire lit.
+// shortcut: no fire on the side of something flammable, add it with fire that spreads.
+fn World.ignite(mut w: World, front: (i32, i32, i32), item: inventory.Stack) -> Used {
+    let state = w.at_state(front)
+    let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
+    let below = w.at_state((front.0, front.1 - 1, front.2))
+    if state == 0 && w.has_flag(below, bloodmoon_data.FLAG_SOLID_BLOCK) {
+        let ground = w.data.blocks[w.data.states[below.to_u64()].block.to_u64()].name.clone()
+        let .Some(fire) = w.state_named(if ground == "soul_sand" || ground == "soul_soil" { "soul_fire" } else { "fire" }) else { return .Failed }
+        w.put_state(front, fire)
+    } else if (name.ends_with("candle") || name.ends_with("campfire")) && property(w.data, state, "lit") == "false"
+        && property(w.data, state, "waterlogged") != "true" {
+        let p = placing.Pos { x: front.0, y: front.1, z: front.2 }
+        w.pulse.set_lit(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p, true)
+        w.settle()
+    } else {
+        return .Failed
+    }
+    let max = w.data.items[item.item].max_damage.to_u64()
+    let level = w.survival.level(item, "unbreaking")
+    if max == 0 || (level > 0 && w.ground.chance() < level.to_f64() / (level + 1).to_f64()) { return .Now { stack: item.dup() } }
+    let damage = damage_of(item) + 1
+    .Now { stack: if damage >= max { inventory.Stack.empty() } else { damaged(item, damage) } }
+}
+
+fn World.equip(mut w: World, front: (i32, i32, i32), item: inventory.Stack) -> Used {
+    let slot: u64 = match w.items.menus.items.list[item.item].equip {
+        .Feet => 0,
+        .Legs => 1,
+        .Chest => 2,
+        .Head => 3,
+        .None | .Offhand | .Body | .Saddle => return .Spit,
+    }
+    for i in 0..w.wearers.len() {
+        let p = w.wearers[i]
+        let touches = p.x + HALF_WIDTH > front.0.to_f64() && p.x - HALF_WIDTH < front.0.to_f64() + 1.0
+            && p.z + HALF_WIDTH > front.2.to_f64() && p.z - HALF_WIDTH < front.2.to_f64() + 1.0
+            && p.y + p.height > front.1.to_f64() && p.y < front.1.to_f64() + 1.0
+        if !touches || !p.bare[slot] { continue }
+        w.wearers[i].bare[slot] = false
+        w.worn.push((p.entity, FIRST_ARMOR + slot, item.with_count(1)))
+        return .One
+    }
+    .Spit
+}
+
+fn World.hatch(mut w: World, front: (i32, i32, i32), name: str) -> Used {
+    if !name.ends_with("_spawn_egg") || w.herd.mobs.len() >= MAX_MOBS { return .Failed }
+    let .Some(kind) = kind_named(name[0..name.len() - "_spawn_egg".len()].clone()) else { return .Failed }
+    let .Some(_) = w.spawn_mob(kind, front.0.to_f64() + 0.5, front.1.to_f64(), front.2.to_f64() + 0.5) else { return .Failed }
+    .One
+}
+
+fn World.shoot_arrow(mut w: World, at: (i32, i32, i32), d: (i32, i32, i32)) -> Used {
+    let .Some(type_id) = w.entity_type("arrow") else { return .Spit }
+    let (dx, dy, dz) = (d.0.to_f64(), d.1.to_f64(), d.2.to_f64())
+    let vx = (dx + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
+    let vy = (dy + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
+    let vz = (dz + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
+    let entity = w.ground.next
+    w.ground.next += 1
+    w.herd.arrows.push(Arrow {
+        entity, type_id, owner: -1, shooter: "entity.minecraft.arrow", x: at.0.to_f64() + 0.5 + 0.7 * dx,
+        y: at.1.to_f64() + 0.6 + 0.7 * dy, z: at.2.to_f64() + 0.5 + 0.7 * dz, vx, vy, vz,
+        power: SHOT_DAMAGE, stuck: .None, time: 0, life: 0, done: false, news: [],
+    })
+    .One
+}
+
+/// Uses the item in `slot` of the dispenser at `at` on the block it faces.
+fn World.use_item_of(mut w: World, at: (i32, i32, i32), slot: u64, facing: str) -> Used {
+    let item = if w.boxes.items.get_view(box_key(at)) is .Some(stacks) { stacks[slot].dup() } else { return .Failed }
+    let kind = w.items.menus.items.list[item.item].dispense.clone()
+    let name = w.items.menus.items.list[item.item].name.clone()
+    let front = beside_named(at, facing)
+    // the block it would change is not there to be changed
+    if w.block(front.0, front.1, front.2) is .None { return .Spit }
+    match kind {
+        "shulker_box" => if w.dispense_shulker(at, facing, item) { .One } else { .Failed },
+        "filled_bucket" => w.pour_out(front, name),
+        "empty_bucket" => w.take_up(front),
+        "flint_and_steel" => w.ignite(front, item),
+        "bone_meal" => {
+            let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+            if !w.pulse.fertilize(seen, placing.Pos { x: front.0, y: front.1, z: front.2 }) { return .Failed }
+            w.settle()
+            w.level_event(front.0, front.1, front.2, BONE_MEAL_EVENT, BONE_MEAL_PARTICLES, -1)
+            .One
+        },
+        "equipment" => w.equip(front, item),
+        "spawn_egg" => w.hatch(front, name),
+        "default_projectile" => if name == "arrow" { w.shoot_arrow(at, toward(facing)) } else { .Spit },
+        _ => .Spit,
+    }
+}
+
+/// Vanilla's `consumeWithRemainder`: what is left takes the slot, or another one, or falls out.
+fn World.keep_rest(mut w: World, at: (i32, i32, i32), slot: u64, move rest: inventory.Stack, facing: str) {
+    let key = box_key(at)
+    if w.boxes.items.get_view(key) is .Some(stacks) && !stacks[slot].is_empty() {
+        if !w.put_in([at], mut rest, placing.UP) { w.spit(at, facing, move rest) }
+        return
+    }
+    let stacks = w.boxes.items.remove(key) ?? return
+    stacks[slot] = move rest
+    w.boxes.items.insert(key, move stacks)
+}
+
+fn World.set_slot_of(mut w: World, at: (i32, i32, i32), slot: u64, move stack: inventory.Stack) {
+    let key = box_key(at)
+    let stacks = w.boxes.items.remove(key) ?? return
+    stacks[slot] = move stack
+    w.boxes.items.insert(key, move stacks)
+    let _ = w.boxes.changed.insert(key)
+}
+
+fn World.take_one(mut w: World, at: (i32, i32, i32), slot: u64) -> inventory.Stack {
+    let key = box_key(at)
+    let one = inventory.Stack.empty()
+    let stacks = w.boxes.items.remove(key) ?? return one
+    one = stacks[slot].split(1)
+    w.boxes.items.insert(key, move stacks)
+    let _ = w.boxes.changed.insert(key)
+    one
+}
+
+/// Vanilla's `DispenserBlock.dispenseFrom` once a slot is picked.
+fn World.use_dispenser(mut w: World, at: (i32, i32, i32), slot: u64, facing: str) {
+    let used = w.use_item_of(at, slot, facing)
+    let failed = false
+    match used {
+        .Spit => {
+            let one = w.take_one(at, slot)
+            w.spit(at, facing, move one)
+            return
+        },
+        .Failed => failed = true,
+        .One => { let _ = w.take_one(at, slot) },
+        .Left { rest } => {
+            let _ = w.take_one(at, slot)
+            w.keep_rest(at, slot, move rest, facing)
+        },
+        .Now { stack } => w.set_slot_of(at, slot, move stack),
+    }
+    w.puff(at, facing, if failed { EMPTY_EVENT } else { CLICK_EVENT })
+    w.contents_changed([at])
+}
+
+/// Puts on what was queued this tick. Nobody leaves between `wearers` and this.
+pub fn dress(mut clients: Map<i32, Client>, mut w: World) {
+    for one in std.mem.replace(mut w.worn, []) {
+        let (entity, slot, stack) = (one.0, one.1, one.2.dup())
+        let .Some(fd) = client_of(clients, entity) else { continue }
+        let .Some(client) = clients.remove(fd) else { continue }
+        let menu = client.conn.bag.top()
+        client.conn.bag.menus[menu].stacks[slot] = move stack
+        client.conn.bag.menus[menu].refresh(w.items.menus)
+        clients.insert(fd, move client)
+    }
+}
+
+pub fn wearers(clients: Map<i32, Client>) -> Vec<Wearer> {
+    let out: Vec<Wearer> = []
+    for fd in clients.keys_view() {
+        let .Some(client) = clients.get_view(fd) else { continue }
+        if client.conn.state != .Play || client.conn.closing || client.conn.vitals.dead() { continue }
+        let bare: [bool; 4] = [false; 4]
+        let menu = client.conn.bag.top()
+        for i in 0..4u64 { bare[i] = client.conn.bag.menus[menu].stacks[FIRST_ARMOR + i].is_empty() }
+        let p = client.conn.pose
+        let height = if p.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+        out.push(Wearer { entity: client.conn.entity.to_i32(), x: p.x, y: p.y, z: p.z, height, bare })
+    }
+    out
+}

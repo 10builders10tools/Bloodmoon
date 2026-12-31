@@ -22,6 +22,8 @@ pub struct Item {
     pub burn: str = ""
     /// Fire and lava do not destroy it.
     pub fireproof: bool = false
+    /// What a dispenser does with it.
+    pub dispense: str = ""
 }
 
 /// Item table indexed by network id. Id 0 is air.
@@ -82,7 +84,7 @@ fn parse_item(name: str, c: std.json.Cursor) -> Item fails { std.json.Bad } {
     item.max = parts.u64_or(MAX_STACK_SIZE, 1)?
     if parts.get_field("minecraft:cooking_fuel")? is .Some(f) {
         item.fuel = true
-        item.burn = strip_namespace(f.field("burn_time")?.as_str()?)
+        if f.get_field("burn_time")? is .Some(b) { item.burn = strip_namespace(b.as_str()?) }
     }
     if parts.get_field("minecraft:damage_resistant")? is .Some(r) {
         item.fireproof = r.field("types")?.as_str()? == "#minecraft:is_fire"
@@ -90,6 +92,7 @@ fn parse_item(name: str, c: std.json.Cursor) -> Item fails { std.json.Bad } {
     if parts.get_field(EQUIPPABLE)? is .Some(e) {
         read_equippable(e, mut item)?
     }
+    if parts.get_field("minecraft:dispense_behavior")? is .Some(b) { item.dispense = strip_namespace(b.as_str()?) }
     if c.get_field("crafting_remainder")? is .Some(r) {
         let id = r.field("id")?.as_str()?
         item.remainder = strip_namespace(id)
@@ -250,7 +253,9 @@ pub fn Stack.binds(s: Stack) -> bool {
 pub fn Stack.valid(s: Stack, items: Items) -> bool {
     if s.item >= items.list.len() || s.count > MAX_COUNT || s.patch.len() > MAX_PATCH { return false }
     for i in 0..s.patch.len() {
-        if s.patch[i].data.len() > MAX_DATA || s.patch[i].name.len() > 256 { return false }
+        // a box of items holds many components' worth
+        let most = if s.patch[i].name == "minecraft:container" { 32 * MAX_DATA } else { MAX_DATA }
+        if s.patch[i].data.len() > most || s.patch[i].name.len() > 256 { return false }
         if patched(s, s.patch[i].name) is .Some(first) && first != i { return false }
     }
     true

@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.9"
+pub const VERSION: str = "0.0.10"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -355,7 +355,9 @@ fn serve(
             next = if now > next + MAX_BEHIND { now + TICK } else { next + TICK }
             ticks += 1
             world.load(made, now)
+            world.wearers = wearers(clients)
             world.advance(poses(clients))
+            dress(mut clients, mut world)
             world.tick_items(centers(clients))
             loop {
                 let .Ok(verdict) = verdicts.try_recv() else { break }
