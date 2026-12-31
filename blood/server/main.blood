@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.12"
+pub const VERSION: str = "0.0.13"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -452,7 +452,7 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
     world.survival.mode = args.mode
     assets.spawn = generator.spawn()
     world.spawns = load_spawns(args.assets, assets.biomes)?
-    world.seed = seed.value
+    world.seed = worldgen.Seed { value: seed.value, secret: seed.secret }
     world.spawn_point = assets.spawn
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
     let socket = std.sys.Net.listen(address, std.sys.ListenOptions { reuse_addr: true })?
