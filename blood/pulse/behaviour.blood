@@ -18,6 +18,7 @@ fn Engine.on_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, stat
         .NoteBlock => e.note_neighbor(l, p, state),
         .Piston => e.piston_check(l, p, state),
         .PistonHead => e.head_neighbor(l, p, state, source),
+        .Rail | .PoweredRail | .DetectorRail => e.rail_neighbor(l, p, state, source),
         _ => {},
     }
 }
@@ -28,6 +29,7 @@ fn Engine.shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16
         // rails follow their neighbours in neighbour updates, not shape updates
         .Rail | .PoweredRail | .DetectorRail => state,
         .Repeater => e.repeater_shape(l, p, state, dir),
+        .Tripwire => e.tripwire_shape(state, dir, neighbor),
         .Comparator => if dir == placing.DOWN && !e.gate_supported(l, p) { AIR } else { state },
         .Observer => e.observer_shape(p, state, dir),
         .PistonHead => if placing.opposite(dir) == e.rules.facing(state) && !e.head_fits(l, p, state) { AIR } else { state },
@@ -42,6 +44,8 @@ fn Engine.on_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state:
         .Repeater | .Comparator => e.gate_front(l, p, state),
         .Torch | .WallTorch => e.torch_updates(l, p, e.rules.block(state)),
         .Observer => e.observer_placed(l, p, state, old),
+        .Rail | .PoweredRail | .DetectorRail => e.rail_placed(l, p, state, old),
+        .Tripwire => if e.rules.block(old) != e.rules.block(state) { e.tripwire_source(l, p, state) },
         .Piston => {
             if e.rules.block(old) != e.rules.block(state) && !e.moving.contains(placing.key(p)) { e.piston_check(l, p, state) }
         },
@@ -69,6 +73,10 @@ fn Engine.on_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: 
         .Torch | .WallTorch => e.torch_updates(l, p, e.rules.block(old)),
         .Lever | .Button => if e.powered(old) { e.switch_updates(l, p, old) },
         .Plate | .WeightedPlate => if e.plate_output(old) > 0 { e.plate_updates(l, p, e.rules.block(old)) },
+        .Rail | .PoweredRail | .DetectorRail => e.rail_removed(l, p, old),
+        // a wire that is gone counts as tripped
+        .Tripwire => e.tripwire_source(l, p, e.rules.with_bool(old, placing.P_POWERED, true)),
+        .Hook => e.hook_removed(l, p, old),
         _ => {},
     }
 }
@@ -83,6 +91,8 @@ fn Engine.on_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u
         .Plate | .WeightedPlate => if e.plate_output(state) > 0 { e.plate_check(l, p, state) },
         .Target => e.target_tick(l, p, state),
         .Observer => e.observer_tick(l, p, state),
+        .Tripwire => if e.powered(state) { e.tripwire_check(l, p, state) },
+        .Hook => e.hook_update(l, p, state, false, true, 0, AIR),
         _ => {},
     }
 }
@@ -93,6 +103,9 @@ fn Engine.entity_inside<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
     let state = e.get(l, p)
     match e.what(state) {
         .Plate | .WeightedPlate => if e.plate_output(state) == 0 { e.plate_check(l, p, state) },
+        .Tripwire => {
+            if !e.powered(state) && !e.has_tick(p, e.rules.block(state)) && e.tripped(p, state) { e.tripwire_check(l, p, state) }
+        },
         _ => {},
     }
 }

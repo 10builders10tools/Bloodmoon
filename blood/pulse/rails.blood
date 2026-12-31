@@ -1,0 +1,142 @@
+/// Rails. Their shapes are placing's; power and the order of updates are here.
+namespace pulse
+
+const RAIL_REACH: u32 = 8
+
+fn ascending(shape: u8) -> Option<u8> {
+    match shape {
+        placing.V_ASC_EAST => .Some(placing.EAST),
+        placing.V_ASC_WEST => .Some(placing.WEST),
+        placing.V_ASC_NORTH => .Some(placing.NORTH),
+        placing.V_ASC_SOUTH => .Some(placing.SOUTH),
+        _ => .None,
+    }
+}
+
+fn rail_ends(shape: u8) -> [u8; 2] {
+    match shape {
+        placing.V_EAST_WEST | placing.V_ASC_EAST | placing.V_ASC_WEST => [placing.WEST, placing.EAST],
+        placing.V_SOUTH_EAST => [placing.EAST, placing.SOUTH],
+        placing.V_SOUTH_WEST => [placing.WEST, placing.SOUTH],
+        placing.V_NORTH_WEST => [placing.WEST, placing.NORTH],
+        placing.V_NORTH_EAST => [placing.EAST, placing.NORTH],
+        _ => [placing.NORTH, placing.SOUTH],
+    }
+}
+
+fn Engine.rail_shape_of(e: Engine, state: u16) -> u8 { e.rules.get(state, placing.P_SHAPE) }
+
+fn Engine.rail_holds<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    e.rules.sturdy(e.get(l, p.to(placing.DOWN)), placing.UP)
+}
+
+fn Engine.rail_valid<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16) -> bool {
+    if !e.rail_holds(l, p) { return false }
+    if ascending(e.rail_shape_of(state)) is .Some(d) { return e.rail_holds(l, p.to(d).to(placing.UP)) }
+    true
+}
+
+/// Vanilla `RailState.place`: take the shape the neighbours give and turn them towards this one.
+fn Engine.rail_place<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, powered: bool, first: bool) {
+    let next = e.rules.rail_turn(e.look(l), p, state, powered)
+    if !first && next == state { return }
+    let _ = e.set(l, p, next, UPDATE_ALL)
+    for d in rail_ends(e.rail_shape_of(next)) {
+        if e.rules.rail_flank(e.look(l), p, d) is .Some(other) {
+            let _ = e.set(l, placing.Pos { x: other.x, y: other.y, z: other.z }, other.state, UPDATE_ALL)
+        }
+    }
+}
+
+fn Engine.signal_source(e: Engine, block: u64) -> bool {
+    let state = e.rules.default_state(block)
+    match e.what(state) {
+        .Repeater | .Observer => true,
+        _ => e.emits(state, placing.DOWN),
+    }
+}
+
+fn Engine.rail_count<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> u64 {
+    let count: u64 = 0
+    for d in [placing.NORTH, placing.SOUTH, placing.WEST, placing.EAST] {
+        let side = p.to(d)
+        if e.is_rail(e.get(l, side)) || e.is_rail(e.get(l, side.to(placing.UP))) || e.is_rail(e.get(l, side.to(placing.DOWN))) { count += 1 }
+    }
+    count
+}
+
+fn Engine.rail_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, source: u64) {
+    if !e.rail_valid(l, p, state) {
+        e.remove(l, p, false)
+    } else if e.what(state) == .PoweredRail {
+        e.rail_power(l, p, state)
+    } else if e.what(state) == .Rail && e.signal_source(source) && e.rail_count(l, p) == 3 {
+        // a junction switches its curve with power
+        e.rail_place(l, p, state, e.receives(l, p), false)
+    }
+}
+
+fn Engine.rail_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, old: u16) {
+    if e.rules.block(old) == e.rules.block(state) { return }
+    e.rail_place(l, p, state, e.receives(l, p), true)
+    if e.what(state) != .Rail { e.neighbor_changed(l, p, e.rules.block(state)) }
+}
+
+fn Engine.rail_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: u16) {
+    let block = e.rules.block(old)
+    if ascending(e.rail_shape_of(old)) is .Some(_) { e.update_neighbors(l, p.to(placing.UP), block) }
+    if e.what(old) != .Rail { e.plate_updates(l, p, block) }
+}
+
+fn Engine.rail_power<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let block = e.rules.block(state)
+    let powered = e.receives(l, p) || e.powered_by_rails(l, p, state, true, 0) || e.powered_by_rails(l, p, state, false, 0)
+    if e.powered(state) == powered { return }
+    let _ = e.set(l, p, e.rules.with_bool(state, placing.P_POWERED, powered), UPDATE_ALL)
+    e.update_neighbors(l, p.to(placing.DOWN), block)
+    if ascending(e.rail_shape_of(state)) is .Some(_) { e.update_neighbors(l, p.to(placing.UP), block) }
+}
+
+/// Follows the track up to eight rails for one that has a signal.
+fn Engine.powered_by_rails<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, forward: bool, depth: u32) -> bool {
+    if depth >= RAIL_REACH { return false }
+    let shape = e.rail_shape_of(state)
+    let q = p
+    let below = true
+    let line = placing.V_NORTH_SOUTH
+    match shape {
+        placing.V_NORTH_SOUTH => q.z += if forward { 1 } else { -1 },
+        placing.V_EAST_WEST => {
+            q.x += if forward { -1 } else { 1 }
+            line = placing.V_EAST_WEST
+        },
+        placing.V_ASC_EAST => {
+            if forward { q.x -= 1 } else { q.x += 1; q.y += 1; below = false }
+            line = placing.V_EAST_WEST
+        },
+        placing.V_ASC_WEST => {
+            if forward { q.x -= 1; q.y += 1; below = false } else { q.x += 1 }
+            line = placing.V_EAST_WEST
+        },
+        placing.V_ASC_NORTH => {
+            if forward { q.z += 1 } else { q.z -= 1; q.y += 1; below = false }
+        },
+        placing.V_ASC_SOUTH => {
+            if forward { q.z += 1; q.y += 1; below = false } else { q.z -= 1 }
+        },
+        _ => return false,
+    }
+    let block = e.rules.block(state)
+    e.rail_powered_at(l, block, q, forward, depth, line) || (below && e.rail_powered_at(l, block, q.to(placing.DOWN), forward, depth, line))
+}
+
+fn Engine.rail_powered_at<L: Level + Copy>(e: Engine, l: L, block: u64, p: placing.Pos, forward: bool, depth: u32, line: u8) -> bool {
+    let state = e.get(l, p)
+    if e.rules.block(state) != block { return false }
+    let shape = e.rail_shape_of(state)
+    let north_south = shape == placing.V_NORTH_SOUTH || shape == placing.V_ASC_NORTH || shape == placing.V_ASC_SOUTH
+    if line == placing.V_EAST_WEST && north_south { return false }
+    if line == placing.V_NORTH_SOUTH && (shape == placing.V_EAST_WEST || shape == placing.V_ASC_EAST || shape == placing.V_ASC_WEST) { return false }
+    if !e.powered(state) { return false }
+    e.receives(l, p) || e.powered_by_rails(l, p, state, forward, depth + 1)
+}

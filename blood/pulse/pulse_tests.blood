@@ -444,3 +444,47 @@ test "a one tick pulse makes a sticky piston spit its block" {
         assert b.is(at(3, 2, 2), "gold_block") && b.is(at(4, 2, 2), "air")
     }
 }
+
+test "powered rails carry a signal eight rails past the source" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        let rail = b.engine.rules.with(b.of("powered_rail"), placing.P_SHAPE, placing.V_EAST_WEST)
+        for x in 0..12 { b.put(at(x.to_i32(), 1, 0), rail) }
+        b.lay(at(0, 1, 1), "redstone_block")
+        for x in 0..9 { assert b.on(at(x.to_i32(), 1, 0), placing.P_POWERED) }
+        assert !b.on(at(9, 1, 0), placing.P_POWERED)
+        b.clear(at(0, 1, 1))
+        for x in 0..12 { assert !b.on(at(x.to_i32(), 1, 0), placing.P_POWERED) }
+    }
+}
+
+test "rails curve toward their neighbors" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(1, 1, 0), "rail")
+        b.lay(at(1, 1, 1), "rail")
+        b.put(at(0, 1, 0), b.engine.rules.with(b.of("rail"), placing.P_SHAPE, placing.V_EAST_WEST))
+        assert b.engine.rules.get(b.get(at(1, 1, 0)), placing.P_SHAPE) == placing.V_SOUTH_WEST
+    }
+}
+
+test "a player on tripwire powers both hooks, and they let go after" {
+    provide { std.sys.Host } {
+        let b = bed()?
+        b.lay(at(-1, 1, 0), "stone")
+        b.lay(at(5, 1, 0), "stone")
+        for x in 1..4 { b.lay(at(x.to_i32(), 1, 0), "tripwire") }
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.place(flat, placing.Set { x: 0, y: 1, z: 0, state: b.engine.rules.face_to(b.of("tripwire_hook"), placing.EAST) })
+        b.apply()
+        let flat = Flat { cells: b.cells, filled: b.filled, gone: b.gone, ground: b.ground }
+        b.engine.place(flat, placing.Set { x: 4, y: 1, z: 0, state: b.engine.rules.face_to(b.of("tripwire_hook"), placing.WEST) })
+        b.apply()
+        assert b.on(at(0, 1, 0), placing.P_ATTACHED) && b.on(at(2, 1, 0), placing.P_ATTACHED)
+        b.stand([Body { x: 2.5, y: 1.0, z: 0.5 }])
+        assert b.on(at(0, 1, 0), placing.P_POWERED) && b.on(at(4, 1, 0), placing.P_POWERED)
+        b.stand([])
+        b.run(21)
+        assert !b.on(at(0, 1, 0), placing.P_POWERED)
+    }
+}

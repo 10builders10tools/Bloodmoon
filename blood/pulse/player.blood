@@ -54,6 +54,11 @@ pub fn Engine.placement<L: Level + Copy>(e: Engine, l: L, context: placing.Conte
         },
         .Crafter => e.rules.with_bool(state, placing.P_TRIGGERED, e.receives(l, p)),
         .NoteBlock => e.note_instrument(l, p, state),
+        .Tripwire => {
+            let next = state
+            for d in [placing.NORTH, placing.SOUTH, placing.WEST, placing.EAST] { next = e.tripwire_shape(next, d, e.get(l, p.to(d))) }
+            next
+        },
         _ => state,
     }
     .Some(placing.Set { x: p.x, y: p.y, z: p.z, state })
@@ -77,6 +82,7 @@ fn Engine.placed_by<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state:
         .Repeater => if e.input_signal(l, p, state) > 0 { e.schedule(p, block, 1, NORMAL) },
         .Comparator => if e.comparator_on(l, p, state) { e.schedule(p, block, 1, NORMAL) },
         .Piston => e.piston_check(l, p, state),
+        .Hook => e.hook_update(l, p, state, false, false, 0, AIR),
         .Crafter => if e.rules.is(state, placing.P_TRIGGERED) { e.schedule(p, block, TRIGGER_DELAY, NORMAL) },
         _ => {},
     }
