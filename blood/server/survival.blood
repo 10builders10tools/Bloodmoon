@@ -45,12 +45,15 @@ pub enum GameMode { Survival, Creative }
 pub fn GameMode.id(m: GameMode) -> i32 { if m == .Survival { 0 } else { 1 } }
 
 @derive(Copy, Eq)
-pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player }
+pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow }
 
 /// Who did it, for the damage packet and the death message.
 pub struct Killer {
     entity: i64,
     name: str,
+    /// Of the weapon, for the drops of a mob.
+    looting: u64,
+    smelts: bool,
 }
 
 /// What a player asks for that only survival cares about.
@@ -477,6 +480,7 @@ fn type_name(cause: Cause) -> str {
     match cause {
         .Fall => "fall", .Drown => "drown", .Starve => "starve", .Lava => "lava", .InFire => "in_fire", .OnFire => "on_fire",
         .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world", .Player => "player_attack",
+        .Mob => "mob_attack", .Cramming => "cramming", .Arrow => "arrow",
     }
 }
 
@@ -494,12 +498,15 @@ fn message_of(cause: Cause, fell: f64) -> (str, str) {
         .InWall => ("death.attack.inWall", "suffocated in a wall"),
         .Void => ("death.attack.outOfWorld", "fell out of the world"),
         .Player => ("death.attack.player", "was slain"),
+        .Mob => ("death.attack.mob", "was slain"),
+        .Cramming => ("death.attack.cramming", "was squished too much"),
+        .Arrow => ("death.attack.arrow", "was shot"),
     }
 }
 
 /// The damage types vanilla's `bypasses_armor` tag lists.
 fn ignores_armor(cause: Cause) -> bool {
-    cause == .Fall || cause == .Drown || cause == .Starve || cause == .OnFire || cause == .InWall || cause == .Void
+    cause == .Fall || cause == .Drown || cause == .Starve || cause == .OnFire || cause == .InWall || cause == .Void || cause == .Cramming
 }
 
 /// Armor points and protection enchantments take their share, as vanilla's `CombatRules`.
@@ -549,17 +556,14 @@ pub fn hurt(mut c: Conn, mut w: World, cause: Cause, amount: f32) {
 /// Vanilla's `hurtServer`. `false` when nothing came of it.
 pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<Killer>) -> bool {
     if c.vitals.mode != .Survival || c.vitals.dead() || !ready(c, w) || amount <= 0.0 { return false }
-    let full = c.vitals.cooldown <= 10
-    let taken = amount
-    if !full {
-        if amount <= c.vitals.last_hurt { return false }
-        taken = amount - c.vitals.last_hurt
-    } else {
-        c.vitals.cooldown = 20
-    }
-    c.vitals.last_hurt = amount
+    let cooldown = c.vitals.cooldown
+    let last = c.vitals.last_hurt
+    let .Some((part, full)) = soak(mut cooldown, mut last, amount) else { return false }
+    c.vitals.cooldown = cooldown
+    c.vitals.last_hurt = last
+    let taken = part
     taken = absorb(mut c, mut w, cause, taken)
-    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player { 0.1 } else { 0.0 }
+    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player || cause == .Mob || cause == .Arrow { 0.1 } else { 0.0 }
     if taken > 0.0 {
         c.vitals.exhaust(tiring)
         c.vitals.health = std.f32.max(c.vitals.health - taken, 0.0)
@@ -580,12 +584,18 @@ pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<
     true
 }
 
-/// `killer` is empty when nobody did it.
+/// `killer` is empty when nobody did it, a player's name, or for a mob the key of its kind's name.
 fn death_text(name: str, cause: Cause, fell: f64, killer: str) -> vascular.Text {
     let text = vascular.Text.plain("")
     text.translate = message_of(cause, fell).0.clone()
     text.with.push(vascular.Text.plain(name))
-    if !killer.is_empty() { text.with.push(vascular.Text.plain(killer)) }
+    if !killer.is_empty() {
+        // A mob is named by the key of its kind, a player by their name.
+        let mob = cause == .Mob || cause == .Arrow
+        let who = vascular.Text.plain(if mob { "" } else { killer })
+        if mob { who.translate = killer.clone() }
+        text.with.push(move who)
+    }
     text
 }
 
@@ -626,7 +636,11 @@ fn die(mut c: Conn, mut w: World, cause: Cause, by: Option<Killer>) {
     vascular.CombatKill { player_id: c.entity.to_i32(), message }.encode_out_play_player_combat_kill(mut kill)
     send(mut c, kill)
     let line = "${c.name} ${message_of(cause, fell).1}"
-    if !killer.is_empty() { line = "$line by $killer" }
+    if !killer.is_empty() {
+        // The log has no translations.
+        let who = if killer == "entity.minecraft.zombie" { "Zombie" } else if killer == "entity.minecraft.skeleton" { "Skeleton" } else { killer }
+        line = "$line by $who"
+    }
     w.talk.push(Talk { body: system_message(death_text(c.name, cause, fell, killer)), line: move line })
     event(mut c, mut w, DEATH_EVENT)
     stop_digging(mut c, mut w)
@@ -659,6 +673,7 @@ fn respawn(mut c: Conn, mut w: World) {
     c.center = .None
     c.chunks.clear()
     c.items_shown = Set.new()
+    c.mobs_shown = Set.new()
     c.shown = Set.new()
     for k in 0..c.bag.seen.len() { c.bag.seen[k] = .None }
     c.bag.seen_cursor = .None
@@ -703,8 +718,14 @@ fn travel(mut c: Conn, mut w: World, p: Pose, ground: bool, placed: bool) {
         c.vitals.at = .Some((p.x, p.y, p.z))
         c.vitals.step = dx * dx + dz * dz
     }
-    if c.vitals.mode != .Survival || c.vitals.dead() {
+    if c.vitals.dead() || c.flying {
         c.vitals.fall = 0.0
+        return
+    }
+    if c.vitals.mode != .Survival {
+        // No damage, but a fall still makes a hit critical.
+        if dy < 0.0 { c.vitals.fall -= dy }
+        if ground || dy > 0.0 { c.vitals.fall = 0.0 }
         return
     }
     if was && !ground && dy > 0.0 { c.vitals.exhaust(if c.vitals.sprinting { 0.2 } else { 0.05 }) }
@@ -964,11 +985,11 @@ fn World.pop(mut w: World, at: (i32, i32, i32), stack: inventory.Stack) {
 fn World.drop_loot(mut w: World, at: (i32, i32, i32), state: u16, tool: inventory.Stack) {
     // a box with things in it drops with them, from `World.set`
     if w.unboxed.contains(at) || w.filled_shulker(at, state) { return }
-    let scene = Scene {
-        state, above: w.block(at.0, at.1 + 1, at.2) ?? 0, below: w.block(at.0, at.1 - 1, at.2) ?? 0,
-        tool: if tool.is_empty() { "" } else { w.items.menus.items.list[tool.item].name.clone() },
-        tool_id: tool.item, silk: w.survival.level(tool, "silk_touch"), fortune: w.survival.level(tool, "fortune"),
-    }
+    let scene = Scene.block(
+        state, w.block(at.0, at.1 + 1, at.2) ?? 0, w.block(at.0, at.1 - 1, at.2) ?? 0,
+        if tool.is_empty() { "" } else { w.items.menus.items.list[tool.item].name.clone() }, tool.item,
+        w.survival.level(tool, "silk_touch"), w.survival.level(tool, "fortune"),
+    )
     for (name, count) in w.survival.drops(w.data, move scene, mut w.ground.random) {
         let .Some(item) = w.items.menus.items.find(name) else { continue }
         let stack = inventory.Stack.of(item, count)

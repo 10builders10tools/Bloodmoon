@@ -1,4 +1,4 @@
-/// Players hitting players, as vanilla's `Player.attack`.
+/// Players hitting players and mobs, as vanilla's `Player.attack`.
 namespace server
 
 /// What a client may reach from the eyes to a box: vanilla's range and its allowance for lag.
@@ -82,6 +82,63 @@ pub fn knock(v: (f64, f64, f64), power: f64, x: f64, z: f64, ground: bool) -> (f
     (v.0 / 2.0 - x / length * power, y, v.2 / 2.0 - z / length * power)
 }
 
+/// Whatever can be hit: a player or a mob.
+pub trait Victim {
+    fn id(v: Self) -> i64
+    fn standing(v: Self) -> Spot
+    /// Whether the next hit counts whole, not only its part above the last one.
+    fn fresh(v: Self) -> bool
+    fn resist(v: Self, w: World) -> f64
+    fn harm(mut v: Self, mut w: World, amount: f32, move by: Killer) -> bool
+    /// Takes knockbacks, each a power and the direction it comes from.
+    fn shove(mut v: Self, mut w: World, hits: Vec<(f64, f64, f64)>)
+    fn ignite(mut v: Self, ticks: i32)
+}
+
+/// Where a victim is and how big.
+@derive(Copy)
+pub struct Spot {
+    x: f64,
+    y: f64,
+    z: f64,
+    half: f64,
+    height: f64,
+    alive: bool,
+}
+
+impl Victim for Conn {
+    fn id(v: Conn) -> i64 { v.entity }
+    fn standing(v: Conn) -> Spot {
+        Spot { x: v.pose.x, y: v.pose.y, z: v.pose.z, half: HALF_WIDTH, height: if v.pose.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }, alive: !v.vitals.dead() }
+    }
+    fn fresh(v: Conn) -> bool { v.vitals.cooldown <= 10 }
+    fn resist(v: Conn, w: World) -> f64 { resistance(v, w) }
+    fn harm(mut v: Conn, mut w: World, amount: f32, move by: Killer) -> bool { hurt_by(mut v, mut w, .Player, amount, .Some(by)) }
+    fn shove(mut v: Conn, mut w: World, hits: Vec<(f64, f64, f64)>) {
+        // The client moves the player, who stands still as far as the server knows.
+        let speed: (f64, f64, f64) = (0.0, 0.0, 0.0)
+        for (power, x, z) in hits { speed = knock(speed, power, x, z, v.vitals.ground) }
+        launch(mut v, speed)
+    }
+    fn ignite(mut v: Conn, ticks: i32) { v.vitals.fire = std.num.max(v.vitals.fire, ticks) }
+}
+
+impl Victim for Mob {
+    fn id(v: Mob) -> i64 { v.entity }
+    fn standing(v: Mob) -> Spot { Spot { x: v.x, y: v.y, z: v.z, half: v.width / 2.0, height: v.height, alive: v.alive() } }
+    fn fresh(v: Mob) -> bool { v.cooldown <= 10 }
+    fn resist(v: Mob, w: World) -> f64 { 1.0 }
+    fn harm(mut v: Mob, mut w: World, amount: f32, move by: Killer) -> bool { v.hurt_by(mut w, .Player, amount, .Some(by)) }
+    fn shove(mut v: Mob, mut w: World, hits: Vec<(f64, f64, f64)>) {
+        let speed: (f64, f64, f64) = (v.vx, v.vy, v.vz)
+        for (power, x, z) in hits { speed = knock(speed, power, x, z, v.ground) }
+        v.vx = speed.0
+        v.vy = speed.1
+        v.vz = speed.2
+    }
+    fn ignite(mut v: Mob, ticks: i32) { v.fire = std.num.max(v.fire, ticks) }
+}
+
 fn resistance(c: Conn, w: World) -> f64 {
     let total = 0.0f32
     for slot in FIRST_ARMOR..inventory.OFFHAND {
@@ -101,11 +158,10 @@ fn launch(mut c: Conn, v: (f64, f64, f64)) {
 }
 
 fn World.sound(mut w: World, name: str, x: f64, y: f64, z: f64) {
-    for i in 0..w.data.sounds.len() {
-        if w.data.sounds[i] != name { continue }
+    if w.sound_ids.lookup(name) is .Some(id) {
         let body = std.bytes.Bytes.new()
         let effect = vascular.SoundEffect {
-            sound: vascular.Sound { id: i.to_i64().to_i32(), name: "", range: .None }, category: PLAYER_SOUNDS,
+            sound: vascular.Sound { id, name: "", range: .None }, category: PLAYER_SOUNDS,
             x: (x * 8.0).to_i32(), y: (y * 8.0).to_i32(), z: (z * 8.0).to_i32(), volume: 1.0, pitch: 1.0, seed: 0,
         }
         effect.encode_out_play_sound(mut body)
@@ -114,55 +170,59 @@ fn World.sound(mut w: World, name: str, x: f64, y: f64, z: f64) {
     }
 }
 
-fn animate(mut w: World, c: Conn, action: u8) {
+fn animate(mut w: World, entity: i64, at: Spot, action: u8) {
     let body = std.bytes.Bytes.new()
-    vascular.Animate { entity_id: c.entity.to_i32(), action }.encode_out_play_animate(mut body)
-    w.tell_near(c.pose.x, c.pose.z, move body, -1)
+    vascular.Animate { entity_id: entity.to_i32(), action }.encode_out_play_animate(mut body)
+    w.tell_near(at.x, at.z, move body, -1)
 }
 
 /// Whether the attacker's eyes are near enough to the victim's box.
-fn near_enough(a: Conn, t: Conn) -> bool {
+fn near_enough(a: Conn, t: Spot) -> bool {
     let eye = a.pose.y + (if a.pose.sneaking { SNEAKING_EYES } else { EYES })
-    let height = if t.pose.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
-    let dx = std.num.max(std.f64.abs(a.pose.x - t.pose.x) - HALF_WIDTH, 0.0)
-    let dy = std.num.max(std.num.max(t.pose.y - eye, eye - t.pose.y - height), 0.0)
-    let dz = std.num.max(std.f64.abs(a.pose.z - t.pose.z) - HALF_WIDTH, 0.0)
+    let dx = std.num.max(std.f64.abs(a.pose.x - t.x) - t.half, 0.0)
+    let dy = std.num.max(std.num.max(t.y - eye, eye - t.y - t.height), 0.0)
+    let dz = std.num.max(std.f64.abs(a.pose.z - t.z) - t.half, 0.0)
     let range = (if a.vitals.mode == .Creative { CREATIVE_ATTACK_RANGE } else { ATTACK_RANGE }) + RANGE_ALLOWANCE
     dx * dx + dy * dy + dz * dz < range * range
 }
 
-/// One attack on one player. `true` when it hurt them.
-pub fn strike(mut a: Conn, mut t: Conn, mut w: World, blow: Blow) -> bool {
-    if t.vitals.dead() || !near_enough(a, t) { return false }
+fn killer(a: Conn, w: World) -> Killer {
+    let weapon = a.bag.held(0)
+    Killer { entity: a.entity, name: a.name.clone(), looting: w.survival.level(weapon, "looting"), smelts: w.survival.level(weapon, "fire_aspect") > 0 }
+}
+
+/// One attack on one victim. `true` when it hurt them.
+pub fn strike<T: Victim>(mut a: Conn, mut t: T, mut w: World, blow: Blow) -> bool {
+    let spot = t.standing()
+    if !spot.alive || !near_enough(a, spot) { return false }
     let (x, y, z) = (a.pose.x, a.pose.y, a.pose.z)
     if blow.sprinting { w.sound("entity.player.attack.knockback", x, y, z) }
-    let full = t.vitals.cooldown <= 10
-    let ground = t.vitals.ground
-    if !hurt_by(mut t, mut w, .Player, blow.damage, .Some(Killer { entity: a.entity, name: a.name.clone() })) {
+    let full = t.fresh()
+    // Fire aspect: 4 seconds a level, set first so that it cooks the drops.
+    let flames = 80 * w.survival.level(a.bag.held(0), "fire_aspect").to_i64().to_i32()
+    if flames > 0 { t.ignite(flames) }
+    if !t.harm(mut w, blow.damage, killer(a, w)) {
         w.sound("entity.player.attack.nodamage", x, y, z)
         return false
     }
-    // Fire aspect: 4 seconds a level.
-    let flames = 80 * w.survival.level(a.bag.held(0), "fire_aspect").to_i64().to_i32()
-    if flames > 0 { t.vitals.fire = std.num.max(t.vitals.fire, flames) }
-    let weight = resistance(t, w)
-    let still: (f64, f64, f64) = (0.0, 0.0, 0.0)
-    let v = if full { knock(still, DEFAULT_KNOCKBACK * weight, a.pose.x - t.pose.x, a.pose.z - t.pose.z, ground) } else { still }
+    let weight = t.resist(w)
     let angle = blow.yaw.to_f64() * TURN / 360.0
     let (sin, cos) = (std.f64.sin(angle), std.f64.cos(angle))
+    let hits: Vec<(f64, f64, f64)> = []
+    if full { hits.push((DEFAULT_KNOCKBACK * weight, x - spot.x, z - spot.z)) }
     if blow.push > 0.0 {
-        v = knock(v, blow.push * weight, sin, -cos, ground)
+        hits.push((blow.push * weight, sin, -cos))
         a.vitals.sprinting = false
     }
-    if full || blow.push > 0.0 { launch(mut t, v) }
+    if !hits.is_empty() { t.shove(mut w, hits) }
     if blow.critical {
         w.sound("entity.player.attack.crit", x, y, z)
-        animate(mut w, t, CRIT_ANIMATION)
+        animate(mut w, t.id(), spot, CRIT_ANIMATION)
     }
     if !blow.critical && !blow.sweeps {
         w.sound(if blow.scale > 0.9 { "entity.player.attack.strong" } else { "entity.player.attack.weak" }, x, y, z)
     }
-    if blow.magic > 0.0 { animate(mut w, t, MAGIC_CRIT_ANIMATION) }
+    if blow.magic > 0.0 { animate(mut w, t.id(), spot, MAGIC_CRIT_ANIMATION) }
     let weapon = a.bag.held(0)
     if !weapon.is_empty() && w.survival.traits.get_view(weapon.item) is .Some(traits) {
         if traits.per_attack > 0 { wear(mut a, mut w, a.bag.selected(), traits.per_attack) }
@@ -171,24 +231,22 @@ pub fn strike(mut a: Conn, mut t: Conn, mut w: World, blow: Blow) -> bool {
     true
 }
 
-/// A sword's sweep on another player near the one that was hit. The weapon was not worn yet.
-pub fn sweep(mut a: Conn, mut t: Conn, mut w: World, blow: Blow, around: Pose) {
-    let dx = std.f64.abs(t.pose.x - around.x)
-    let dz = std.f64.abs(t.pose.z - around.z)
-    let dy = t.pose.y - around.y
-    let from = (t.pose.x - a.pose.x, t.pose.y - a.pose.y, t.pose.z - a.pose.z)
-    // The box of the one hit, grown by 1 sideways and a quarter up and down.
-    if dx >= 1.0 + 2.0 * HALF_WIDTH || dz >= 1.0 + 2.0 * HALF_WIDTH || std.f64.abs(dy) >= HEIGHT_STANDING + 0.25 { return }
+/// A sword's sweep on another near the one that was hit.
+pub fn sweep<T: Victim>(mut a: Conn, mut t: T, mut w: World, blow: Blow, around: Spot, held: inventory.Stack) {
+    let spot = t.standing()
+    if !spot.alive { return }
+    // The box of the one hit, grown by 1 sideways and a quarter up and down, against this one's.
+    let reach = 1.0 + around.half + spot.half
+    if std.f64.abs(spot.x - around.x) >= reach || std.f64.abs(spot.z - around.z) >= reach { return }
+    if spot.y >= around.y + around.height + 0.25 || spot.y + spot.height <= around.y - 0.25 { return }
+    let from = (spot.x - a.pose.x, spot.y - a.pose.y, spot.z - a.pose.z)
     if from.0 * from.0 + from.1 * from.1 + from.2 * from.2 >= 9.0 { return }
-    let weapon = a.bag.held(0)
-    let level = w.survival.level(weapon, "sweeping_edge")
+    let level = w.survival.level(held, "sweeping_edge")
     let ratio = level.to_f64().to_f32() / (level + 1).to_f64().to_f32()
-    let damage = (1.0 + ratio * blow.base + sharpness(w.survival.level(weapon, "sharpness"))) * blow.scale
-    let ground = t.vitals.ground
-    if !hurt_by(mut t, mut w, .Player, damage, .Some(Killer { entity: a.entity, name: a.name.clone() })) { return }
+    let damage = (1.0 + ratio * blow.base + sharpness(w.survival.level(held, "sharpness"))) * blow.scale
+    if !t.harm(mut w, damage, killer(a, w)) { return }
     let angle = blow.yaw.to_f64() * TURN / 360.0
-    let still: (f64, f64, f64) = (0.0, 0.0, 0.0)
-    launch(mut t, knock(still, SWEEP_KNOCKBACK * resistance(t, w), std.f64.sin(angle), -std.f64.cos(angle), ground))
+    t.shove(mut w, [(SWEEP_KNOCKBACK * t.resist(w), std.f64.sin(angle), -std.f64.cos(angle))])
 }
 
 fn client_of(clients: Map<i32, Client>, entity: i32) -> Option<i32> {
@@ -200,27 +258,65 @@ fn client_of(clients: Map<i32, Client>, entity: i32) -> Option<i32> {
     .None
 }
 
+/// What the sweep of a blow reaches besides its target.
+fn sweep_around(mut a: Conn, mut clients: Map<i32, Client>, mut w: World, blow: Blow, around: Spot, held: inventory.Stack) {
+    w.sound("entity.player.attack.sweep", a.pose.x, a.pose.y, a.pose.z)
+    for near in fds(clients) {
+        let .Some(one) = clients.remove(near) else { continue }
+        if one.conn.state == .Play && !one.conn.closing && one.conn.entity != blow.target.to_i64() { sweep(mut a, mut one.conn, mut w, blow, around, held) }
+        clients.insert(near, move one)
+    }
+    let ids: Vec<i64> = []
+    for id in w.herd.mobs.keys_view() { ids.push(id) }
+    for id in ids {
+        if id == blow.target.to_i64() { continue }
+        let .Some(mob) = w.herd.mobs.remove(id) else { continue }
+        sweep(mut a, mut mob, mut w, blow, around, held)
+        w.herd.mobs.insert(id, move mob)
+    }
+}
+
+/// One blow of `a`, on a player or a mob.
+pub fn land_blow(mut a: Conn, mut clients: Map<i32, Client>, mut w: World, blow: Blow) {
+    // The sweep comes before the weapon's wear in vanilla, so a breaking sword still sweeps.
+    let held = a.bag.held(0)
+    let around: Spot = Spot { x: 0.0, y: 0.0, z: 0.0, half: 0.0, height: 0.0, alive: false }
+    let hit = false
+    if client_of(clients, blow.target) is .Some(other) {
+        let .Some(victim) = clients.remove(other) else { return }
+        around = victim.conn.standing()
+        hit = strike(mut a, mut victim.conn, mut w, blow)
+        clients.insert(other, move victim)
+    } else {
+        let .Some(mob) = w.herd.mobs.remove(blow.target.to_i64()) else { return }
+        around = mob.standing()
+        hit = strike(mut a, mut mob, mut w, blow)
+        w.herd.mobs.insert(blow.target.to_i64(), move mob)
+    }
+    if hit && blow.sweeps && !held.is_empty() { sweep_around(mut a, mut clients, mut w, blow, around, held) }
+}
+
 /// Applies the attacks of this tick, now that both sides are at hand.
 pub fn fight(mut clients: Map<i32, Client>, mut w: World) {
     for fd in fds(clients) {
         let .Some(attacker) = clients.remove(fd) else { continue }
-        for blow in std.mem.replace(mut attacker.conn.blows, []) {
-            let .Some(other) = client_of(clients, blow.target) else { continue }
-            let .Some(victim) = clients.remove(other) else { continue }
-            let at = victim.conn.pose.clone()
-            // The sweep comes before the weapon's wear in vanilla, so a breaking sword still sweeps.
-            let held = attacker.conn.bag.held(0)
-            let hit = strike(mut attacker.conn, mut victim.conn, mut w, blow)
-            clients.insert(other, move victim)
-            if !hit || !blow.sweeps { continue }
-            w.sound("entity.player.attack.sweep", attacker.conn.pose.x, attacker.conn.pose.y, attacker.conn.pose.z)
-            for near in fds(clients) {
-                if near == other { continue }
-                let .Some(one) = clients.remove(near) else { continue }
-                if one.conn.state == .Play && !one.conn.closing && !held.is_empty() { sweep(mut attacker.conn, mut one.conn, mut w, blow, at) }
-                clients.insert(near, move one)
-            }
-        }
+        for blow in std.mem.replace(mut attacker.conn.blows, []) { land_blow(mut attacker.conn, mut clients, mut w, blow) }
         clients.insert(fd, move attacker)
+    }
+}
+
+/// Applies what mobs did to players this tick.
+pub fn maul(mut clients: Map<i32, Client>, mut w: World) {
+    for bite in std.mem.replace(mut w.bites, []) {
+        let .Some(fd) = client_of(clients, bite.target.to_i32()) else { continue }
+        let .Some(victim) = clients.remove(fd) else { continue }
+        let fresh = victim.conn.fresh()
+        let by = Killer { entity: bite.mob, name: bite.name.clone(), looting: 0, smelts: false }
+        let cause: Cause = if bite.arrow { .Arrow } else { .Mob }
+        if hurt_by(mut victim.conn, mut w, cause, bite.damage, .Some(move by)) && fresh {
+            let power = DEFAULT_KNOCKBACK * victim.conn.resist(w)
+            victim.conn.shove(mut w, [(power, bite.x - victim.conn.pose.x, bite.z - victim.conn.pose.z)])
+        }
+        clients.insert(fd, move victim)
     }
 }

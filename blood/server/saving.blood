@@ -286,6 +286,7 @@ fn World.mark_boxes(mut w: World) {
 pub fn World.take_changes(mut w: World) -> Batch {
     w.save_soon = false
     w.mark_boxes()
+    w.mark_mobs()
     w.mark_ticks()
     let ticks = w.tick_tags()
     let boxes: Map<u64, Vec<marrow.Tag>> = w.entity_tags()
@@ -321,6 +322,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         ground.insert(chunk, move list)
         w.ground.falling[i].kept = true
     }
+    w.save_mobs(mut ground)
     let out = std.mem.replace(mut w.leaving, Batch.new())
     out.time = w.pulse.time
     let edited: Vec<u64> = []

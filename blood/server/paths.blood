@@ -1,0 +1,460 @@
+/// Path finding on the ground, as vanilla's `WalkNodeEvaluator` and `PathFinder` for mobs
+/// narrower than a block.
+namespace server
+
+/// Vanilla's `PathType`, the ones that can come up here.
+const BLOCKED: u8 = 0
+const OPEN: u8 = 1
+const WALKABLE: u8 = 2
+const DROP_DOWN: u8 = 3
+const POWDER_SNOW: u8 = 4
+const ON_POWDER_SNOW: u8 = 5
+const FENCE: u8 = 6
+const LAVA_PATH: u8 = 7
+const WATER_PATH: u8 = 8
+const WATER_BORDER: u8 = 9
+const RAIL: u8 = 10
+const FIRE_NEAR: u8 = 11
+const FIRE_PATH: u8 = 12
+const DAMAGING_NEAR: u8 = 13
+const DAMAGING: u8 = 14
+const DOOR_OPEN: u8 = 15
+const DOOR_CLOSED: u8 = 16
+const LEAVES: u8 = 17
+const STICKY: u8 = 18
+const CAUTIOUS: u8 = 19
+const ON_DROP_DOWN: u8 = 20
+
+/// How far a mob falls on purpose.
+const MAX_FALL: i32 = 3
+/// How much higher than where it stands a mob jumps to.
+const JUMP_HEIGHT: f64 = 1.125
+const FUDGE: f32 = 1.5
+
+/// What a kind of mob thinks of a path type: below zero it will not go there.
+pub fn malus(kind: Kind, path: u8) -> f32 {
+    let animal = !kind.monster()
+    match path {
+        0 | 4 | 6 | 7 | 14 | 16 | 17 => -1.0,
+        8 => if kind == .Chicken { 0.0 } else { 8.0 },
+        9 => 8.0,
+        11 => if animal { 16.0 } else { 8.0 },
+        12 => if animal { -1.0 } else { 16.0 },
+        13 | 18 => 8.0,
+        _ => 0.0,
+    }
+}
+
+/// The path type of every block state on its own.
+pub fn path_types(data: bloodmoon_data.Data) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(data.states.len(), OPEN)
+    for block in 0..data.blocks.len() {
+        let name = data.blocks[block].name.clone()
+        let air = name == "air" || name == "cave_air" || name == "void_air"
+        // What the block's name and tags decide, `.None` when its state does.
+        let fixed: Option<u8> =
+            if air { .Some(OPEN) }
+            else if tagged(data, "block", "minecraft:trapdoors", block) || name == "lily_pad" || name == "big_dripleaf" { .Some(DROP_DOWN) }
+            else if name == "powder_snow" { .Some(POWDER_SNOW) }
+            else if tagged(data, "block", "minecraft:rails", block) { .Some(RAIL) }
+            else if name == "cactus" || name == "sweet_berry_bush" { .Some(DAMAGING) }
+            else if tagged(data, "block", "minecraft:leaves", block) { .Some(LEAVES) }
+            else if name == "honey_block" { .Some(STICKY) }
+            else if name == "wither_rose" || name == "pointed_dripstone" { .Some(CAUTIOUS) }
+            else if name == "lava" { .Some(LAVA_PATH) }
+            else if name == "fire" || name == "soul_fire" || name == "magma_block" || name == "lava_cauldron" { .Some(FIRE_PATH) }
+            else if tagged(data, "block", "minecraft:fences", block) || tagged(data, "block", "minecraft:walls", block) { .Some(FENCE) }
+            else { .None }
+        let wet = name == "water" || name == "seagrass" || name == "tall_seagrass" || name == "kelp" || name == "kelp_plant" || name == "bubble_column"
+        let first = data.blocks[block].first_state.to_u64()
+        for i in first..first + data.blocks[block].state_count.to_u64() {
+            let state = i.to_u16()
+            if fixed is .Some(kind) {
+                out[i] = kind
+                continue
+            }
+            let shape = data.shape_lists[data.states[i].collision.to_u64()]
+            let full = shape.len() == 1 && {
+                let b = data.shapes[shape[0].to_u64()]
+                b.min_x == 0.0 && b.min_y == 0.0 && b.min_z == 0.0 && b.max_x == 1.0 && b.max_y == 1.0 && b.max_z == 1.0
+            }
+            out[i] =
+                if name.ends_with("campfire") && property(data, state, "lit") == "true" { FIRE_PATH }
+                else if name.ends_with("_door") { if property(data, state, "open") == "true" { DOOR_OPEN } else { DOOR_CLOSED } }
+                else if name.ends_with("fence_gate") && property(data, state, "open") != "true" { FENCE }
+                else if full { BLOCKED }
+                else if wet || (data.states[i].flags & bloodmoon_data.FLAG_WATERLOGGED) != 0 { WATER_PATH }
+                else { OPEN }
+        }
+    }
+    out
+}
+
+/// The type of a place on its own, not loaded being a wall.
+fn World.raw_path(w: World, x: i32, y: i32, z: i32) -> u8 {
+    if y < MIN_Y { return OPEN }
+    let .Some(state) = w.block(x, y, z) else { return BLOCKED }
+    w.path_types[state.to_u64()]
+}
+
+/// Vanilla's `getPathTypeStatic`: open above ground is walkable, unless something near hurts.
+pub fn World.path_at(w: World, x: i32, y: i32, z: i32) -> u8 {
+    let here = w.raw_path(x, y, z)
+    if here != OPEN || y < MIN_Y + 1 { return here }
+    let below = w.raw_path(x, y - 1, z)
+    if below == OPEN || below == WATER_PATH || below == LAVA_PATH || below == WALKABLE { return OPEN }
+    if below == FIRE_PATH || below == DAMAGING || below == STICKY || below == CAUTIOUS { return below }
+    if below == POWDER_SNOW { return ON_POWDER_SNOW }
+    if below == DROP_DOWN { return ON_DROP_DOWN }
+    for dx in -1i32..2 {
+        for dy in -1i32..2 {
+            for dz in -1i32..2 {
+                if dx == 0 && dz == 0 { continue }
+                let near = w.raw_path(x + dx, y + dy, z + dz)
+                if near == DAMAGING { return DAMAGING_NEAR }
+                if near == FIRE_PATH || near == LAVA_PATH { return FIRE_NEAR }
+                if near == WATER_PATH { return WATER_BORDER }
+                if near == CAUTIOUS { return CAUTIOUS }
+            }
+        }
+    }
+    WALKABLE
+}
+
+/// Whether a box is free of block shapes.
+pub fn World.clear_box(w: World, low: [f64; 3], high: [f64; 3]) -> bool {
+    // Fences reach into the block above them.
+    for y in low[1].floor().to_i32() - 1..high[1].floor().to_i32() + 1 {
+        for x in low[0].floor().to_i32()..high[0].floor().to_i32() + 1 {
+            for z in low[2].floor().to_i32()..high[2].floor().to_i32() + 1 {
+                let .Some(state) = w.block(x, y, z) else { continue }
+                for id in w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()] {
+                    let b = w.data.shapes[id.to_u64()]
+                    if x.to_f64() + b.max_x > low[0] && x.to_f64() + b.min_x < high[0] && y.to_f64() + b.max_y > low[1]
+                        && y.to_f64() + b.min_y < high[1] && z.to_f64() + b.max_z > low[2] && z.to_f64() + b.min_z < high[2] { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The top of what a mob would stand on in the block at a place.
+pub fn World.floor_level(w: World, x: i32, y: i32, z: i32) -> f64 {
+    let top = 0.0
+    if w.block(x, y - 1, z) is .Some(state) {
+        for id in w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()] { top = std.num.max(top, w.data.shapes[id.to_u64()].max_y) }
+    }
+    (y - 1).to_f64() + top
+}
+
+@derive(Copy)
+struct Node {
+    x: i32,
+    y: i32,
+    z: i32,
+    g: f32,
+    h: f32,
+    f: f32,
+    walked: f32,
+    from: i32,
+    closed: bool,
+    /// Where it is in the open heap, -1 when not.
+    slot: i32,
+    path: u8,
+    cost: f32,
+}
+
+struct Search {
+    nodes: Vec<Node>,
+    at: Map<i64, u32>,
+    types: Map<i64, u8>,
+    /// A heap on `f`, as vanilla's `BinaryHeap`.
+    open: Vec<u32>,
+    kind: Kind,
+    /// Blocks the mob is high.
+    tall: i32,
+    width: f64,
+    height: f64,
+}
+
+fn apart(a: i32, b: i32) -> i32 { std.num.max(a - b, b - a) }
+
+fn place_key(x: i32, y: i32, z: i32) -> i64 {
+    ((x.to_i64() & 0x3ffffff) << 38) | ((z.to_i64() & 0x3ffffff) << 12) | (y.to_i64() & 0xfff)
+}
+
+fn Search.node(mut s: Search, x: i32, y: i32, z: i32) -> u32 {
+    let key = place_key(x, y, z)
+    if s.at.lookup(key) is .Some(i) { return i }
+    let i = s.nodes.len().to_u32()
+    s.nodes.push(Node { x, y, z, g: 0.0, h: 0.0, f: 0.0, walked: 0.0, from: -1, closed: false, slot: -1, path: BLOCKED, cost: 0.0 })
+    s.at.insert(key, i)
+    i
+}
+
+/// Vanilla's `getPathTypeOfMob`: the worst of the blocks the mob would fill.
+fn World.mob_path(w: World, mut s: Search, x: i32, y: i32, z: i32) -> u8 {
+    let key = place_key(x, y, z)
+    if s.types.lookup(key) is .Some(t) { return t }
+    let here = w.path_at(x, y, z)
+    let worst = here
+    if s.tall > 1 {
+        let found: Vec<u8> = [here]
+        for dy in 1i32..s.tall { found.push(w.path_at(x, y + dy, z)) }
+        let fence = false
+        for t in found { fence = fence || t == FENCE }
+        let banned: Option<u8> = .None
+        let high = -1.0f32
+        worst = BLOCKED
+        for t in found {
+            let cost = malus(s.kind, t)
+            if cost < 0.0 {
+                if banned is .None { banned = .Some(t) }
+            } else if cost > high || (cost == high && t > worst) {
+                // Ties go to the later type, as vanilla's set is walked: walkable over open.
+                high = cost
+                worst = t
+            }
+        }
+        if fence {
+            worst = FENCE
+        } else if banned is .Some(t) {
+            worst = t
+        } else if here == OPEN && worst != OPEN && high == 0.0 {
+            worst = OPEN
+        }
+    }
+    s.types.insert(key, worst)
+    worst
+}
+
+fn Search.swap(mut s: Search, a: u64, b: u64) {
+    let (x, y) = (s.open[a], s.open[b])
+    s.open[a] = y
+    s.open[b] = x
+    s.nodes[y.to_u64()].slot = a.to_i64().to_i32()
+    s.nodes[x.to_u64()].slot = b.to_i64().to_i32()
+}
+
+fn Search.f(s: Search, slot: u64) -> f32 { s.nodes[s.open[slot].to_u64()].f }
+
+fn Search.up(mut s: Search, start: u64) {
+    let i = start
+    while i > 0 {
+        let parent = (i - 1) >> 1
+        if s.f(i) >= s.f(parent) { return }
+        s.swap(i, parent)
+        i = parent
+    }
+}
+
+fn Search.push(mut s: Search, node: u32) {
+    s.nodes[node.to_u64()].slot = s.open.len().to_i64().to_i32()
+    s.open.push(node)
+    s.up(s.open.len() - 1)
+}
+
+fn Search.pop(mut s: Search) -> u32 {
+    let first = s.open[0]
+    s.swap(0, s.open.len() - 1)
+    let _ = s.open.pop() ?? 0
+    let i = 0u64
+    loop {
+        let left = 2 * i + 1
+        if left >= s.open.len() { break }
+        let child = if left + 1 < s.open.len() && s.f(left + 1) < s.f(left) { left + 1 } else { left }
+        if s.f(child) >= s.f(i) { break }
+        s.swap(i, child)
+        i = child
+    }
+    s.nodes[first.to_u64()].slot = -1
+    first
+}
+
+fn Search.distance(s: Search, a: u32, b: u32) -> f32 {
+    let (p, q) = (s.nodes[a.to_u64()], s.nodes[b.to_u64()])
+    let (x, y, z) = ((q.x - p.x).to_f64(), (q.y - p.y).to_f64(), (q.z - p.z).to_f64())
+    std.f64.sqrt(x * x + y * y + z * z).to_f32()
+}
+
+fn Search.reach(mut s: Search, x: i32, y: i32, z: i32, path: u8, cost: f32) -> Option<u32> {
+    let i = s.node(x, y, z)
+    let n = i.to_u64()
+    s.nodes[n].path = path
+    s.nodes[n].cost = std.f32.max(s.nodes[n].cost, cost)
+    .Some(i)
+}
+
+fn Search.wall(mut s: Search, x: i32, y: i32, z: i32) -> Option<u32> {
+    let i = s.node(x, y, z)
+    s.nodes[i.to_u64()].path = BLOCKED
+    s.nodes[i.to_u64()].cost = -1.0
+    .Some(i)
+}
+
+/// Vanilla's `findAcceptedNode`: where a step to this column ends, with a jump or a drop.
+/// `step` is the direction, `floor` the height the step starts from.
+fn World.accepted(w: World, mut s: Search, x: i32, y: i32, z: i32, jumps: i32, floor: f64, step: (i32, i32)) -> Option<u32> {
+    let wet = w.path_at(x, y, z) == WATER_PATH
+    let top = if wet { y.to_f64() + 0.5 } else { w.floor_level(x, y, z) }
+    if top - floor > JUMP_HEIGHT { return .None }
+    let path = w.mob_path(mut s, x, y, z)
+    let cost = malus(s.kind, path)
+    let best: Option<u32> = .None
+    if cost >= 0.0 { best = s.reach(x, y, z, path, cost) }
+    if path == WALKABLE { return best }
+    let bad = if best is .Some(i) { s.nodes[i.to_u64()].cost < 0.0 } else { true }
+    if bad && jumps > 0 && path != FENCE && path != DROP_DOWN && path != POWDER_SNOW {
+        let .Some(above) = w.accepted(mut s, x, y + 1, z, jumps - 1, floor, step) else { return .None }
+        let node = s.nodes[above.to_u64()]
+        if node.path != OPEN && node.path != WALKABLE { return .Some(above) }
+        // The head has to get past what is over the start.
+        let half = s.width / 2.0
+        let cx = (x - step.0).to_f64() + 0.5
+        let cz = (z - step.1).to_f64() + 0.5
+        let low = w.floor_level(x - step.0, y + 1, z - step.1) + 0.001
+        let high = s.height + w.floor_level(node.x, node.y, node.z) - 0.002
+        return if w.clear_box([cx - half, low, cz - half], [cx + half, high, cz + half]) { .Some(above) } else { .None }
+    }
+    if path == OPEN {
+        let down = y - 1
+        while down >= MIN_Y {
+            if y - down > MAX_FALL { return s.wall(x, down, z) }
+            let below = w.mob_path(mut s, x, down, z)
+            if below != OPEN {
+                let c = malus(s.kind, below)
+                return if c >= 0.0 { s.reach(x, down, z, below, c) } else { s.wall(x, down, z) }
+            }
+            down -= 1
+        }
+        return s.wall(x, y, z)
+    }
+    best
+}
+
+fn World.neighbours(w: World, mut s: Search, current: u32, mut out: Vec<u32>) {
+    let here = s.nodes[current.to_u64()]
+    let above = w.mob_path(mut s, here.x, here.y + 1, here.z)
+    let under = w.mob_path(mut s, here.x, here.y, here.z)
+    let jumps: i32 = if malus(s.kind, above) >= 0.0 && under != STICKY { 1 } else { 0 }
+    let floor = w.floor_level(here.x, here.y, here.z)
+    // North, east, south, west.
+    let dirs: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]
+    let sides: Vec<Option<u32>> = []
+    for d in dirs {
+        let node = w.accepted(mut s, here.x + d.0, here.y, here.z + d.1, jumps, floor, d)
+        if node is .Some(i) {
+            let n = s.nodes[i.to_u64()]
+            if !n.closed && (n.cost >= 0.0 || here.cost < 0.0) { out.push(i) }
+        }
+        sides.push(node)
+    }
+    for i in 0..4u64 {
+        let j = (i + 1) % 4
+        let .Some(a) = sides[i] else { continue }
+        let .Some(b) = sides[j] else { continue }
+        let (p, q) = (s.nodes[a.to_u64()], s.nodes[b.to_u64()])
+        if p.y > here.y || q.y > here.y || (p.y >= here.y && p.cost < 0.0) || (q.y >= here.y && q.cost < 0.0) { continue }
+        let d = (dirs[i].0 + dirs[j].0, dirs[i].1 + dirs[j].1)
+        let .Some(corner) = w.accepted(mut s, here.x + d.0, here.y, here.z + d.1, jumps, floor, dirs[i]) else { continue }
+        let c = s.nodes[corner.to_u64()]
+        if !c.closed && c.cost >= 0.0 { out.push(corner) }
+    }
+}
+
+/// Where the search starts from, as vanilla's `getStart`.
+fn World.start_height(w: World, m: Mob) -> i32 {
+    let (x, z) = (m.x.floor().to_i32(), m.z.floor().to_i32())
+    let y = m.y.floor().to_i32()
+    if w.fluid(x, y, z) == WATER {
+        while w.fluid(x, y, z) == WATER { y += 1 }
+        return y - 1
+    }
+    if m.ground { return (m.y + 0.5).floor().to_i32() }
+    while y > MIN_Y && w.raw_path(x, y - 1, z) == OPEN { y -= 1 }
+    y
+}
+
+/// The blocks to walk through to get within `within` steps of the target, or as near as the search
+/// got. Empty when there is no way at all.
+pub fn World.find_path(w: World, m: Mob, target: (i32, i32, i32), within: i32, range: f32) -> Vec<(i32, i32, i32)> {
+    let s = Search {
+        nodes: [], at: Map.new(), types: Map.new(), open: [], kind: m.kind, tall: (m.height + 1.0).floor().to_i32(), width: m.width,
+        height: m.height,
+    }
+    // A target in the air means the ground below it, one in a block the space above.
+    let (tx, ty, tz) = target
+    if w.raw_path(tx, ty, tz) == OPEN {
+        let down = ty
+        while down > MIN_Y && w.raw_path(tx, down - 1, tz) == OPEN { down -= 1 }
+        ty = down
+    } else {
+        while ty < MIN_Y + 384 && w.raw_path(tx, ty, tz) == BLOCKED { ty += 1 }
+    }
+    let (sx, sy, sz) = (m.x.floor().to_i32(), w.start_height(m), m.z.floor().to_i32())
+    let start = s.node(sx, sy, sz)
+    let first = w.mob_path(mut s, sx, sy, sz)
+    s.nodes[start.to_u64()].path = first
+    s.nodes[start.to_u64()].cost = malus(m.kind, first)
+    let goal = s.node(tx, ty, tz)
+    let h = s.distance(start, goal)
+    s.nodes[start.to_u64()].h = h
+    s.nodes[start.to_u64()].f = h
+    s.push(start)
+    let best = start
+    let best_h = h
+    // Vanilla's bound: 16 nodes for every block of follow range.
+    let limit = (range * 16.0).to_u64()
+    let count = 0u64
+    let reached = false
+    while !s.open.is_empty() {
+        count += 1
+        if count >= limit { break }
+        let current = s.pop()
+        let here = s.nodes[current.to_u64()]
+        s.nodes[current.to_u64()].closed = true
+        if apart(here.x, tx) + apart(here.y, ty) + apart(here.z, tz) <= within {
+            best = current
+            reached = true
+            break
+        }
+        if s.distance(current, start) >= range { continue }
+        let around: Vec<u32> = []
+        w.neighbours(mut s, current, mut around)
+        for next in around {
+            let n = next.to_u64()
+            let step = s.distance(current, next)
+            let walked = here.walked + step
+            let g = here.g + step + s.nodes[n].cost
+            s.nodes[n].walked = walked
+            if walked >= range || (s.nodes[n].slot >= 0 && g >= s.nodes[n].g) { continue }
+            let h = s.distance(next, goal)
+            if h < best_h {
+                best_h = h
+                best = next
+            }
+            s.nodes[n].from = current.to_i64().to_i32()
+            s.nodes[n].g = g
+            s.nodes[n].h = h * FUDGE
+            s.nodes[n].f = g + h * FUDGE
+            if s.nodes[n].slot >= 0 {
+                // Its cost only goes down here.
+                s.up(s.nodes[n].slot.to_i64().to_u64())
+            } else {
+                s.push(next)
+            }
+        }
+    }
+    let out: Vec<(i32, i32, i32)> = []
+    if !reached && best == start { return out }
+    let at = best.to_i64().to_i32()
+    let back: Vec<(i32, i32, i32)> = []
+    while at >= 0 {
+        let n = s.nodes[at.to_i64().to_u64()]
+        back.push((n.x, n.y, n.z))
+        at = n.from
+    }
+    for i in 0..back.len() { out.push(back[back.len() - 1 - i]) }
+    out
+}

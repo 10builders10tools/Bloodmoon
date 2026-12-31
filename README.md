@@ -8,7 +8,7 @@
 
 # Bloodmoon
 
-Bloodmoon is a private Minecraft server written in Blood and built by Blood's own compiler. This is version 0.0.6, for Minecraft Java Edition 26.4.1.
+Bloodmoon is a private Minecraft server written in Blood and built by Blood's own compiler. This is version 0.0.8, for Minecraft Java Edition 26.4.1.
 
 The goal is to keep anarchy gameplay unrestricted apart from flight and speed hacks.
 
@@ -29,10 +29,11 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Day and night
 - Chat, and messages when players join and leave
 - Survival: mining with tools, block drops, health, hunger, eating, damage from the world, death and respawn
+- Pigs, cows, sheep, chickens, zombies and skeletons from spawn eggs: hit them, kill them for their loot, and they are saved with the land. They wander, climb steps, swim, keep clear of drops and fire, and look at players. Zombies and skeletons hunt survival players and burn in the sun, skeletons shoot arrows. Animals flee when hurt and follow their food, and mobs push each other
 - Players hitting each other, with weapons, cooldown, critical and sweeping attacks and knockback
 - Online mode: Mojang accounts are checked, traffic is encrypted and players have their skins
 
-Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Mobs, experience, status effects, commands and the other dimensions are not in this version. Crafters take power but craft nothing, dispensers only throw items out, and pistons do not push players.
+Only blocks and containers that players changed are saved, so land nobody touched can change with a new version. Natural mob spawning, experience, status effects, commands and the other dimensions are not in this version. Crafters take power but craft nothing, dispensers only throw items out, and pistons do not push players.
 
 ## Build and start
 
