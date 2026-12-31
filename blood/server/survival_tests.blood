@@ -1005,3 +1005,62 @@ test "a flame and punch bow sets what it hits alight and pushes it along" {
         assert w.herd.arrows.is_empty() && m.fire == FLAME_TICKS && m.vz > 1.0 && m.health < 10.0
     }
 }
+
+test "TNT is lit, flies, explodes, chains and takes the items but not its own drops" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        for x in 0i32..12 { for z in 0i32..8 { put(mut w, (x, 0, z), state_of(w, "stone", [])) } }
+        let tnt = state_of(w, "tnt", [])
+        stand(mut w, (3, 1, 3), "tnt")
+        nudge(mut w, (3, 1, 3))
+        assert name_of(w, (3, 1, 3)) == "tnt" && w.ground.tnt.is_empty()
+        // a redstone block beside it lights it at once
+        let power = state_of(w, "redstone_block", [])
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        let _ = w.pulse.set(seen, placing.Pos { x: 2, y: 1, z: 3 }, power, pulse.UPDATE_ALL)
+        w.settle()
+        assert name_of(w, (3, 1, 3)) == "air" && w.ground.tnt.len() == 1 && w.ground.tnt[0].fuse == TNT_FUSE
+        put(mut w, (2, 1, 3), 0)
+        // one more TNT block, an item and a nether star in reach
+        put(mut w, (5, 1, 3), tnt)
+        w.drop(item(w, "diamond", 1), (4.5, 1.0, 4.5), (0.0, 0.0, 0.0), 0)
+        w.drop(item(w, "nether_star", 1), (4.5, 1.0, 2.5), (0.0, 0.0, 0.0), 0)
+        let nobody: Map<i32, Client> = Map.new()
+        for _ in 0..79 { tick_tnt(mut nobody, mut w, [(0, 0)]) }
+        assert w.ground.tnt.len() == 1 && w.ground.tnt[0].y < 1.1
+        tick_tnt(mut nobody, mut w, [(0, 0)])
+        assert name_of(w, (5, 1, 3)) == "air" && w.ground.tnt.len() == 1
+        assert w.ground.tnt[0].fuse >= 10 && w.ground.tnt[0].fuse < 30
+        let stars = 0u64
+        let stone = 0u64
+        for one in w.ground.items {
+            let name = w.items.menus.items.list[one.stack.item].name.clone()
+            assert name != "diamond"
+            if name == "nether_star" { stars += 1 }
+            if name == "cobblestone" { stone += one.stack.count }
+        }
+        // TNT drops every block it breaks
+        assert stars == 1 && stone > 0 && name_of(w, (3, 0, 3)) == "air"
+        // it survives a save with its fuse and speed
+        let saved = w.tnt_tag(w.ground.tnt[0])
+        let (x, y, z, fuse) = (w.ground.tnt[0].x, w.ground.tnt[0].y, w.ground.tnt[0].z, w.ground.tnt[0].fuse)
+        w.ground.tnt.clear()
+        w.fill_ground((chunk_of(x), chunk_of(z)), [saved])
+        assert w.ground.tnt.len() == 1 && w.ground.tnt[0].fuse == fuse && w.ground.tnt[0].y == y && w.ground.tnt[0].x == x && w.ground.tnt[0].z == z
+    }
+}
+
+test "flint and steel and a dispenser light TNT" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let c = survivor()
+        put(mut w, (3, 0, 3), state_of(w, "tnt", []))
+        assert use_tool(mut w, mut c, "flint_and_steel", (3, 0, 3), (3, 1, 3))
+        assert name_of(w, (3, 0, 3)) == "air" && w.ground.tnt.len() == 1 && damage_of(c.bag.menus[0].stacks[0]) == 1
+        put(mut w, (3, 0, 3), state_of(w, "dispenser", [("facing", "east")]))
+        w.boxes.items.insert(box_key((3, 0, 3)), Vec.filled(9, inventory.Stack.empty()))
+        w.set_slot_of((3, 0, 3), 0, item(w, "tnt", 2))
+        w.use_dispenser((3, 0, 3), 0, "east")
+        assert w.ground.tnt.len() == 2 && w.ground.tnt[1].x == 4.5 && in_slot(w, (3, 0, 3), 0) == "tnt"
+    }
+}

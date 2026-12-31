@@ -1,5 +1,5 @@
 /// Arrows in the air and in blocks, shot by players, mobs and dispensers.
-// shortcut: piercing and the effects of tipped arrows do nothing, a flame arrow lights no blocks, and the
+// shortcut: piercing and the effects of tipped arrows do nothing, a flame arrow lights no blocks but TNT, and the
 // shooter's own speed is not added. Add each with what it needs.
 namespace server
 
@@ -223,6 +223,7 @@ fn World.tick_arrow(mut w: World, mut one: Arrow, players: Vec<Prey>) {
             one.news.push(motion(one.entity, (0.0, 0.0, 0.0)))
             one.news.push(one.grounded())
             w.sound("entity.arrow.hit", one.x, one.y, one.z)
+            if one.flame { let _ = w.ignite_tnt(b) }
             return
         }
         one.x = next.0

@@ -553,7 +553,7 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
         m.swell = std.num.max(m.swell + m.swelling, 0)
         if m.swell >= FUSE {
             // Gone, with no loot.
-            w.blasts.push(Blast { mob: m.entity, name: "entity.minecraft.creeper", x: m.x, y: m.y, z: m.z, radius: CREEPER_RADIUS })
+            w.blasts.push(Blast { mob: m.entity, name: "entity.minecraft.creeper", x: m.x, y: m.y, z: m.z, radius: CREEPER_RADIUS, decay: true })
             return false
         }
     }

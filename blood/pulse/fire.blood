@@ -1,6 +1,6 @@
 /// Vanilla's `FireBlock`: burning down, spreading, and lava setting things alight.
-// shortcut: there is no weather and no biome here, so no rain puts fire out and nothing burns faster. TNT stays
-// as it is until there is primed TNT. Add each with what it needs.
+// shortcut: there is no weather and no biome here, so no rain puts fire out and nothing burns faster. Add each
+// with what it needs.
 namespace pulse
 
 const FIRE_MAX_AGE: u16 = 15
@@ -85,7 +85,8 @@ fn Engine.spreads_at(e: Engine, p: placing.Pos) -> bool {
 
 /// Burns one neighbour away, or turns it into fire.
 fn Engine.burn_out<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, chance: u64, age: u16) {
-    let odds = e.burn_odds(e.get(l, p))
+    let old = e.get(l, p)
+    let odds = e.burn_odds(old)
     if e.next_random() % chance >= odds { return }
     if e.next_random() % (age.to_u64() + 10) < 5 {
         let next = std.num.min(age + (e.next_random() % 5 / 4).to_u32().to_u16(), FIRE_MAX_AGE)
@@ -93,6 +94,15 @@ fn Engine.burn_out<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, chance:
     } else {
         e.remove(l, p, false)
     }
+    if e.what(old) == .Tnt { e.out.push(Out.Prime { x: p.x, y: p.y, z: p.z }) }
+}
+
+/// Takes the TNT block at `p` away, lit. `false` when there is none.
+pub fn Engine.ignite_tnt<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) -> bool {
+    if e.what(e.get(l, p)) != .Tnt { return false }
+    e.remove(l, p, false)
+    e.out.push(Out.Prime { x: p.x, y: p.y, z: p.z })
+    true
 }
 
 fn Engine.fire_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {

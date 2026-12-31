@@ -1,5 +1,5 @@
 /// What a dispenser does with an item: the behaviour the item names in the data.
-// shortcut: only arrows are shot, boats, minecarts, TNT,
+// shortcut: only arrows are shot, boats, minecarts,
 // bottles, shears, fish buckets and the rest are thrown out as items. Add each with what it needs.
 namespace server
 
@@ -86,6 +86,7 @@ fn World.kindle(mut w: World, front: (i32, i32, i32)) -> bool {
     let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
     let p = placing.Pos { x: front.0, y: front.1, z: front.2 }
     let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    if name == "tnt" { return w.ignite_tnt(front) }
     if state == 0 {
         if !w.pulse.light_fire(seen, p) { return false }
     } else if (name.ends_with("candle") || name.ends_with("campfire")) && property(w.data, state, "lit") == "false"
@@ -122,7 +123,9 @@ fn use_on_block(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), 
         if !w.fertilize(clicked) { return true }
         use_up(mut c, mut w, hand)
     } else if name == "flint_and_steel" || name == "fire_charge" {
-        if !w.kindle(clicked) && !w.kindle(next) { return true }
+        // sneaking puts fire beside TNT instead of lighting it
+        let lit = if c.pose.sneaking { w.kindle(next) } else { w.kindle(clicked) || w.kindle(next) }
+        if !lit { return true }
         let flint = name == "flint_and_steel"
         w.sound(if flint { "item.flintandsteel.use" } else { "item.firecharge.use" }, next.0.to_f64() + 0.5, next.1.to_f64() + 0.5, next.2.to_f64() + 0.5)
         if flint { wear(mut c, mut w, c.bag.hand_slot(hand), 1) } else { use_up(mut c, mut w, hand) }
@@ -184,6 +187,12 @@ fn World.use_item_of(mut w: World, at: (i32, i32, i32), slot: u64, facing: str) 
         "filled_bucket" => w.pour_out(front, name),
         "empty_bucket" => w.take_up(front),
         "flint_and_steel" => w.ignite(front, item),
+        "tnt" => {
+            let (x, y, z) = (front.0.to_f64() + 0.5, front.1.to_f64(), front.2.to_f64() + 0.5)
+            w.add_tnt(x, y, z, (0.0, 0.0, 0.0), TNT_FUSE)
+            w.sound("entity.tnt.primed", x, y, z)
+            .One
+        },
         "bone_meal" => {
             if !w.fertilize(front) { return .Failed }
             .One

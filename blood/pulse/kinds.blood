@@ -5,7 +5,7 @@ namespace pulse
 pub enum What {
     Other, Wire, Repeater, Comparator, Torch, WallTorch, RedstoneBlock, Lever, Button, Plate, WeightedPlate,
     DetectorRail, Rail, PoweredRail, Tripwire, Hook, Piston, PistonHead, MovingPiston, Observer, Lamp,
-    CopperBulb, Door, Trapdoor, Gate, Hopper, Dispenser, Crafter, NoteBlock, Target, Daylight, Sculk,
+    CopperBulb, Tnt, Door, Trapdoor, Gate, Hopper, Dispenser, Crafter, NoteBlock, Target, Daylight, Sculk,
     TrappedChest, Falling, Fire,
 }
 
@@ -69,6 +69,7 @@ fn what_of(name: str) -> What {
         "moving_piston" => .MovingPiston,
         "observer" => .Observer,
         "redstone_lamp" => .Lamp,
+        "tnt" => .Tnt,
         "hopper" => .Hopper,
         "dispenser" | "dropper" => .Dispenser,
         "crafter" => .Crafter,
@@ -151,7 +152,7 @@ fn block_table(data: bloodmoon_data.Data) -> Vec<Info> {
             instrument,
             head: is_head(block.instrument),
             ignite: if block.flammable { std.num.min(block.spread_chance, 1000).to_u16() } else { 0 },
-            burn: if block.flammable && block.name != "tnt" { std.num.min(block.burn_chance, 1000).to_u16() } else { 0 },
+            burn: if block.flammable { std.num.min(block.burn_chance, 1000).to_u16() } else { 0 },
             soul_base: soul.contains(block.name), infiniburn: forever.contains(block.name),
             stops_lava_fire: lava_stops.contains(block.name),
         })
