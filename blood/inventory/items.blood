@@ -18,6 +18,8 @@ pub struct Item {
     pub player_equips: bool = true
     pub fuel: bool = false
     pub remainder: str = ""
+    /// The number provider that says how long it burns, empty for none.
+    pub burn: str = ""
 }
 
 /// Item table indexed by network id. Id 0 is air.
@@ -76,7 +78,10 @@ fn parse_item(name: str, c: std.json.Cursor) -> Item fails { std.json.Bad } {
     let item = Item { name: name.clone() }
     let parts = c.field("components")?
     item.max = parts.u64_or(MAX_STACK_SIZE, 1)?
-    item.fuel = parts.get_field("minecraft:cooking_fuel")?.is_some()
+    if parts.get_field("minecraft:cooking_fuel")? is .Some(f) {
+        item.fuel = true
+        item.burn = strip_namespace(f.field("burn_time")?.as_str()?)
+    }
     if parts.get_field(EQUIPPABLE)? is .Some(e) {
         read_equippable(e, mut item)?
     }

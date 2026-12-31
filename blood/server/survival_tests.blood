@@ -547,3 +547,44 @@ test "an empty hopper is saved and runs again after loading" {
         assert w.ground.items.is_empty() && count_all(w) == 2
     }
 }
+
+fn set_slot(mut w: World, at: (i32, i32, i32), slot: u64, move stack: inventory.Stack) {
+    let stacks = w.boxes.items.remove(box_key(at)) ?? []
+    stacks[slot] = move stack
+    w.boxes.items.insert(box_key(at), move stacks)
+}
+
+test "hoppers feed a furnace from the top and side and empty it below, over a save" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        set_with(mut w, (2, 2, 2), "furnace", [("facing", "north"), ("lit", "false")])
+        set_with(mut w, (2, 3, 2), "hopper", [("facing", "down"), ("enabled", "true")])
+        set_with(mut w, (1, 2, 2), "hopper", [("facing", "east"), ("enabled", "true")])
+        set_with(mut w, (2, 1, 2), "hopper", [("facing", "north"), ("enabled", "true")])
+        set_slot(mut w, (2, 3, 2), 0, item(w, "raw_iron", 3))
+        set_slot(mut w, (1, 2, 2), 0, item(w, "lava_bucket", 1))
+        pass_ticks(mut w, 100)
+        assert property(w.data, w.block(2, 2, 2) ?? 0, "lit") == "true"
+        assert slot_count(w, (2, 2, 2), 0) == 3 && w.furnaces.list[0].lit_total == 20000
+        let done = w.furnaces.list[0].done
+        let batch = w.take_changes()
+        let saved: Vec<marrow.Tag> = []
+        for c in batch.chunks {
+            if c.at == (0, 0) { saved = c.boxes.clone() }
+        }
+        w.furnaces = Furnaces.new()
+        for key in [box_key((2, 2, 2))] { let _ = w.boxes.items.remove(key) }
+        w.fill_boxes((0, 0), saved)
+        assert w.furnaces.list[0].done == done
+        pass_ticks(mut w, 620)
+        // three ingots and the empty bucket ended up in the hopper below
+        assert count_all(w) == 4 && slot_count(w, (2, 2, 2), 0) == 0
+        let iron: u64 = 0
+        if w.boxes.items.get_view(box_key((2, 1, 2))) is .Some(stacks) {
+            for s in stacks {
+                if !s.is_empty() && s.item == item(w, "iron_ingot", 1).item { iron += s.count }
+            }
+        }
+        assert iron == 3 && slot_count(w, (2, 1, 2), 0) + slot_count(w, (2, 1, 2), 1) == 4
+    }
+}

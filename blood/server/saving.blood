@@ -223,7 +223,8 @@ fn World.box_tag(w: World, at: (i32, i32, i32), stacks: Vec<inventory.Stack>) ->
     let .Some(state) = w.block(at.0, at.1, at.2) else { return .None }
     // an empty hopper is still saved, so it is known again and runs
     let hopper = w.opens(at) == .Hopper
-    if !any && !hopper { return .None }
+    let furnace = w.is_furnace(at)
+    if !any && !hopper && !furnace { return .None }
     let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
     let id = if name.ends_with("copper_chest") { "chest" } else { name }
     let fields: Vec<marrow.Field> = [
@@ -231,6 +232,7 @@ fn World.box_tag(w: World, at: (i32, i32, i32), stacks: Vec<inventory.Stack>) ->
         field("Items", w.items.item_list(stacks)),
     ]
     if hopper && w.hoppers.index.lookup(box_key(at)) is .Some(i) { fields.push(field("TransferCooldown", .Int(w.hoppers.list[i].cooldown))) }
+    if furnace { w.furnace_tag(at, mut fields) }
     .Some(.Compound(fields))
 }
 
@@ -248,6 +250,7 @@ fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         if marrow.find_field(fields, "Items") is .Some(i) { w.items.read_list(fields[i].tag, mut stacks, size, false) ?? () }
         w.boxes.items.insert(box_key((x, y, z)), move stacks)
         if w.opens((x, y, z)) == .Hopper { w.add_hopper((x, y, z), marrow.int_field(fields, "TransferCooldown") ?? 0) }
+        if w.is_furnace((x, y, z)) { w.fill_furnace((x, y, z), fields) }
     }
 }
 

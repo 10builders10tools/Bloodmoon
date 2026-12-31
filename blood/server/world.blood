@@ -58,6 +58,7 @@ pub struct World {
     boxes: Boxes,
     ground: Ground,
     hoppers: Hoppers,
+    furnaces: Furnaces,
     /// Where the next random tick falls, vanilla's `randValue`.
     random_at: u32,
     /// The entity type of a falling block.
@@ -93,7 +94,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
         if data.entities[i].name == "falling_block" { falling_kind = i.to_u32().to_i32() }
     }
     World {
-        random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
+        random_at: 0x2545F491, falling_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [],
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -116,6 +117,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         w.columns.insert(key, move column)
         if w.data.states[old.to_u64()].block != w.data.states[c.state.to_u64()].block {
             if w.boxes.items.remove(box_key((c.x, c.y, c.z))) is .Some(stacks) { w.spill((c.x, c.y, c.z), stacks) }
+            w.reset_furnace((c.x, c.y, c.z))
         }
         real.push(c)
         w.changed.push(c)
@@ -123,6 +125,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
     let _ = w.light.set_blocks(real.view_of())
     for c in real {
         if w.opens((c.x, c.y, c.z)) == .Hopper { w.add_hopper((c.x, c.y, c.z), 0) }
+        if w.is_furnace((c.x, c.y, c.z)) { w.add_furnace((c.x, c.y, c.z)) }
     }
 }
 
