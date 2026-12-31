@@ -823,7 +823,7 @@ fn execute(mut clients: Map<i32, Client>, mut w: World, s: Source, input: str, m
         let count = s.players.len()
         out.push(told("commands.list.players", [plain("$count"), plain("$MAX_PLAYERS"), plain(joined)], "There are $count of a max of $MAX_PLAYERS players online: $joined"))
     } else if name == "seed" {
-        let seed = w.seed
+        let seed = w.seed.value
         out.push(told("commands.seed.success", [translated("chat.square_brackets", [plain("$seed")])], "Seed: [$seed]"))
     } else if name == "help" {
         for entry in command_list() {

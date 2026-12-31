@@ -23,6 +23,12 @@ fn Seed.hash(s: Seed, label: str, numbers: [i64]) -> Option<SeedPair> {
     .Some(SeedPair { lo: be_u64(digest[0..8]), hi: be_u64(digest[8..16]) })
 }
 
+/// A number for what `label` names in one chunk.
+pub fn Seed.in_chunk(s: Seed, label: str, x: i64, z: i64) -> u64 {
+    if s.hash("chunk $label", [x, z]) is .Some(p) { return p.lo }
+    s.value ^ (x.to_u64().wrapping_mul(341873128712)).wrapping_add(z.to_u64().wrapping_mul(132897987541))
+}
+
 /// Hands out the random sources of the noises and other named parts.
 pub struct Base { seed: Seed, plain: Splitter }
 

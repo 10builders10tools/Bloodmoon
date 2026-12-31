@@ -3,7 +3,6 @@ namespace server
 
 const RANDOM_TICK_SPEED: u64 = 3
 
-// shortcut: a section without a growing block is looked through too, count them per section if this shows.
 fn World.random_ticks(mut w: World, players: Vec<Pose>) {
     if players.is_empty() { return }
     let centers: Vec<(i64, i64)> = []
@@ -27,12 +26,28 @@ fn World.random_ticks(mut w: World, players: Vec<Pose>) {
     w.settle()
 }
 
+/// How many blocks of each section of a chunk can grow.
+fn World.count_growing(w: World, blocks: Vec<u16>) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for section in 0..SECTIONS {
+        let count: u16 = 0
+        for cell in section * 4096..(section + 1) * 4096 {
+            if w.pulse.grows(blocks[cell]) { count += 1 }
+        }
+        out.push(count)
+    }
+    out
+}
+
 /// Draws the positions of one chunk, and keeps those that have something to do.
 fn World.pick(mut w: World, at: (i64, i64), mut found: Vec<placing.Pos>) {
     let (cx, cz) = (at.0.to_i32(), at.1.to_i32())
     let .Some(blocks) = w.light.blocks(cx, cz) else { return }
+    let .Some(column) = w.columns.get_view(chunk_key(at)) else { return }
     let random = w.random_at
     for section in 0..SECTIONS {
+        // like vanilla, a section with nothing to grow draws no positions
+        if column.growing[section] == 0 { continue }
         for _ in 0..RANDOM_TICK_SPEED {
             random = random.wrapping_mul(3).wrapping_add(1013904223)
             let value = random >> 2

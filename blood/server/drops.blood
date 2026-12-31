@@ -461,6 +461,7 @@ fn World.sweep(mut w: World) {
 /// Gives the player the items they touch.
 pub fn World.collect(mut w: World, mut c: Conn) {
     if c.vitals.dead() { return }
+    w.collect_arrows(mut c)
     let height = if c.pose.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
     let reach = HALF_WIDTH + 1.0 + ITEM_SIZE / 2.0
     let any = false
@@ -559,7 +560,7 @@ fn World.fill_ground(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
     for tag in tags {
         let .Compound(fields) = tag else { continue }
         if marrow.find_field(fields, "id") is .Some(_) {
-            w.fill_mob(at, fields)
+            if !w.fill_arrow(at, fields) { w.fill_mob(at, fields) }
             continue
         }
         let .Some(place) = doubles(fields, "Pos") else { continue }
