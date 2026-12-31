@@ -1,0 +1,395 @@
+/// Redstone in the shared world: block updates, scheduled ticks and block events.
+namespace pulse
+
+// Vanilla's update flags.
+pub const UPDATE_NEIGHBORS: u16 = 1
+pub const UPDATE_CLIENTS: u16 = 2
+pub const UPDATE_INVISIBLE: u16 = 4
+pub const UPDATE_KNOWN_SHAPE: u16 = 16
+pub const UPDATE_SUPPRESS_DROPS: u16 = 32
+pub const UPDATE_MOVE_BY_PISTON: u16 = 64
+pub const UPDATE_SKIP_SHAPE_ON_WIRE: u16 = 128
+pub const UPDATE_SKIP_SIDE_EFFECTS: u16 = 256
+pub const UPDATE_SKIP_ON_PLACE: u16 = 512
+pub const UPDATE_ALL: u16 = 3
+const UPDATE_LIMIT: u16 = 512
+
+// Vanilla's bound on updates chained from one another.
+const MAX_CHAIN: u64 = 1000000
+const MAX_TICKS_PER_TICK: u64 = 65536
+const NO_DIR: u8 = 6
+const AIR: u16 = 0
+
+const NEIGHBOR_ORDER: [u8; 6] = [4, 5, 0, 1, 2, 3]
+const SHAPE_ORDER: [u8; 6] = [4, 5, 2, 3, 0, 1]
+
+/// What the engine reads of the world. Writes of the running tick are laid over it.
+pub trait Level {
+    /// `.None` when the chunk is not loaded.
+    fn state(level: Self, x: i32, y: i32, z: i32) -> Option<u16>
+    /// What a comparator reads from the container there.
+    fn contents(level: Self, x: i32, y: i32, z: i32) -> u8
+    /// Players who have the container there open.
+    fn viewers(level: Self, x: i32, y: i32, z: i32) -> u64
+}
+
+/// The last state written to one block in this tick.
+@derive(Copy)
+pub struct Write {
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    pub state: u16
+    /// Clients have to hear of it.
+    pub told: bool
+}
+
+/// What a tick did besides changing blocks.
+@derive(Copy)
+pub enum Out {
+    Event { x: i32, y: i32, z: i32, action: u8, param: u8, block: u16 },
+    Broke { x: i32, y: i32, z: i32, state: u16 },
+    Burnout { x: i32, y: i32, z: i32 },
+}
+
+@derive(Copy)
+enum Update {
+    Neighbor { pos: placing.Pos, block: u64 },
+    Around { pos: placing.Pos, block: u64, except: u8, next: u8 },
+    Shape { pos: placing.Pos, dir: u8, neighbor: u16, flags: u16, limit: u16 },
+}
+
+@derive(Copy)
+struct Tick {
+    pos: placing.Pos
+    block: u64
+    priority: i32
+}
+
+@derive(Copy)
+struct BlockEvent {
+    pos: placing.Pos
+    block: u64
+    action: u8
+    param: u8
+}
+
+pub struct Engine {
+    pub rules: placing.Rules
+    info: Vec<Info>
+    piston_head: u64
+    moving_piston: u64
+    wire: u64
+    water: u16
+    /// Game time in ticks.
+    pub time: u64
+    /// Position key to index in `writes`.
+    over: Map<u64, u64>
+    writes: Vec<Write>
+    stack: Vec<Update>
+    added: Vec<Update>
+    running: bool
+    chained: u64
+    /// By the tick they are due.
+    ticks: Map<u64, Vec<Tick>>
+    /// Position and block of every tick still to come.
+    scheduled: Set<(u64, u64)>
+    /// Position and block of the ticks due now and not yet run.
+    due: Set<(u64, u64)>
+    /// The last game time whose ticks ran.
+    ran: u64
+    events: Vec<BlockEvent>
+    queued: Set<(u64, u64, u8, u8)>
+    handling: bool
+    pub out: Vec<Out>
+    /// Chunks whose saved ticks or block entities changed.
+    touched: Set<u64>
+}
+
+pub fn Engine.new(data: bloodmoon_data.Data) -> Engine {
+    let rules = placing.Rules.new(data)
+    let water = rules.default_state(block_named(data, "water"))
+    Engine {
+        rules, info: block_table(data), piston_head: block_named(data, "piston_head"),
+        moving_piston: block_named(data, "moving_piston"), wire: block_named(data, "redstone_wire"), water,
+        time: 0, over: Map.new(), writes: [], stack: [], added: [], running: false, chained: 0,
+        ticks: Map.new(), scheduled: Set.new(), due: Set.new(), ran: 0, events: [], queued: Set.new(),
+        handling: false, out: [], touched: Set.new(),
+    }
+}
+
+fn Engine.what(e: Engine, state: u16) -> What { e.info[e.rules.block(state)].what }
+
+/// Chunk of a position, as one number.
+pub fn chunk_key(x: i32, z: i32) -> u64 {
+    ((x >> 4).to_i64().to_u64() << 32) | ((z >> 4).to_i64().to_u64() & 0xFFFFFFFF)
+}
+
+fn Engine.touch(mut e: Engine, p: placing.Pos) {
+    let _ = e.touched.insert(chunk_key(p.x, p.z))
+}
+
+fn level_state<L: Level>(level: L, p: placing.Pos) -> Option<u16> {
+    level.state(p.x, p.y, p.z)
+}
+
+fn Engine.inside(e: Engine, p: placing.Pos) -> bool {
+    p.y >= e.rules.min_y && p.y <= e.rules.max_y
+}
+
+pub fn Engine.loaded<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> bool {
+    e.inside(p) && level_state<L>(l, p) is .Some(_)
+}
+
+/// The block at `p`, air outside what is loaded.
+pub fn Engine.get<L: Level + Copy>(e: Engine, l: L, p: placing.Pos) -> u16 {
+    if !e.inside(p) {
+        return AIR
+    }
+    if e.over.lookup(placing.key(p)) is .Some(i) {
+        return e.writes[i].state
+    }
+    level_state<L>(l, p) ?? AIR
+}
+
+fn Engine.write(mut e: Engine, p: placing.Pos, state: u16, told: bool) {
+    if e.over.lookup(placing.key(p)) is .Some(i) {
+        e.writes[i].state = state
+        e.writes[i].told = e.writes[i].told || told
+    } else {
+        e.over.insert(placing.key(p), e.writes.len())
+        e.writes.push(Write { x: p.x, y: p.y, z: p.z, state, told })
+    }
+}
+
+/// Hands over the blocks written so far. The level must show them from now on.
+pub fn Engine.take_writes(mut e: Engine) -> Vec<Write> {
+    e.over = Map.new()
+    std.mem.take(mut e.writes)
+}
+
+/// Vanilla `setBlock`. False when nothing changed or the chunk is not loaded.
+pub fn Engine.set<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, flags: u16) -> bool {
+    e.set_limited(l, p, state, flags, UPDATE_LIMIT)
+}
+
+fn Engine.set_limited<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, flags: u16, limit: u16) -> bool {
+    if !e.loaded(l, p) { return false }
+    let old = e.get(l, p)
+    if old == state { return false }
+    let changed = e.rules.block(old) != e.rules.block(state)
+    let moved = (flags & UPDATE_MOVE_BY_PISTON) != 0
+    e.write(p, state, (flags & UPDATE_CLIENTS) != 0)
+    if changed { e.forget_entity(p, old) }
+    if (changed || e.is_rail(state)) && ((flags & UPDATE_NEIGHBORS) != 0 || moved) {
+        e.on_removed(l, p, old, moved)
+    }
+    if e.rules.block(e.get(l, p)) != e.rules.block(state) { return true }
+    if (flags & UPDATE_SKIP_ON_PLACE) == 0 { e.on_placed(l, p, state, old, moved) }
+    if e.get(l, p) != state { return true }
+    if (flags & UPDATE_NEIGHBORS) != 0 {
+        e.update_neighbors(l, p, e.rules.block(old))
+        if e.rules.flag(state, bloodmoon_data.FLAG_ANALOG_OUTPUT) { e.output_changed(l, p, e.rules.block(state)) }
+    }
+    if (flags & UPDATE_KNOWN_SHAPE) == 0 && limit > 0 {
+        let next = flags & (65535 ^ (UPDATE_NEIGHBORS | UPDATE_SUPPRESS_DROPS))
+        e.indirect_shapes(l, p, old, next, limit - 1)
+        e.neighbor_shapes(l, p, state, next, limit - 1)
+        e.indirect_shapes(l, p, state, next, limit - 1)
+    }
+    true
+}
+
+/// Tells the six neighbours of `p` that it now holds `state`.
+fn Engine.neighbor_shapes<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, flags: u16, limit: u16) {
+    for d in SHAPE_ORDER {
+        e.add(l, Update.Shape { pos: p.to(d), dir: placing.opposite(d), neighbor: state, flags, limit })
+    }
+}
+
+/// Vanilla `removeBlock`: what water it held stays.
+fn Engine.remove<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, moved: bool) {
+    let rest = e.fluid_of(e.get(l, p))
+    let _ = e.set(l, p, rest, if moved { UPDATE_ALL | UPDATE_MOVE_BY_PISTON } else { UPDATE_ALL })
+}
+
+fn Engine.fluid_of(e: Engine, state: u16) -> u16 {
+    if e.rules.is(state, placing.P_WATER) { e.water } else { AIR }
+}
+
+/// Vanilla `destroyBlock`, with the particles clients show.
+pub fn Engine.destroy<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, limit: u16) {
+    let old = e.get(l, p)
+    if e.rules.is_air(old) { return }
+    // shortcut: no item entities, so a broken block leaves no drop.
+    e.out.push(Out.Broke { x: p.x, y: p.y, z: p.z, state: old })
+    let _ = e.set_limited(l, p, e.fluid_of(old), UPDATE_ALL, limit)
+}
+
+fn Engine.update_or_destroy<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: u16, new: u16, flags: u16, limit: u16) {
+    if old == new { return }
+    if e.rules.is_air(new) {
+        e.destroy(l, p, limit)
+    } else {
+        let _ = e.set_limited(l, p, new, flags & (65535 ^ UPDATE_SUPPRESS_DROPS), limit)
+    }
+}
+
+/// Vanilla `updateFromNeighbourShapes`.
+fn Engine.from_neighbors<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) -> u16 {
+    let new = state
+    for d in SHAPE_ORDER {
+        new = e.shape(l, p, new, d, e.get(l, p.to(d)))
+    }
+    new
+}
+
+fn Engine.neighbor_changed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, block: u64) {
+    e.add(l, Update.Neighbor { pos: p, block })
+}
+
+fn Engine.update_neighbors<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, block: u64) {
+    e.add(l, Update.Around { pos: p, block, except: NO_DIR, next: 0 })
+}
+
+fn Engine.update_neighbors_except<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, block: u64, except: u8) {
+    e.add(l, Update.Around { pos: p, block, except, next: 0 })
+}
+
+/// Vanilla's collecting updater: what an update causes runs before the rest of its layer.
+fn Engine.add<L: Level + Copy>(mut e: Engine, l: L, move update: Update) {
+    let running = e.running
+    // shortcut: past the bound updates are skipped as in vanilla, without its log line.
+    if e.chained < MAX_CHAIN {
+        if running { e.added.push(move update) } else { e.stack.push(move update) }
+    }
+    e.chained += 1
+    if !running { e.run(l) }
+}
+
+fn Engine.run<L: Level + Copy>(mut e: Engine, l: L) {
+    e.running = true
+    loop {
+        while !e.added.is_empty() {
+            let one = try { e.added.pop()? } catch { NotFound { .. } => break }
+            e.stack.push(move one)
+        }
+        if e.stack.is_empty() { break }
+        let top = try { e.stack.pop()? } catch { NotFound { .. } => break }
+        match top {
+            .Neighbor { pos, block } => e.handle_neighbor(l, pos, block),
+            .Shape { pos, dir, neighbor, flags, limit } => e.handle_shape(l, pos, dir, neighbor, flags, limit),
+            .Around { pos, block, except, next } => {
+                let i = next.to_u64()
+                while i < 6 && NEIGHBOR_ORDER[i] == except { i += 1 }
+                if i >= 6 { continue }
+                // pushed back first, so what this one causes lands on top of it
+                e.stack.push(Update.Around { pos, block, except, next: (i + 1).to_u8() })
+                e.handle_neighbor(l, pos.to(NEIGHBOR_ORDER[i]), block)
+            },
+        }
+    }
+    e.running = false
+    e.chained = 0
+}
+
+fn Engine.handle_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, block: u64) {
+    if !e.loaded(l, p) { return }
+    e.on_neighbor(l, p, e.get(l, p), block)
+}
+
+fn Engine.handle_shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, dir: u8, neighbor: u16, flags: u16, limit: u16) {
+    if !e.loaded(l, p) { return }
+    let old = e.get(l, p)
+    if (flags & UPDATE_SKIP_SHAPE_ON_WIRE) != 0 && e.what(old) == .Wire { return }
+    let new = e.shape(l, p, old, dir, neighbor)
+    e.update_or_destroy(l, p, old, new, flags, limit)
+}
+
+/// Runs `block` at `p` after `delay` ticks, once however often it is asked for.
+fn Engine.schedule(mut e: Engine, p: placing.Pos, block: u64, delay: u64, priority: i32) {
+    if !e.scheduled.insert((placing.key(p), block)) { return }
+    let at = e.time + delay
+    let list = e.ticks.remove(at) ?? []
+    list.push(Tick { pos: p, block, priority })
+    e.ticks.insert(at, move list)
+    e.touch(p)
+}
+
+fn Engine.has_tick(e: Engine, p: placing.Pos, block: u64) -> bool {
+    e.scheduled.contains((placing.key(p), block))
+}
+
+fn Engine.will_tick(e: Engine, p: placing.Pos, block: u64) -> bool {
+    e.due.contains((placing.key(p), block))
+}
+
+/// Starts the next game tick and runs the scheduled ticks that are due.
+pub fn Engine.scheduled_ticks<L: Level + Copy>(mut e: Engine, l: L) {
+    e.time += 1
+    let waiting: Vec<Tick> = []
+    for at in e.ran + 1..e.time + 1 {
+        if e.ticks.remove(at) is .Some(list) {
+            for t in list { waiting.push(t) }
+        }
+    }
+    e.ran = e.time
+    let batch: Vec<Tick> = []
+    let later: Vec<Tick> = []
+    // priorities run from -3 to 3, in the order they were asked for within one
+    for offset in 0..7 {
+        let priority = offset.to_i64().to_i32() - 3
+        for t in waiting {
+            if t.priority != priority { continue }
+            // a tick waits while its chunk is not loaded
+            if batch.len() < MAX_TICKS_PER_TICK && e.loaded(l, t.pos) { batch.push(t) } else { later.push(t) }
+        }
+    }
+    if !later.is_empty() {
+        let at = e.time + 1
+        for t in e.ticks.remove(at) ?? [] { later.push(t) }
+        e.ticks.insert(at, move later)
+    }
+    for t in batch {
+        let _ = e.scheduled.remove((placing.key(t.pos), t.block))
+        let _ = e.due.insert((placing.key(t.pos), t.block))
+    }
+    e.handling = true
+    for t in batch {
+        let _ = e.due.remove((placing.key(t.pos), t.block))
+        let state = e.get(l, t.pos)
+        if e.rules.block(state) == t.block {
+            e.touch(t.pos)
+            e.on_tick(l, t.pos, state)
+        }
+    }
+    e.handling = false
+}
+
+fn Engine.block_event(mut e: Engine, p: placing.Pos, block: u64, action: u8, param: u8) {
+    if e.queued.insert((placing.key(p), block, action, param)) {
+        e.events.push(BlockEvent { pos: p, block, action, param })
+    }
+}
+
+/// Runs the block events, including those they add.
+pub fn Engine.block_events<L: Level + Copy>(mut e: Engine, l: L) {
+    e.handling = true
+    let later: Vec<BlockEvent> = []
+    let i: u64 = 0
+    while i < e.events.len() {
+        let ev = e.events[i]
+        i += 1
+        if !e.loaded(l, ev.pos) {
+            later.push(ev)
+            continue
+        }
+        let _ = e.queued.remove((placing.key(ev.pos), ev.block, ev.action, ev.param))
+        let state = e.get(l, ev.pos)
+        if e.rules.block(state) == ev.block && e.on_event(l, ev.pos, state, ev.action, ev.param) {
+            e.out.push(Out.Event { x: ev.pos.x, y: ev.pos.y, z: ev.pos.z, action: ev.action, param: ev.param, block: ev.block.to_u16() })
+        }
+    }
+    e.events = move later
+    e.handling = false
+}

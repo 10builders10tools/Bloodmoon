@@ -1,0 +1,31 @@
+/// What each block does on each kind of call. Fluids, falling blocks and crops join here.
+namespace pulse
+
+/// Something next to `p` changed, told by a block of kind `source`.
+fn Engine.on_neighbor<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, source: u64) {}
+
+/// Vanilla `updateShape`: what the block becomes after its neighbour in `dir` became `neighbor`.
+fn Engine.shape<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, dir: u8, neighbor: u16) -> u16 {
+    // rails follow their neighbours in neighbour updates, not shape updates
+    if e.is_rail(state) { return state }
+    e.rules.shape(e.look(l), p, state, dir, neighbor)
+}
+
+fn Engine.on_placed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, old: u16, moved: bool) {}
+
+fn Engine.on_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: u16, moved: bool) {}
+
+fn Engine.on_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {}
+
+fn Engine.on_event<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, action: u8, param: u8) -> bool { false }
+
+fn Engine.indirect_shapes<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16, flags: u16, limit: u16) {}
+
+fn Engine.output_changed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, block: u64) {}
+
+fn Engine.is_rail(e: Engine, state: u16) -> bool {
+    let what = e.what(state)
+    what == .Rail || what == .PoweredRail || what == .DetectorRail
+}
+
+fn Engine.forget_entity(mut e: Engine, p: placing.Pos, old: u16) {}

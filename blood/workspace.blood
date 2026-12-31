@@ -1,1 +1,1 @@
-Workspace { members: ["data", "inventory", "marrow", "placing", "server", "solar", "vascular", "worldgen"] }
+Workspace { members: ["data", "inventory", "marrow", "placing", "pulse", "server", "solar", "vascular", "worldgen"] }
