@@ -17,6 +17,8 @@ pub struct ItemRules {
     ids: Map<str, u64>,
     /// Menu types by name.
     screens: Map<str, u64>,
+    /// Ticks each item burns in a furnace, by item id.
+    burn: Vec<u64>,
 }
 
 pub struct Bag {
@@ -30,6 +32,8 @@ pub struct Bag {
     /// What the client shows, `.None` when that is not known.
     seen: Vec<Option<inventory.Stack>>,
     seen_cursor: Option<inventory.Stack>,
+    /// The furnace bars the client was told.
+    bars: Vec<u64>,
     revision: i32,
     /// What left the inventory and is to land on the ground.
     thrown: Vec<inventory.Stack>,
@@ -40,7 +44,7 @@ pub fn Bag.new() -> Bag {
     own.creative = true
     let seen: Vec<Option<inventory.Stack>> = []
     for _ in own.slots { seen.push(.Some(inventory.Stack.empty())) }
-    Bag { menus: [own], window: 0, last_window: 0, parts: [], seen, seen_cursor: .Some(inventory.Stack.empty()), revision: 0, thrown: [] }
+    Bag { menus: [own], window: 0, last_window: 0, parts: [], seen, seen_cursor: .Some(inventory.Stack.empty()), bars: [], revision: 0, thrown: [] }
 }
 
 fn Bag.top(b: Bag) -> u64 { b.menus.len() - 1 }
@@ -188,6 +192,7 @@ pub fn Bag.open(mut b: Bag, move menu: inventory.Menu, kind: u64, move title: st
     b.seen.clear()
     for _ in menu.slots { b.seen.push(.None) }
     b.seen_cursor = .None
+    b.bars.clear()
     b.menus.push(move menu)
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_OPEN_SCREEN)
@@ -343,5 +348,22 @@ pub fn load_items(assets: str) -> ItemRules needs { std.sys.Fs } fails { std.sys
     let screens: Map<str, u64> = Map.new()
     let list = root.elems()
     while list.next(root) is .Some(name) { screens.insert(name.as_str() ?? "", screens.len()) }
-    ItemRules { menus, names, ids, screens }
+    // many items share a number, so each file is read once
+    let known: Map<str, u64> = Map.new()
+    let burn: Vec<u64> = []
+    for item in menus.items.list {
+        let name = item.burn.clone()
+        if !name.is_empty() && !known.contains(name.clone()) {
+            known.insert(name.clone(), burn_ticks(assets, name)?)
+        }
+        burn.push(known.lookup(name) ?? 0)
+    }
+    ItemRules { menus, names, ids, screens, burn }
+}
+
+/// Vanilla divides this number by 2 in the faster furnaces.
+fn burn_ticks(assets: str, name: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let d = std.json.Doc.new()
+    load(mut d, "$assets/datapack/data/minecraft/context_int_provider/$name.json")?
+    number(d.root(), "left")?
 }

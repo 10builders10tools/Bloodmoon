@@ -360,6 +360,7 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     // pistons moved in this tick, so their shove comes before the hoppers look
     w.push_items()
     w.tick_hoppers(centers)
+    w.tick_furnaces(centers)
 }
 
 // shortcut: vanilla burns an item over some ticks and spares netherite, do so with damage.
@@ -422,6 +423,7 @@ pub fn World.collect(mut w: World, mut c: Conn) {
 /// Tells one client about the items around it.
 pub fn show_items(mut c: Conn, w: World) {
     if c.closing || c.state != .Play { return }
+    show_furnace(mut c, w)
     for one in w.ground.taken {
         if c.items_shown.contains(one.0) { send(mut c, one.1) }
     }

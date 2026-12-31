@@ -106,3 +106,10 @@ pub fn Engine.break_block<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) 
     }
     true
 }
+
+/// Lights or darkens a furnace.
+pub fn Engine.set_lit<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, lit: bool) {
+    let state = e.get(l, p)
+    let next = e.rules.with_bool(state, placing.P_LIT, lit)
+    if next != state { let _ = e.set(l, p, next, UPDATE_ALL) }
+}
