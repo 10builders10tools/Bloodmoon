@@ -1,0 +1,447 @@
+/// Shapes and forms that depend on the blocks around.
+namespace placing
+
+fn Run.any_wall<W: Blocks>(run: Run<W>, at: Pos) -> bool {
+    let found = false
+    for d in NORTH..=EAST {
+        if run.rules.sturdy(run.get(at.to(d)), opposite(d)) {
+            found = true
+        }
+    }
+    found
+}
+
+/// The stairs at a position, as (facing, half).
+fn Run.stairs_at<W: Blocks>(run: Run<W>, p: Pos) -> Option<(u8, u8)> {
+    let s = run.get(p)
+    if run.rules.tagged(s, T_STAIRS) {
+        .Some((run.rules.facing(s), run.rules.get(s, P_HALF)))
+    } else {
+        .None
+    }
+}
+
+fn Run.stair_shape<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> u16 {
+    let rules = run.rules
+    let facing = rules.facing(state)
+    let half = rules.get(state, P_HALF)
+    let same = (facing, half)
+    let right_locked = run.stairs_at(at.to(clockwise(facing))) is .Some(o) && o.0 == same.0 && o.1 == same.1
+    let left_locked = run.stairs_at(at.to(counter_clockwise(facing))) is .Some(o) && o.0 == same.0 && o.1 == same.1
+    let shape = V_STRAIGHT
+    if !(left_locked && right_locked) {
+        if run.stairs_at(at.to(facing)) is .Some(o) && o.1 == half {
+            if !left_locked && o.0 == clockwise(facing) {
+                shape = V_OUTER_RIGHT
+            } else if !right_locked && o.0 == counter_clockwise(facing) {
+                shape = V_OUTER_LEFT
+            }
+        }
+        if shape == V_STRAIGHT && run.stairs_at(at.to(opposite(facing))) is .Some(o) && o.1 == half {
+            if !right_locked && o.0 == clockwise(facing) {
+                shape = V_INNER_RIGHT
+            } else if !left_locked && o.0 == counter_clockwise(facing) {
+                shape = V_INNER_LEFT
+            }
+        }
+    }
+    rules.with(state, P_SHAPE, shape)
+}
+
+fn full(rules: Rules, state: u16) -> i32 {
+    if rules.flag(state, bloodmoon_data.FLAG_FULL_CUBE) { 1 } else { 0 }
+}
+
+/// Whether the door hinge goes on the left.
+fn Run.hinge<W: Blocks>(run: Run<W>, c: Context, at: Pos, facing: u8) -> bool {
+    let rules = run.rules
+    let left = at.to(counter_clockwise(facing))
+    let right = at.to(clockwise(facing))
+    let left_state = run.get(left)
+    let right_state = run.get(right)
+    let has_left = rules.tagged(left_state, T_DOORS) && rules.get(left_state, P_HALF) == V_LOWER
+    let has_right = rules.tagged(right_state, T_DOORS) && rules.get(right_state, P_HALF) == V_LOWER
+    let score = full(rules, right_state) + full(rules, run.get(right.to(UP))) - full(rules, left_state) - full(rules, run.get(left.to(UP)))
+    if (!has_left || has_right) && score <= 0 {
+        if (!has_right || has_left) && score >= 0 {
+            let dx = DX[facing.to_u64()]
+            let dz = DZ[facing.to_u64()]
+            (dx >= 0 || c.cursor_z > 0.5) && (dx <= 0 || c.cursor_z < 0.5) && (dz >= 0 || c.cursor_x < 0.5) && (dz <= 0 || c.cursor_x > 0.5)
+        } else {
+            true
+        }
+    } else {
+        false
+    }
+}
+
+/// A fence gate sits lower between walls.
+fn Run.in_wall<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> u16 {
+    let rules = run.rules
+    let facing = rules.facing(state)
+    let walled = rules.tagged(run.get(at.to(clockwise(facing))), T_WALLS) || rules.tagged(run.get(at.to(counter_clockwise(facing))), T_WALLS)
+    rules.with_bool(state, P_IN_WALL, walled)
+}
+
+fn Run.fence_state<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> u16 {
+    let rules = run.rules
+    let out = state
+    for d in NORTH..=EAST {
+        let other = run.get(at.to(d))
+        let same = rules.tagged(other, T_FENCES) && rules.tagged(state, T_WOODEN_FENCES) == rules.tagged(other, T_WOODEN_FENCES)
+        let gate = rules.tagged(other, T_GATES) && axis(rules.facing(other)) == axis(clockwise(d))
+        let solid = !rules.tagged(other, T_EXCEPTION) && rules.sturdy(other, opposite(d))
+        out = rules.with_bool(out, d.to_u64(), solid || same || gate)
+    }
+    out
+}
+
+/// Glass panes and bars.
+fn Run.pane_state<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> u16 {
+    let rules = run.rules
+    let out = state
+    for d in NORTH..=EAST {
+        let other = run.get(at.to(d))
+        let joins = rules.block(other) == rules.block(state) || (!rules.tagged(other, T_EXCEPTION) && rules.sturdy(other, opposite(d))) || rules.tagged(other, T_PANES) || rules.tagged(other, T_BARS) || rules.tagged(other, T_WALLS)
+        out = rules.with_bool(out, d.to_u64(), joins)
+    }
+    out
+}
+
+fn Run.wall_state<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> u16 {
+    let rules = run.rules
+    let above = run.get(at.to(UP))
+    let above_full = if rules.tagged(above, T_SIDE_OVERRIDE) {
+        rules.shape_bit(above, X_OUTLINE_FULL)
+    } else {
+        rules.flag(above, bloodmoon_data.FLAG_FULL_CUBE)
+    }
+    let out = state
+    let sides: [bool; 6] = [false, false, false, false, false, false]
+    let high = false
+    for d in NORTH..=EAST {
+        let other = run.get(at.to(d))
+        let solid = rules.flag(other, bloodmoon_data.FLAG_SOLID) && rules.flag(other, bloodmoon_data.FLAG_FULL_CUBE)
+        let joins = rules.block(other) == rules.block(state)
+            || (!rules.tagged(other, T_EXCEPTION) && (solid || rules.sturdy(other, opposite(d))))
+            || rules.tagged(other, T_WALLS) || rules.tagged(other, T_BARS) || rules.tagged(other, T_PANES)
+            || (rules.tagged(other, T_GATES) && axis(rules.facing(other)) == axis(clockwise(d)))
+        let height = V_NONE
+        if joins {
+            let raise = if above_full {
+                true
+            } else if rules.tagged(above, T_WALLS) {
+                rules.get(above, d.to_u64()) != V_NONE
+            } else if rules.tagged(above, T_PANES) || rules.tagged(above, T_FENCES) || rules.tagged(above, T_BARS) {
+                rules.is(above, d.to_u64())
+            } else if rules.tagged(above, T_GATES) {
+                axis(rules.facing(above)) == axis(clockwise(d)) && !rules.is(above, P_OPEN)
+            } else {
+                false
+            }
+            height = if raise { V_TALL } else { V_LOW }
+            sides[d.to_u64()] = true
+            high = high || raise
+        }
+        out = rules.with(out, d.to_u64(), height)
+    }
+    let north = sides[NORTH.to_u64()]
+    let south = sides[SOUTH.to_u64()]
+    let west = sides[WEST.to_u64()]
+    let east = sides[EAST.to_u64()]
+    let north_south = north && south && !east && !west
+    let east_west = !north && !south && east && west
+    let cross = north && south && east && west
+    let up = if !(cross || north_south || east_west) || (rules.tagged(above, T_POST_OVERRIDE) && !high) {
+        true
+    } else if rules.tagged(above, T_WALLS) {
+        rules.is(above, P_UP)
+    } else if rules.tagged(above, T_GATES) {
+        !rules.is(above, P_OPEN) && (if axis(rules.facing(above)) == axis(EAST) { east_west } else { north_south })
+    } else {
+        false
+    }
+    rules.with_bool(out, P_UP, up)
+}
+
+/// Torches and redstone torches: standing, or on the first wall looked at.
+fn Run.torch_state<W: Blocks>(run: Run<W>, c: Context, t: Target, block: u64, order: [u8; 6], state: u16) -> u16 {
+    let rules = run.rules
+    let info = rules.blocks[block]
+    let floor = rules.center(run.get(t.at.to(DOWN)), UP)
+    if t.dir == DOWN && floor {
+        return state
+    }
+    let tries = order
+    if t.replacing == .Beside {
+        tries = to_front(order, t.dir)
+    } else if order[0] == DOWN && floor {
+        return state
+    }
+    for d in tries {
+        if d >= NORTH && info.wall != bloodmoon_data.NONE && rules.sturdy(run.get(t.at.to(d)), opposite(d)) {
+            return rules.face_to(rules.default_state(info.wall.to_u64()), opposite(d))
+        }
+    }
+    if floor { state } else { rules.air }
+}
+
+fn Run.coral_state<W: Blocks>(run: Run<W>, t: Target, block: u64, order: [u8; 6], state: u16, source: bool) -> u16 {
+    let rules = run.rules
+    let info = rules.blocks[block]
+    let standing = rules.with_bool(info.default_state, P_WATER, source)
+    let floor = rules.sturdy(run.get(t.at.to(DOWN)), UP)
+    if t.dir == DOWN && floor {
+        return standing
+    }
+    let tries = order
+    if t.replacing == .Beside {
+        tries = to_front(order, t.dir)
+    } else if order[0] == DOWN && floor {
+        return standing
+    }
+    for d in tries {
+        if d >= NORTH && info.wall != bloodmoon_data.NONE && rules.sturdy(run.get(t.at.to(d)), opposite(d)) {
+            let wall = rules.with_bool(rules.default_state(info.wall.to_u64()), P_WATER, source)
+            return rules.face_to(wall, opposite(d))
+        }
+    }
+    if floor { standing } else { rules.air }
+}
+
+fn vine_faces(rules: Rules, state: u16) -> u8 {
+    let count: u8 = 0
+    for d in UP..=EAST {
+        if rules.is(state, d.to_u64()) {
+            count += 1
+        }
+    }
+    count
+}
+
+fn Run.vine_holds<W: Blocks>(run: Run<W>, at: Pos, d: u8) -> bool {
+    let rules = run.rules
+    let next = run.get(at.to(d))
+    if rules.sturdy(next, opposite(d)) || rules.tagged(next, T_LEAVES) {
+        return true
+    }
+    // a side face may also hang from a vine above
+    let above = run.get(at.to(UP))
+    d != UP && rules.kind(above) == .Vine && rules.is(above, d.to_u64())
+}
+
+fn Run.vine_state<W: Blocks>(run: Run<W>, at: Pos, state: u16, order: [u8; 6]) -> u16 {
+    let rules = run.rules
+    let old = run.get(at)
+    let on_vine = rules.kind(old) == .Vine
+    let out = if on_vine { old } else { state }
+    for d in order {
+        if d != DOWN && !(on_vine && rules.is(out, d.to_u64())) && run.vine_holds(at, d) {
+            return rules.with_bool(out, d.to_u64(), true)
+        }
+    }
+    if on_vine && vine_faces(rules, out) > 0 { out } else { rules.air }
+}
+
+/// Signs and banners hold on to anything solid, hanging signs to a centre above.
+fn Run.sign_holds<W: Blocks>(run: Run<W>, at: Pos, d: u8) -> bool {
+    let next = run.get(at.to(d))
+    if d == UP { run.rules.center(next, DOWN) } else { run.rules.flag(next, bloodmoon_data.FLAG_SOLID) }
+}
+
+/// Rotation or facing of a sign as one of 16 steps.
+fn facing_segment(facing: u8) -> u8 {
+    if facing == SOUTH { 0 } else if facing == WEST { 4 } else if facing == NORTH { 8 } else { 12 }
+}
+
+fn Run.wall_hanging_holds<W: Blocks>(run: Run<W>, at: Pos, facing: u8) -> bool {
+    let rules = run.rules
+    let found = false
+    for side in [clockwise(facing), counter_clockwise(facing)] {
+        let next = run.get(at.to(side))
+        let holds = if rules.tagged(next, T_WALL_HANGING) {
+            axis(rules.facing(next)) == axis(facing)
+        } else {
+            rules.sturdy(next, opposite(side))
+        }
+        found = found || holds
+    }
+    found
+}
+
+fn Run.sign_state<W: Blocks>(run: Run<W>, c: Context, t: Target, block: u64, state: u16) -> u16 {
+    let rules = run.rules
+    let info = rules.blocks[block]
+    let hanging = (info.tags & (1u64 << T_CEILING_SIGNS)) != 0
+    let attach = if hanging { UP } else { DOWN }
+    let order = looking_order(c.yaw, c.pitch)
+    if t.at.x != c.x || t.at.y != c.y || t.at.z != c.z {
+        order = to_front(order, t.dir)
+    }
+    let water = rules.get(state, P_WATER) == V_TRUE
+    let wall: Option<u16> = .None
+    for d in order {
+        if d < NORTH || info.wall == bloodmoon_data.NONE || wall is .Some(_) {
+            continue
+        }
+        let holds = if hanging {
+            axis(d) != axis(c.face) && run.wall_hanging_holds(t.at, opposite(d))
+        } else {
+            run.sign_holds(t.at, d)
+        }
+        if holds {
+            let w = rules.with_bool(rules.default_state(info.wall.to_u64()), P_WATER, water)
+            wall = .Some(rules.face_to(w, opposite(d)))
+        }
+    }
+    for d in order {
+        if d == attach {
+            if run.sign_holds(t.at, attach) {
+                let rotation = segment(c.yaw + 180.0)
+                if !hanging {
+                    return rules.with(state, P_ROTATION, rotation)
+                }
+                return run.ceiling_sign(c, t.at, state, rotation)
+            }
+        } else if d >= NORTH && wall is .Some(w) {
+            return w
+        }
+    }
+    rules.air
+}
+
+fn Run.ceiling_sign<W: Blocks>(run: Run<W>, c: Context, at: Pos, state: u16, rotation: u8) -> u16 {
+    let rules = run.rules
+    let cardinal = (facing_segment(horizontal_facing(c.yaw)) + 8) & 15
+    let above = run.get(at.to(UP))
+    let aligned = if rules.tagged(above, T_WALL_HANGING) {
+        facing_segment(rules.facing(above)) % 8 == cardinal % 8
+    } else {
+        rules.tagged(above, T_CEILING_SIGNS) && rules.get(above, P_ROTATION) % 8 == cardinal % 8
+    }
+    let attached = c.sneaking || (!aligned && !rules.shape_bit(above, X_FULL_DOWN))
+    let s = rules.with(state, P_ROTATION, if attached { rotation } else { cardinal })
+    rules.with_bool(s, P_ATTACHED, attached)
+}
+
+fn Run.banner_state<W: Blocks>(run: Run<W>, c: Context, t: Target, block: u64, state: u16) -> u16 {
+    let rules = run.rules
+    let info = rules.blocks[block]
+    let order = looking_order(c.yaw, c.pitch)
+    if t.at.x != c.x || t.at.y != c.y || t.at.z != c.z {
+        order = to_front(order, t.dir)
+    }
+    let wall: Option<u16> = .None
+    for d in order {
+        if d >= NORTH && wall is .None && info.wall != bloodmoon_data.NONE && run.rules.flag(run.get(t.at.to(d)), bloodmoon_data.FLAG_SOLID) {
+            wall = .Some(rules.face_to(rules.default_state(info.wall.to_u64()), opposite(d)))
+        }
+    }
+    for d in order {
+        if d == DOWN {
+            if rules.flag(run.get(t.at.to(DOWN)), bloodmoon_data.FLAG_SOLID) {
+                return rules.with(state, P_ROTATION, segment(c.yaw + 180.0))
+            }
+        } else if d >= NORTH && wall is .Some(w) {
+            return w
+        }
+    }
+    rules.air
+}
+
+fn Run.skull_state<W: Blocks>(run: Run<W>, c: Context, t: Target, block: u64) -> u16 {
+    let rules = run.rules
+    let info = rules.blocks[block]
+    let order = looking_order(c.yaw, c.pitch)
+    if t.at.x != c.x || t.at.y != c.y || t.at.z != c.z {
+        order = to_front(order, t.dir)
+    }
+    let first = if order[0] == UP { order[1] } else { order[0] }
+    if first != DOWN && info.wall != bloodmoon_data.NONE {
+        for d in order {
+            if d >= NORTH && !run.can_replace(run.get(t.at.to(d))) {
+                return rules.face_to(rules.default_state(info.wall.to_u64()), opposite(d))
+            }
+        }
+    }
+    rules.with(info.default_state, P_ROTATION, segment(c.yaw))
+}
+
+/// Copper chests join copper chests of any age.
+fn Run.chest_joins<W: Blocks>(run: Run<W>, state: u16, other: u16) -> bool {
+    let rules = run.rules
+    rules.block(state) == rules.block(other) || (rules.tagged(state, T_COPPER_CHESTS) && rules.tagged(other, T_COPPER_CHESTS))
+}
+
+/// The chest next to `at` in direction `side` with this facing and type.
+fn Run.chest_beside<W: Blocks>(run: Run<W>, state: u16, at: Pos, facing: u8, side: u8, kind: u8) -> Option<u16> {
+    let rules = run.rules
+    let other = run.get(at.to(side))
+    if run.chest_joins(state, other) && rules.facing(other) == facing && rules.get(other, P_TYPE) == kind {
+        .Some(other)
+    } else {
+        .None
+    }
+}
+
+fn Run.chest_state<W: Blocks>(run: Run<W>, c: Context, t: Target, state: u16, facing: u8) -> u16 {
+    let rules = run.rules
+    let kind = V_SINGLE
+    let front = facing
+    if c.sneaking {
+        if t.dir >= NORTH {
+            let clicked = run.get(t.at.to(t.dir))
+            if run.chest_joins(state, clicked) && rules.get(clicked, P_TYPE) == V_SINGLE {
+                if clockwise(rules.facing(clicked)) == t.dir {
+                    kind = V_LEFT
+                    front = rules.facing(clicked)
+                } else if counter_clockwise(rules.facing(clicked)) == t.dir {
+                    kind = V_RIGHT
+                    front = rules.facing(clicked)
+                }
+            }
+        }
+    } else if run.chest_beside(state, t.at, facing, clockwise(facing), V_SINGLE) is .Some(_) {
+        kind = V_LEFT
+    } else if run.chest_beside(state, t.at, facing, counter_clockwise(facing), V_SINGLE) is .Some(_) {
+        kind = V_RIGHT
+    }
+    rules.with(rules.face_to(state, front), P_TYPE, kind)
+}
+
+/// Where the other half of a double chest is.
+fn chest_side(facing: u8, kind: u8) -> u8 {
+    if kind == V_LEFT { clockwise(facing) } else { counter_clockwise(facing) }
+}
+
+fn other_chest_type(kind: u8) -> u8 {
+    if kind == V_LEFT { V_RIGHT } else { V_LEFT }
+}
+
+/// Breaking one half of a double chest leaves a single one.
+fn Run.split_chest<W: Blocks>(mut run: Run<W>, at: Pos, old: u16) {
+    let rules = run.rules
+    let kind = rules.get(old, P_TYPE)
+    if rules.kind(old) != .Chest || kind == V_SINGLE || kind == MISSING {
+        return
+    }
+    let facing = rules.facing(old)
+    let side = chest_side(facing, kind)
+    if run.chest_beside(old, at, facing, side, other_chest_type(kind)) is .Some(other) {
+        run.set(at.to(side), rules.with(other, P_TYPE, V_SINGLE), UPDATE_LIMIT)
+    }
+}
+
+fn Run.mounted_state<W: Blocks>(run: Run<W>, t: Target, kind: Kind, state: u16, order: [u8; 6], look: u8) -> u16 {
+    let rules = run.rules
+    let tries = if t.replacing == .Beside { to_front(order, t.dir) } else { order }
+    let chosen = t.dir
+    for d in tries {
+        if kind == .Grindstone || rules.sturdy(run.get(t.at.to(d)), opposite(d)) {
+            chosen = d
+            break
+        }
+    }
+    let face = if chosen == UP { V_CEILING } else if chosen == DOWN { V_FLOOR } else { V_WALL }
+    rules.face_to(rules.with(state, P_FACE, face), if chosen <= UP { look } else { opposite(chosen) })
+}

@@ -1,0 +1,242 @@
+/// Rail shapes.
+namespace placing
+
+const FLAT: u8 = 0
+const HIGH: u8 = 1
+const LOW: u8 = 2
+
+/// A rail next to a position, possibly one block up or down.
+@derive(Copy)
+struct Rail {
+    at: Pos
+    state: u16
+    height: u8
+}
+
+fn Run.rail_at<W: Blocks>(run: Run<W>, p: Pos) -> Option<Rail> {
+    for (at, height) in [(p, FLAT), (p.to(UP), HIGH), (p.to(DOWN), LOW)] {
+        let state = run.get(at)
+        if run.rules.tagged(state, T_RAILS) {
+            return .Some(Rail { at, state, height })
+        }
+    }
+    .None
+}
+
+/// The two sides a rail of this shape joins.
+fn rail_ends(shape: u8) -> (u8, u8) {
+    if shape == V_EAST_WEST || shape == V_ASC_EAST || shape == V_ASC_WEST {
+        (WEST, EAST)
+    } else if shape == V_SOUTH_EAST {
+        (EAST, SOUTH)
+    } else if shape == V_SOUTH_WEST {
+        (WEST, SOUTH)
+    } else if shape == V_NORTH_WEST {
+        (WEST, NORTH)
+    } else if shape == V_NORTH_EAST {
+        (EAST, NORTH)
+    } else {
+        (NORTH, SOUTH)
+    }
+}
+
+fn Run.rail_joins<W: Blocks>(run: Run<W>, state: u16, d: u8) -> bool {
+    let ends = rail_ends(run.rules.get(state, P_SHAPE))
+    ends.0 == d || ends.1 == d
+}
+
+/// A rail joined on both sides does not turn for a new neighbour.
+fn Run.rail_locked<W: Blocks>(run: Run<W>, rail: Rail) -> bool {
+    let ends = rail_ends(run.rules.get(rail.state, P_SHAPE))
+    for d in [ends.0, ends.1] {
+        let .Some(other) = run.rail_at(rail.at.to(d)) else {
+            return false
+        }
+        if !run.rail_joins(other.state, opposite(d)) {
+            return false
+        }
+    }
+    true
+}
+
+fn Run.open_rail<W: Blocks>(run: Run<W>, at: Pos, d: u8) -> Option<Rail> {
+    let rail = run.rail_at(at.to(d))?
+    if !run.rail_joins(rail.state, opposite(d)) && run.rail_locked(rail) {
+        return .None
+    }
+    .Some(rail)
+}
+
+fn high(rail: Option<Rail>) -> bool {
+    rail is .Some(r) && r.height == HIGH
+}
+
+fn rail_ascending(d: u8) -> u8 {
+    if d == NORTH { V_ASC_NORTH } else if d == SOUTH { V_ASC_SOUTH } else if d == EAST { V_ASC_EAST } else { V_ASC_WEST }
+}
+
+/// The shape a rail takes from its neighbours; plain rails can also curve.
+fn Run.rail_shape<W: Blocks>(run: Run<W>, at: Pos, flat: u8, curves: bool) -> u8 {
+    let north = run.open_rail(at, NORTH)
+    let south = run.open_rail(at, SOUTH)
+    let west = run.open_rail(at, WEST)
+    let east = run.open_rail(at, EAST)
+    let n = north.is_some()
+    let s = south.is_some()
+    let w = west.is_some()
+    let e = east.is_some()
+    let ns = n || s
+    let we = w || e
+    let shape = if ns && !we { V_NORTH_SOUTH } else if we && !ns { V_EAST_WEST } else { flat }
+    if curves {
+        if s && e && !n && !w {
+            shape = V_SOUTH_EAST
+        }
+        if s && w && !n && !e {
+            shape = V_SOUTH_WEST
+        }
+        if n && w && !s && !e {
+            shape = V_NORTH_WEST
+        }
+        if n && e && !s && !w {
+            shape = V_NORTH_EAST
+        }
+        // three or more neighbours, without power
+        if ns && we && ((n && s) || (w && e)) {
+            if n && w {
+                shape = V_NORTH_WEST
+            }
+            if n && e {
+                shape = V_NORTH_EAST
+            }
+            if s && w {
+                shape = V_SOUTH_WEST
+            }
+            if s && e {
+                shape = V_SOUTH_EAST
+            }
+        }
+    }
+    if shape == V_NORTH_SOUTH {
+        if high(north) {
+            shape = V_ASC_NORTH
+        }
+        if high(south) {
+            shape = V_ASC_SOUTH
+        }
+    } else if shape == V_EAST_WEST {
+        if high(east) {
+            shape = V_ASC_EAST
+        }
+        if high(west) {
+            shape = V_ASC_WEST
+        }
+    }
+    shape
+}
+
+fn Run.curves<W: Blocks>(run: Run<W>, state: u16) -> bool {
+    // only the plain rail has no `powered` property
+    run.rules.get(state, P_POWERED) == MISSING
+}
+
+fn Run.rail_placed<W: Blocks>(run: Run<W>, at: Pos, state: u16, look: u8) -> u16 {
+    let flat = if axis(look) == axis(NORTH) { V_NORTH_SOUTH } else { V_EAST_WEST }
+    run.rules.with(state, P_SHAPE, run.rail_shape(at, flat, run.curves(state)))
+}
+
+/// Turns the neighbouring rails towards a new one.
+fn Run.flank_rails<W: Blocks>(mut run: Run<W>, at: Pos, state: u16, limit: u16) {
+    let ends = rail_ends(run.rules.get(state, P_SHAPE))
+    for d in [ends.0, ends.1] {
+        if run.rail_at(at.to(d)) is .Some(rail) {
+            let shape = run.flanked_shape(rail, opposite(d))
+            run.set(rail.at, run.rules.with(rail.state, P_SHAPE, shape), limit)
+        }
+    }
+}
+
+/// The shape between two sides; straight rails cannot curve.
+fn pair_shape(a: u8, b: u8, curves: bool) -> u8 {
+    if (a == NORTH || b == NORTH) && (a == SOUTH || b == SOUTH) {
+        V_NORTH_SOUTH
+    } else if ((a == EAST || b == EAST) && (a == WEST || b == WEST)) || !curves {
+        V_EAST_WEST
+    } else if (a == SOUTH || b == SOUTH) {
+        if (a == EAST || b == EAST) { V_SOUTH_EAST } else { V_SOUTH_WEST }
+    } else if (a == WEST || b == WEST) {
+        V_NORTH_WEST
+    } else {
+        V_NORTH_EAST
+    }
+}
+
+fn Run.flanked_shape<W: Blocks>(run: Run<W>, rail: Rail, from: u8) -> u8 {
+    let current = run.rules.get(rail.state, P_SHAPE)
+    let curves = run.curves(rail.state)
+    let ends = rail_ends(current)
+    let joined: u64 = 0
+    let first = from
+    let raised = false
+    for d in [ends.0, ends.1] {
+        if d == from {
+            continue
+        }
+        let .Some(other) = run.rail_at(rail.at.to(d)) else {
+            continue
+        }
+        if run.rail_joins(other.state, opposite(d)) {
+            joined += 1
+            first = d
+            raised = other.height == HIGH
+        }
+    }
+    if joined == 2 {
+        return current
+    }
+    let a = if joined == 1 { first } else { from }
+    let b = if joined == 1 { from } else { opposite(from) }
+    if (a == from || a == opposite(from)) && (b == from || b == opposite(from)) {
+        if rail.height == LOW {
+            if raised {
+                return if from <= SOUTH { V_ASC_SOUTH } else { V_ASC_WEST }
+            }
+            return rail_ascending(from)
+        }
+        if raised {
+            return rail_ascending(first)
+        }
+        return pair_shape(a, b, curves)
+    }
+    if !curves {
+        if a == NORTH || a == SOUTH {
+            return if rail.height == LOW { rail_ascending(from) } else { pair_shape(a, b, curves) }
+        }
+        return current
+    }
+    pair_shape(a, b, curves)
+}
+
+/// A rail drops without support, and a plain one re-curves when a third neighbour appears.
+fn Run.rail_update<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> u16 {
+    let rules = run.rules
+    let shape = rules.get(state, P_SHAPE)
+    if !rules.sturdy(run.get(at.to(DOWN)), UP) {
+        return rules.air
+    }
+    for d in NORTH..=EAST {
+        if shape == rail_ascending(d) && !rules.sturdy(run.get(at.to(d)), UP) {
+            return rules.air
+        }
+    }
+    let neighbors: u64 = 0
+    for d in NORTH..=EAST {
+        if run.rail_at(at.to(d)) is .Some(_) {
+            neighbors += 1
+        }
+    }
+    if neighbors == 3 && run.curves(state) {
+        return rules.with(state, P_SHAPE, run.rail_shape(at, shape, true))
+    }
+    state
+}

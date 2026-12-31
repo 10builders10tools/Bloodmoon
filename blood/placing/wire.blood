@@ -1,0 +1,118 @@
+/// Which sides redstone dust connects to. Power is left alone.
+namespace placing
+
+fn Run.wire_cross<W: Blocks>(run: Run<W>, state: u16) -> u16 {
+    let out = state
+    for d in NORTH..=EAST {
+        out = run.rules.with(out, d.to_u64(), V_SIDE)
+    }
+    out
+}
+
+fn Run.wired<W: Blocks>(run: Run<W>, state: u16, d: u8) -> bool {
+    run.rules.get(state, d.to_u64()) != V_NONE
+}
+
+fn Run.wired_count<W: Blocks>(run: Run<W>, state: u16) -> u64 {
+    let n: u64 = 0
+    for d in NORTH..=EAST {
+        if run.wired(state, d) {
+            n += 1
+        }
+    }
+    n
+}
+
+/// Whether dust reaches `state`; `d` is the side it lies on, `MISSING` for above or below.
+fn Run.draws_wire<W: Blocks>(run: Run<W>, state: u16, d: u8) -> bool {
+    let rules = run.rules
+    let kind = rules.kind(state)
+    if kind == .Wire {
+        return true
+    }
+    if d == MISSING {
+        return false
+    }
+    if rules.tagged(state, T_SIGNAL) {
+        return kind != .Observer || rules.facing(state) == d
+    }
+    // repeaters connect at their input and output only
+    kind == .Diode && rules.get(state, P_DELAY) != MISSING && axis(rules.facing(state)) == axis(d)
+}
+
+fn Run.wire_side<W: Blocks>(run: Run<W>, at: Pos, d: u8, can_climb: bool) -> u8 {
+    let rules = run.rules
+    let next = at.to(d)
+    let state = run.get(next)
+    if can_climb && (rules.tagged(state, T_TRAPDOORS) || run.wire_floor(state)) && run.draws_wire(run.get(next.to(UP)), MISSING) {
+        return if rules.sturdy(state, opposite(d)) { V_UP_WORD } else { V_SIDE }
+    }
+    if !run.draws_wire(state, d) && (rules.flag(state, bloodmoon_data.FLAG_SOLID_BLOCK) || !run.draws_wire(run.get(next.to(DOWN)), MISSING)) {
+        V_NONE
+    } else {
+        V_SIDE
+    }
+}
+
+fn Run.wire_floor<W: Blocks>(run: Run<W>, state: u16) -> bool {
+    run.rules.sturdy(state, UP) || run.rules.kind(state) == .Hopper
+}
+
+/// `getConnectionState`: fills the sides, and makes a lone line run straight through.
+fn Run.wire_connections<W: Blocks>(run: Run<W>, at: Pos, state: u16) -> u16 {
+    let rules = run.rules
+    let was_dot = run.wired_count(state) == 0
+    let out = state
+    for d in NORTH..=EAST {
+        out = rules.with(out, d.to_u64(), V_NONE)
+    }
+    let can_climb = !rules.flag(run.get(at.to(UP)), bloodmoon_data.FLAG_SOLID_BLOCK)
+    for d in NORTH..=EAST {
+        out = rules.with(out, d.to_u64(), run.wire_side(at, d, can_climb))
+    }
+    if was_dot && run.wired_count(out) == 0 {
+        return out
+    }
+    let no_ns = !run.wired(out, NORTH) && !run.wired(out, SOUTH)
+    let no_ew = !run.wired(out, EAST) && !run.wired(out, WEST)
+    for d in NORTH..=EAST {
+        let along = if d <= SOUTH { no_ew } else { no_ns }
+        if along && !run.wired(out, d) {
+            out = rules.with(out, d.to_u64(), V_SIDE)
+        }
+    }
+    out
+}
+
+fn Run.wire_update<W: Blocks>(run: Run<W>, at: Pos, state: u16, d: u8, neighbor: u16) -> u16 {
+    let rules = run.rules
+    if d == DOWN {
+        return if run.wire_floor(neighbor) { state } else { rules.air }
+    }
+    if d == UP {
+        return run.wire_connections(at, state)
+    }
+    let side = run.wire_side(at, d, !rules.flag(run.get(at.to(UP)), bloodmoon_data.FLAG_SOLID_BLOCK))
+    let cross = run.wired_count(state) == 4
+    if (side != V_NONE) == run.wired(state, d) && !cross {
+        return rules.with(state, d.to_u64(), side)
+    }
+    run.wire_connections(at, rules.with(run.wire_cross(state), d.to_u64(), side))
+}
+
+/// Dust one step up or down behind a connected side hears of changes too.
+fn Run.wire_diagonals<W: Blocks>(run: Run<W>, at: Pos, state: u16, limit: u16, mut next: Vec<Job>) {
+    if run.rules.kind(state) != .Wire {
+        return
+    }
+    for d in NORTH..=EAST {
+        let side = at.to(d)
+        if run.wired(state, d) && run.rules.kind(run.get(side)) != .Wire {
+            for p in [side.to(DOWN), side.to(UP)] {
+                if run.rules.kind(run.get(p)) == .Wire {
+                    next.push(run.job(p, opposite(d), limit))
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "placing"
+    entry: "placing.main"
+    deps: [
+        Dep { name: "bloodmoon_data", caps: [.Env, .Fs, .Stdio] }
+    ]
+}

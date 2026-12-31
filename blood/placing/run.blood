@@ -1,0 +1,154 @@
+/// The world as the rules see it while they change it, and the chain of neighbour updates.
+namespace placing
+
+/// Read access to the world. Return air (state 0) outside loaded chunks.
+pub trait Blocks {
+    fn state(world: Self, x: i32, y: i32, z: i32) -> u16
+}
+
+@derive(Copy)
+pub struct Pos {
+    pub x: i32
+    pub y: i32
+    pub z: i32
+}
+
+fn Pos.to(p: Pos, dir: u8) -> Pos {
+    let d = dir.to_u64()
+    Pos { x: p.x + DX[d], y: p.y + DY[d], z: p.z + DZ[d] }
+}
+
+/// One shape update: the block at `at` hears from its neighbour in direction `dir`.
+@derive(Copy)
+struct Job {
+    at: Pos
+    dir: u8
+    neighbor: u16
+    limit: u16
+}
+
+/// Vanilla's chain limit for shape updates.
+const UPDATE_LIMIT: u16 = 512
+// shortcut: a total cap far below the Rust 1,000,000; raise it if a real build ever hits it.
+const MAX_JOBS: u64 = 65536
+const SHAPE_ORDER: [u8; 6] = [WEST, EAST, NORTH, SOUTH, DOWN, UP]
+/// Positions beyond this are refused, so neighbour arithmetic cannot overflow.
+const MAX_XZ: i32 = 30000000
+const MAX_Y: i32 = 2000
+
+struct Run<W> {
+    rules: view Rules
+    world: view W
+    /// Position key to index in `sets`.
+    at: Map<u64, u64>
+    sets: Vec<Set>
+    jobs: Vec<Job>
+    done: u64
+}
+
+priv fn read<W: Blocks>(world: W, x: i32, y: i32, z: i32) -> u16 {
+    world.state(x, y, z)
+}
+
+fn key(p: Pos) -> u64 {
+    ((p.x.to_i64() + 33554432).to_u64() << 38) | ((p.z.to_i64() + 33554432).to_u64() << 12) | (p.y.to_i64() + 2048).to_u64()
+}
+
+fn Rules.inside(r: Rules, p: Pos) -> bool {
+    p.y >= r.min_y && p.y <= r.max_y && p.y >= -MAX_Y && p.y <= MAX_Y
+}
+
+/// Whether the rules accept `p` as a place a player acts on.
+fn Rules.usable(r: Rules, p: Pos) -> bool {
+    p.x >= -MAX_XZ && p.x <= MAX_XZ && p.z >= -MAX_XZ && p.z <= MAX_XZ && p.y >= -MAX_Y && p.y <= MAX_Y
+}
+
+fn Run.get<W: Blocks>(run: Run<W>, p: Pos) -> u16 {
+    if !run.rules.inside(p) {
+        return run.rules.air
+    }
+    if run.at.lookup(key(p)) is .Some(i) {
+        return run.sets[i].state
+    }
+    run.rules.known(read<W>(run.world, p.x, p.y, p.z))
+}
+
+fn Run.put<W: Blocks>(mut run: Run<W>, p: Pos, state: u16) {
+    if run.at.lookup(key(p)) is .Some(i) {
+        run.sets[i].state = state
+    } else {
+        run.at.insert(key(p), run.sets.len())
+        run.sets.push(Set { x: p.x, y: p.y, z: p.z, state })
+    }
+}
+
+fn Run.job<W: Blocks>(run: Run<W>, at: Pos, dir: u8, limit: u16) -> Job {
+    Job { at, dir, neighbor: run.get(at.to(dir)), limit }
+}
+
+/// Writes a state and queues what follows from it. `limit` is the shape update depth left.
+fn Run.set<W: Blocks>(mut run: Run<W>, p: Pos, state: u16, limit: u16) {
+    let old = run.get(p)
+    if old == state || !run.rules.inside(p) {
+        return
+    }
+    run.put(p, state)
+    if limit > 0 {
+        let next: Vec<Job> = []
+        run.wire_diagonals(p, old, limit - 1, mut next)
+        for d in SHAPE_ORDER {
+            next.push(run.job(p.to(d), opposite(d), limit - 1))
+        }
+        run.wire_diagonals(p, state, limit - 1, mut next)
+        // a stack: the first one queued runs first, with all it causes
+        while next.len() > 0 {
+            let job = next.pop() catch { std.NotFound { .. } => break }
+            run.jobs.push(job)
+        }
+    }
+    if run.rules.block(old) != run.rules.block(state) {
+        run.placed(p, state, limit)
+    }
+}
+
+/// Runs queued updates until nothing changes or the cap is reached.
+fn Run.settle<W: Blocks>(mut run: Run<W>) {
+    while run.jobs.len() > 0 && run.done < MAX_JOBS {
+        run.done += 1
+        let job = run.jobs.pop() catch { std.NotFound { .. } => break }
+        let current = run.get(job.at)
+        let new = run.update(job.at, current, job.dir, job.neighbor)
+        if new != current {
+            if run.rules.is_air(new) {
+                run.remove(job.at, job.limit)
+            } else {
+                run.set(job.at, new, job.limit)
+            }
+        }
+    }
+}
+
+/// Removes a block, leaving its water behind.
+fn Run.remove<W: Blocks>(mut run: Run<W>, p: Pos, limit: u16) {
+    let water = run.rules.flag(run.get(p), bloodmoon_data.FLAG_WATERLOGGED)
+    run.set(p, if water { run.rules.water } else { run.rules.air }, limit)
+}
+
+/// Breaks the block at the position; the result is empty when there is nothing to break.
+pub fn Rules.break_block<W: Blocks>(rules: Rules, world: W, x: i32, y: i32, z: i32) -> Vec<Set> {
+    let p = Pos { x, y, z }
+    if !rules.usable(p) || !rules.inside(p) {
+        return []
+    }
+    let rv: view Rules = rules
+    let wv: view W = world
+    let run = Run { rules: rv, world: wv, at: Map.new(), sets: [], jobs: [], done: 0 }
+    let old = run.get(p)
+    if rules.is_air(old) || rules.tagged(old, T_WATER) || rules.tagged(old, T_LAVA) {
+        return []
+    }
+    run.remove(p, UPDATE_LIMIT)
+    run.split_chest(p, old)
+    run.settle()
+    run.sets.clone()
+}
