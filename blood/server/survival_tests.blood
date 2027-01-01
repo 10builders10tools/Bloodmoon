@@ -403,6 +403,7 @@ fn pass_ticks(mut w: World, ticks: u64) {
     for _ in 0..ticks {
         w.advance([])
         w.tick_items([(0, 0)])
+        w.move_pistons()
     }
 }
 
@@ -1331,5 +1332,24 @@ test "honey leaves what is in the air above it" {
         power_from_west(mut w)
         pass_ticks(mut w, 2)
         assert w.ground.items[0].x == 4.5
+    }
+}
+
+test "honey carries a pig that ticks before the block has left its cell" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        push_with(mut w, "east", "honey_block")
+        let .Some(pig) = w.spawn_mob(.Pig, 4.5, 1.9375, 3.5) else { assert false
+            return }
+        power_from_west(mut w)
+        for _ in 0..8 {
+            w.advance([])
+            w.tick_items([(0, 0)])
+            w.tick_mobs([(0, 0)], [])
+            w.move_pistons()
+        }
+        let .Some(m) = w.herd.mobs.remove(pig) else { assert false
+            return }
+        assert m.y > 1.9 && m.x > 5.0
     }
 }

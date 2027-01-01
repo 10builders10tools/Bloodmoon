@@ -171,10 +171,12 @@ fn World.free_past(w: World, low: [f64; 3], high: [f64; 3], axis: u64, step: f64
         to[i] = (high[i] + std.num.max(moved, 0.0) - slack).floor().to_i32()
     }
     let out = step
+    // a block on its way is kept under the cell it is going to, up to a block off
+    let reach: i32 = if moving && w.pulse.moving.len() > 0 { 1 } else { 0 }
     // Fences reach into the block above them.
-    for y in from[1] - 1..to[1] + 1 {
-        for x in from[0]..to[0] + 1 {
-            for z in from[2]..to[2] + 1 {
+    for y in from[1] - 1 - reach..to[1] + 1 + reach {
+        for x in from[0] - reach..to[0] + 1 + reach {
+            for z in from[2] - reach..to[2] + 1 + reach {
                 let .Some(state) = w.block(x, y, z) else { continue }
                 let none: [f64; 3] = [0.0, 0.0, 0.0]
                 let (seen, off) = if moving { w.solid_part(x, y, z, state) } else { (state, none) }
@@ -199,10 +201,11 @@ fn World.free_past(w: World, low: [f64; 3], high: [f64; 3], axis: u64, step: f64
 /// Whether a block's shape reaches into a box.
 fn World.blocked(w: World, low: [f64; 3], high: [f64; 3]) -> bool {
     let slack = 0.0000001
+    let reach: i32 = if w.pulse.moving.len() > 0 { 1 } else { 0 }
     // Fences reach into the block above them.
-    for y in (low[1] + slack).floor().to_i32() - 1..(high[1] - slack).floor().to_i32() + 1 {
-        for x in (low[0] + slack).floor().to_i32()..(high[0] - slack).floor().to_i32() + 1 {
-            for z in (low[2] + slack).floor().to_i32()..(high[2] - slack).floor().to_i32() + 1 {
+    for y in (low[1] + slack).floor().to_i32() - 1 - reach..(high[1] - slack).floor().to_i32() + 1 + reach {
+        for x in (low[0] + slack).floor().to_i32() - reach..(high[0] - slack).floor().to_i32() + 1 + reach {
+            for z in (low[2] + slack).floor().to_i32() - reach..(high[2] - slack).floor().to_i32() + 1 + reach {
                 let .Some(state) = w.block(x, y, z) else { continue }
                 let (seen, off) = w.solid_part(x, y, z, state)
                 for id in w.data.shape_lists[w.data.states[seen.to_u64()].collision.to_u64()] {
@@ -416,9 +419,6 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     for i in 0..w.ground.orbs.len() { w.ground.orbs[i].news.clear() }
     for i in 0..w.ground.falling.len() { w.ground.falling[i].news.clear() }
     for i in 0..w.ground.items.len() { w.ground.items[i].news.clear() }
-    // blocks have just moved, so they push before anything sees them where they are now, and after
-    // the news of the last tick is gone
-    w.shove_entities()
     let due: Vec<u64> = []
     for i in 0..w.ground.items.len() {
         let here = chunk_at(w.ground.items[i].x.floor().to_i32(), w.ground.items[i].z.floor().to_i32())
