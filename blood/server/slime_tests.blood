@@ -1,0 +1,60 @@
+namespace server
+
+fn big_slime(mut w: World, size: u8) -> Mob fails { Bad } {
+    let id = w.spawn_mob(.Slime, 0.5, 0.0, 0.5) ?? -1
+    let .Some(m) = w.herd.mobs.remove(id) else { fail Bad { why: "no slime" } }
+    w.size_slime(mut m, size)
+    m
+}
+
+test "a slime goes by its size, keeps it over a save and splits once when it dies" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = big_slime(mut w, 4)?
+        assert m.health == 16.0 && m.attack() == 4.0 && m.width > 2.0 && m.walking_speed() > 0.59
+        m.health = 9.0
+        let .Compound(fields) = m.tag(w.names) else { fail Bad { why: "no tag" } }
+        w.fill_mob((0, 0), fields)
+        let found = false
+        for key in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(key) is .Some(back) { found = back.size == 4 && back.health == 9.0 }
+        }
+        assert found
+        w.herd.mobs = Map.new()
+        let _ = m.hurt_by(mut w, .Kill, 100.0, .None)
+        assert w.herd.mobs.len() >= 2 && w.herd.mobs.len() <= 4
+        for key in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(key) is .Some(half) { assert half.size == 2 && half.health == 4.0 }
+        }
+        assert w.ground.items.is_empty()
+    }
+}
+
+test "only the smallest slimes leave slime balls" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        for _ in 0..20 {
+            let m = big_slime(mut w, 1)?
+            let _ = m.hurt_by(mut w, .Kill, 100.0, .None)
+        }
+        assert w.herd.mobs.is_empty() && !w.ground.items.is_empty()
+        for one in w.ground.items { assert w.item_name(one.stack.item) == "slime_ball" }
+    }
+}
+
+test "slime chunks are the ones Java picks" {
+    // what java.util.Random says for seed 12345 over every 7th and 11th chunk
+    let seed = worldgen.Seed.vanilla(12345)
+    let first: Vec<(i64, i64)> = []
+    let found = 0i32
+    for i in 0..86i64 {
+        for k in 0..55i64 {
+            let at = (i * 7 - 300, k * 11 - 300)
+            if !slime_chunk(seed, at.0, at.1) { continue }
+            if first.len() < 3 { first.push(at) }
+            found += 1
+        }
+    }
+    assert found == 476
+    assert first[0].1 == -278 && first[1].1 == -124 && first[2].1 == -102
+}

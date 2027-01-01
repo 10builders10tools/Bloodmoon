@@ -1,0 +1,110 @@
+/// Vanilla's `Slime`: it hops instead of walking, hurts by touch and splits when it dies.
+namespace server
+
+const DATA_SIZE: u8 = 18
+/// A slime only chases what is about level with it.
+const SLIME_SEES_LEVEL: f64 = 4.0
+/// Vanilla's salt for slime chunks.
+const SLIME_SALT: u64 = 987234911
+
+/// A new slime's size: 1, 2 or 4.
+// shortcut: vanilla makes big ones likelier on hard local difficulty, add it with difficulty.
+fn World.slime_size(mut w: World) -> u8 { (1u64 << w.herd.below(3).to_u32()).to_u8() }
+
+/// Gives a slime its size, and with it its box and its health.
+fn World.size_slime(mut w: World, mut m: Mob, size: u8) {
+    let base = w.data.entities[m.type_id.to_i64().to_u64()].size
+    let scale = size.to_f64()
+    m.size = size
+    m.width = base.width.to_f64() * scale
+    m.height = base.height.to_f64() * scale
+    m.eyes = base.eye_height.to_f64() * scale
+    m.health = m.max_health()
+}
+
+/// Vanilla's cube mob goals and move control: where it turns, and when it hops.
+fn World.hop(mut w: World, mut m: Mob, players: Vec<Prey>) -> (f64, bool) {
+    m.brain.ticks += 1
+    let swimming = w.swimming(m)
+    let full = (m.brain.ticks + m.entity) % 2 == 0
+    if full { w.choose_target(mut m, players) }
+    if quarry(m, players) is .Some(p) {
+        m.brain.heading = facing(p.x - m.x, p.z - m.z)
+        m.aggressive = m.size > 1
+    } else {
+        m.aggressive = false
+        if full && (m.ground || swimming) {
+            m.brain.turn_wait -= 1
+            if m.brain.turn_wait <= 0 {
+                m.brain.turn_wait = 20 + w.herd.below(30).to_i64().to_i32()
+                m.brain.heading = w.herd.below(360).to_i64().to_i32().to_f64().to_f32()
+            }
+        }
+    }
+    m.yaw = turned(m.yaw, m.brain.heading, 90.0)
+    m.head_yaw = m.yaw
+    let pace: f64 = if swimming { 1.2 } else { 1.0 }
+    if !m.ground { return (pace, swimming && w.herd.chance() < 0.8) }
+    m.brain.hop_wait -= 1
+    if m.brain.hop_wait >= 0 { return (0.0, false) }
+    m.brain.hop_wait = 10 + w.herd.below(20).to_i64().to_i32()
+    if m.aggressive { m.brain.hop_wait /= 3 }
+    // its own wait stands for the one between two jumps
+    m.brain.jump_delay = 0
+    w.sound(if m.size > 1 { "entity.slime.jump" } else { "entity.slime.jump_small" }, m.x, m.y, m.z)
+    (pace, true)
+}
+
+/// Vanilla's `dealDamage`: every one but the tiny hurts what it touches.
+fn World.slime_touch(mut w: World, m: Mob, players: Vec<Prey>) {
+    if m.size <= 1 { return }
+    let damage = m.attack()
+    for p in players {
+        if p.attackable && damage > p.safe && in_melee(m, p) && w.sees_player(m, p) {
+            w.bites.push(Bite { mob: m.entity, name: "entity.minecraft.slime", target: p.entity, damage, x: m.x, z: m.z, arrow: false, punch: 0, flame: false, tip: inventory.Stack.empty() })
+            w.sound("entity.slime.attack", m.x, m.y, m.z)
+        }
+    }
+}
+
+/// The halves of a dead one. They come with the death and not with the body going, so that a
+/// hard stop in between cannot lose them.
+fn World.split(mut w: World, m: Mob) {
+    if m.size <= 1 { return }
+    let apart = m.width / 2.0
+    let count = 2 + w.herd.below(3)
+    for i in 0..count {
+        let x = m.x + ((i % 2).to_i64().to_i32().to_f64() - 0.5) * apart
+        let z = m.z + ((i / 2).to_i64().to_i32().to_f64() - 0.5) * apart
+        let .Some(id) = w.spawn_mob(.Slime, x, m.y + 0.5, z) else { return }
+        let .Some(half) = w.herd.mobs.remove(id) else { return }
+        w.size_slime(mut half, m.size / 2)
+        w.herd.mobs.insert(id, move half)
+    }
+}
+
+/// Vanilla's `checkSlimeSpawnRules`: swamps at night by the moon, and slime chunks deep down.
+fn World.slime_may_stand(mut w: World, x: i32, y: i32, z: i32) -> bool {
+    let swamp = if w.biome_at(x, y, z) is .Some(b) && w.spawns.get_view(b) is .Some(s) { s.surface_slimes } else { false }
+    if swamp && y > 50 && y < 70 {
+        // Half at full moon down to none at new moon.
+        let phase = (w.day_time() / DAY_TICKS % 8).to_i64().to_i32()
+        let chance = 0.125 * std.f64.abs((4 - phase).to_f64())
+        let sky = w.light.light(solar.SKY, x, y, z) ?? 15
+        let dark = 15 - (15.0 * sky_level(w.day_time() % DAY_TICKS)).floor().to_i32().to_i64().to_u64().to_u8()
+        let bright = std.num.max(std.num.max(sky, dark) - dark, w.light.light(solar.BLOCK, x, y, z) ?? 0)
+        if w.herd.chance() < chance && bright.to_u64() <= w.herd.below(8) { return true }
+    }
+    y < 40 && w.herd.below(10) == 0 && slime_chunk(w.seed, (x >> 4).to_i64(), (z >> 4).to_i64())
+}
+
+/// One chunk in ten has slimes deep down. With a secret they are not where the seed says.
+@overflow(wrap)
+fn slime_chunk(seed: worldgen.Seed, x: i64, z: i64) -> bool {
+    if seed.secret is .Some(_) { return seed.in_chunk("slimes", x, z) % 10 == 0 }
+    let (cx, cz) = (x.to_i32(), z.to_i32())
+    // Java's int and long mix, as it is written there.
+    let sum = seed.value + (cx * cx * 4987142).to_i64().to_u64() + (cx * 5947611).to_i64().to_u64()
+        + (cz * cz).to_i64().to_u64() * 4392871 + (cz * 389711).to_i64().to_u64()
+    worldgen.chance_in(sum ^ SLIME_SALT, 10)
+}

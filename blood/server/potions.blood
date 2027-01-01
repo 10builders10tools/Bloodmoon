@@ -74,7 +74,7 @@ fn World.dose_mob(mut w: World, mut m: Mob, effects: Vec<Effect>, near: f64, lon
     for one in effects {
         if one.id == INSTANT_HEALTH || one.id == INSTANT_DAMAGE {
             if (one.id == INSTANT_HEALTH) != undead {
-                if m.alive() { m.health = std.f32.min(m.health + instant_amount(4, one.amplifier, near), m.kind.health()) }
+                if m.alive() { m.health = std.f32.min(m.health + instant_amount(4, one.amplifier, near), m.max_health()) }
             } else {
                 let who: Option<Killer> = if name.is_empty() { .None } else { .Some(Killer { entity: by, name: name.clone(), looting: 0, smelts: false }) }
                 let _ = m.hurt_by(mut w, .Magic, instant_amount(6, one.amplifier, near), who)

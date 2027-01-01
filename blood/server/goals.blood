@@ -129,11 +129,16 @@ pub struct Brain {
     stare_wait: i32,
     follow_wait: i32,
     angry_since: i64,
+    /// A slime: where it heads, and the waits before it turns and before it hops.
+    heading: f32,
+    turn_wait: i32,
+    hop_wait: i32,
 }
 
 /// Vanilla's `registerGoals`, the ones there are.
 pub fn Brain.new(kind: Kind) -> Brain {
-    let rules: Vec<Rule> = if kind == .Zombie {
+    // A slime has no goals of this sort, see `hop`.
+    let rules: Vec<Rule> = if kind == .Slime { [] } else if kind == .Zombie {
         [
             Rule { priority: 3, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 7, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 8, flags: LOOK_FLAG, goal: .LookAtPlayer },
             Rule { priority: 8, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
@@ -178,7 +183,7 @@ pub fn Brain.new(kind: Kind) -> Brain {
         hurt_by: -1, hurt_at: 0, answered: 0, target: -1, unseen: 0, memory: 0, asked: -20, path_wait: 0, hit_wait: 0,
         pathed: (0.0, 0.0, 0.0), raised: 0, seen: 0, strafed: -1, strafe_back: false, strafe_right: false, draw: -1, draw_wait: -1, strafe: (0.0, 0.0), panic: 0, calm: 0, rules, running: 0, ticks: 0, path: [], next: 0, goal: (0, 0, 0), climb_to: .None, pace: 0.0, moving: 0, wanted: (0.0, 0.0, 0.0), jump: false,
         jump_delay: 0, look: (0.0, 0.0, 0.0), look_ticks: 0, watched: -1, look_time: 0, around: (0.0, 0.0), stuck_ticks: 0,
-        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0, mate: -1, court: 0, parent: -1, parent_wait: 0, eating: 0, starer: -1, stare_wait: 0, follow_wait: 0, angry_since: 0,
+        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0, mate: -1, court: 0, parent: -1, parent_wait: 0, eating: 0, starer: -1, stare_wait: 0, follow_wait: 0, angry_since: 0, heading: 0.0, turn_wait: 0, hop_wait: 0,
     }
 }
 
@@ -315,7 +320,7 @@ pub fn tempting(data: bloodmoon_data.Data, menus: inventory.Items, main: invento
 }
 
 fn tempt_bit(kind: Kind) -> u8 {
-    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0 }
+    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0 }
 }
 
 /// The nearest player in range holding what draws this mob.
@@ -366,7 +371,8 @@ fn World.choose_target(mut w: World, mut m: Mob, players: Vec<Prey>) {
             m.brain.target = -1
         }
     }
-    if m.brain.hurt_by >= 0 && m.brain.hurt_at != m.brain.answered {
+    // A slime does not turn on whoever hit it.
+    if m.kind != .Slime && m.brain.hurt_by >= 0 && m.brain.hurt_at != m.brain.answered {
         m.brain.answered = m.brain.hurt_at
         if player_in(players, m.brain.hurt_by) is .Some(p) && p.attackable {
             m.brain.target = p.entity
@@ -382,6 +388,7 @@ fn World.choose_target(mut w: World, mut m: Mob, players: Vec<Prey>) {
     for p in players {
         let d = distance_to(m, p.x, p.y, p.z)
         let most = follow_range(m.kind).to_f64() * (if p.sneaking { 0.8 } else { 1.0 })
+        if m.kind == .Slime && std.f64.abs(p.y - m.y) > SLIME_SEES_LEVEL { continue }
         if p.attackable && d <= most && d < nearest && w.sees_player(m, p) {
             nearest = d
             m.brain.target = p.entity
@@ -419,7 +426,7 @@ fn World.attack_tick(mut w: World, mut m: Mob, players: Vec<Prey>) {
         let body = std.bytes.Bytes.new()
         vascular.Animate { entity_id: m.entity.to_i32(), action: 0 }.encode_out_play_animate(mut body)
         m.news.push(move body)
-        w.bites.push(Bite { mob: m.entity, name: "entity.minecraft.${m.kind.name()}", target: p.entity, damage: std.f32.max(m.kind.attack() + (3 * level_in(m.effects, STRENGTH) - 4 * level_in(m.effects, WEAKNESS)).to_f64().to_f32(), 0.0), x: m.x, z: m.z, arrow: false, punch: 0, flame: false, tip: inventory.Stack.empty() })
+        w.bites.push(Bite { mob: m.entity, name: "entity.minecraft.${m.kind.name()}", target: p.entity, damage: m.attack(), x: m.x, z: m.z, arrow: false, punch: 0, flame: false, tip: inventory.Stack.empty() })
     }
     m.brain.raised += 1
     m.aggressive = m.brain.raised >= 5 && m.brain.hit_wait < ATTACK_EVERY / 2
