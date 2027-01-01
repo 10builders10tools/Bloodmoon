@@ -290,6 +290,9 @@ pub struct Write {
     pub state: u16
     /// A spring: its fluid gets a tick when the chunk loads.
     pub flows: bool
+    /// One of `HOLDS_*`: the block comes with a block entity.
+    pub holds: u8 = 0
+    pub seed: i64 = 0
 }
 
 struct Area {

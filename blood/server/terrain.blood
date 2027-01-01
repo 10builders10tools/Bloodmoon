@@ -297,6 +297,33 @@ fn spring_ticks(at: (i64, i64), known: Known) -> Vec<marrow.Tag> {
     out
 }
 
+/// The block entities of the chunk's spawners and loot chests, for those that are still there.
+fn held_entities(at: (i64, i64), known: Known, blocks: Vec<u16>) -> Vec<marrow.Tag> {
+    let out: Vec<marrow.Tag> = []
+    let taken: Set<u64> = Set.new()
+    // backwards, so that the last one written to a block counts
+    let dx = 1i64
+    while dx >= -1 {
+        let dz = 1i64
+        while dz >= -1 {
+            if known.writes.get_view(chunk_key((at.0 + dx, at.1 + dz))) is .Some(writes) {
+                let i = writes.len()
+                while i > 0 {
+                    i -= 1
+                    let w = writes[i]
+                    if w.holds == 0 || chunk_at(w.x, w.z) != at { continue }
+                    let cell = (w.y - MIN_Y).to_u64() * 256 + ((w.z & 15) * 16 + (w.x & 15)).to_u64()
+                    if blocks[cell] != w.state || !taken.insert(cell) { continue }
+                    if held_entity(w) is .Some(tag) { out.push(tag) }
+                }
+            }
+            dz -= 1
+        }
+        dx -= 1
+    }
+    out
+}
+
 /// `saved` takes the place of the generated blocks.
 fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view SavedChunk>) -> Made {
     let biomes: Vec<u16> = Vec.with_capacity(COLUMN_CELLS)
@@ -313,6 +340,7 @@ fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view
     } else {
         g.finished(at, known)
     }
+    if saved.is_none() { boxes = held_entities(at, known, blocks) }
     let parts: Vec<std.bytes.Bytes> = []
     let climate: Vec<std.bytes.Bytes> = []
     for section in 0..SECTIONS {
