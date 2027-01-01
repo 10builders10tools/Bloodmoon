@@ -471,7 +471,7 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
 
 /// How fast speed and slowness let it walk.
 fn Mob.pace(m: Mob) -> f64 {
-    std.f64.max(1.0 + 0.2 * level_in(m.effects, SPEED).to_f64() - 0.15 * level_in(m.effects, SLOWNESS).to_f64(), 0.0)
+    (1.0 + 0.2 * level_in(m.effects, SPEED).to_f64()) * std.f64.max(1.0 - 0.15 * level_in(m.effects, SLOWNESS).to_f64(), 0.0)
 }
 
 /// Gives a mob an effect that lasts, unless its kind ignores it.
