@@ -1104,15 +1104,15 @@ fn World.fill_mob(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) {
         if f.name == "Fire" && f.tag is .Int(n) { m.fire = std.num.clamp(n, 0, 32000) }
         if f.name == "fall_distance" && f.tag is .Double(n) && n.is_finite() { m.fall = std.num.clamp(n, 0.0, 100000.0) }
         if f.name == "OnGround" && f.tag is .Byte(n) { m.ground = n != 0 }
-        if f.name == "Color" && f.tag is .Byte(n) && n >= 0 && n < 16 { m.color = n.to_u8() }
+        if f.name == "Color" && f.tag is .Byte(n) && n >= 0 && n < 16 && kind != .Salmon && kind != .Rabbit { m.color = n.to_u8() }
         if f.name == "EggLayTime" && f.tag is .Int(n) && kind == .Chicken { m.egg = std.num.clamp(n, 1, 2 * EGG_TIME) }
         if f.name == "bloodmoon:uuid" && f.tag is .ByteArray(b) && b.len() == 16 {
             for i in 0..16u64 { m.uuid[i] = b[i] }
         }
         if f.name == "Rotation" && f.tag is .List(v) && v.len() == 2 {
             if v[0] is .Float(yaw) && yaw.is_finite() {
-                m.yaw = yaw
-                m.head_yaw = yaw
+                m.yaw = yaw % 360.0
+                m.head_yaw = m.yaw
             }
         }
     }

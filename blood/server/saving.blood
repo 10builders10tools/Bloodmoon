@@ -326,13 +326,13 @@ fn World.mark_boxes(mut w: World) {
         }
     }
     let changed = std.mem.replace(mut w.boxes.changed, Set.new())
+    let holders: Map<i32, u64> = Map.new()
+    for i in 0..w.ground.carts.len() { holders.insert(w.ground.carts[i].hold, i) }
     for key in changed.items_view() {
         let (x, y, z) = unpack_position(key.to_i64())
         let at = chunk_key(chunk_at(x, z))
         if y == CART_ROW {
-            for i in 0..w.ground.carts.len() {
-                if w.ground.carts[i].hold == x { w.touch(w.ground.carts[i].chunk()) }
-            }
+            if holders.lookup(x) is .Some(i) { w.touch(w.ground.carts[i].chunk()) }
         } else if w.columns.remove(at) is .Some(column) {
             column.edited = true
             w.columns.insert(at, move column)

@@ -7,7 +7,7 @@ fn track(mut w: World, name: str, from: i32, to: i32, powered: Vec<(str, str)>) 
 }
 
 fn cart_at(mut w: World, x: f64, speed: f64) -> Cart {
-    let _ = w.add_cart((x, 0.0625, 0.5))
+    w.add_cart((x, 0.0625, 0.5))
     let one = std.mem.replace(mut w.ground.carts[w.ground.carts.len() - 1], Cart.gone())
     one.vx = speed
     one
@@ -56,7 +56,7 @@ test "a cart climbs a slope and rolls back down" {
 test "a cart off the rails falls and lands" {
     provide { std.sys.Host } {
         let w = meadow()?
-        let _ = w.add_cart((0.5, 3.0, 0.5))
+        w.add_cart((0.5, 3.0, 0.5))
         let one = std.mem.replace(mut w.ground.carts[0], Cart.gone())
         coast(mut w, mut one, 40)
         assert one.y == 0.0 && one.ground
@@ -66,7 +66,7 @@ test "a cart off the rails falls and lands" {
 test "a cart is saved with its chunk and a hard enough hit makes it an item" {
     provide { std.sys.Host } {
         let w = meadow()?
-        let _ = w.add_cart((0.5, 0.0625, 0.5))
+        w.add_cart((0.5, 0.0625, 0.5))
         w.ground.carts[0].vx = 0.2
         w.ground.carts[0].flipped = true
         let tag = w.cart_tag(w.ground.carts[0])
@@ -111,7 +111,7 @@ test "a powered activator rail shakes a cart once" {
 test "a chest cart keeps its items through a save and spills them when broken" {
     provide { std.sys.Host } {
         let w = meadow()?
-        let _ = w.add_cart((0.5, 0.0625, 0.5))
+        w.add_cart((0.5, 0.0625, 0.5))
         w.add_hold(0)
         let .Some(apple) = w.items.menus.items.find("apple") else { fail Bad { why: "no apple" } }
         let key = box_key(w.ground.carts[0].slots())
@@ -139,5 +139,26 @@ test "a cart takes a curve" {
         let one = cart_at(mut w, 1.5, 0.4)
         coast(mut w, mut one, 20)
         assert one.x == 3.5 && one.z > 1.5 && one.z < 6.0
+    }
+}
+
+test "a saved cart comes back with its items however many there are" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        w.add_cart((0.5, 0.0625, 0.5))
+        w.add_hold(0)
+        let .Some(apple) = w.items.menus.items.find("apple") else { fail Bad { why: "no apple" } }
+        let stacks = Vec.filled(27, inventory.Stack.empty())
+        stacks[4] = inventory.Stack.of(apple, 5)
+        w.boxes.items.insert(box_key(w.ground.carts[0].slots()), move stacks)
+        let .Compound(fields) = w.cart_tag(w.ground.carts[0]) else { fail Bad { why: "not a compound" } }
+        for _ in 0..MAX_CARTS { w.add_cart((3.5, 0.0625, 0.5)) }
+        // the numbers start over, and the first one is still in use
+        w.ground.holds = 0x1000000
+        assert w.fill_cart((0, 0), fields)
+        let last = w.ground.carts.len() - 1
+        assert last == MAX_CARTS + 1 && w.ground.carts[last].hold != w.ground.carts[0].hold
+        let .Some(back) = w.boxes.items.get_view(box_key(w.ground.carts[last].slots())) else { fail Bad { why: "no items" } }
+        assert back[4].count == 5
     }
 }
