@@ -902,13 +902,13 @@ fn skip_component_57(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
 
 // written_book_content
 fn skip_component_58(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
-    let _ = get_str(mut r, 32767)?
+    let _ = get_str(mut r, 32)?
     if get_bool(mut r)? {
-        let _ = get_str(mut r, 32767)?
+        let _ = get_str(mut r, 32)?
     }
     let _ = get_str(mut r, 32767)?
     let _ = get_var(mut r)?
-    for _ in 0..get_count(mut r, 100)? {
+    for _ in 0..get_count(mut r, 65536)? {
         skip_written_page(mut r, depth + 1)?
     }
     let _ = get_bool(mut r)?

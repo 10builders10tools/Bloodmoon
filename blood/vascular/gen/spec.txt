@@ -129,7 +129,7 @@ comp potion_contents opt<var> opt<i32> list<effect,256> opt<str>
 comp potion_duration_scale f32
 comp suspicious_stew_effects list<Enchant,256>
 comp writable_book_content list<page,100>
-comp written_book_content str opt<str> str var list<written_page,100> bool
+comp written_book_content str(32) opt<str(32)> str var list<written_page,65536> bool
 comp trim var var
 comp debug_stick_state
 comp entity_data var nbt

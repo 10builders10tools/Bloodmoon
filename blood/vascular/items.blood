@@ -457,8 +457,8 @@ pub fn skip_reduction(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
 }
 
 pub fn skip_page(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
-    let _ = get_str(mut r, 32767)?
-    if get_bool(mut r)? { let _ = get_str(mut r, 32767)? }
+    let _ = get_str(mut r, 1024)?
+    if get_bool(mut r)? { let _ = get_str(mut r, 1024)? }
 }
 
 pub fn skip_written_page(mut r: std.bytes.Reader, depth: u32) fails { Bad } {
