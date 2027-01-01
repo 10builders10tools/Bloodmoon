@@ -122,7 +122,7 @@ pub fn Structures.load(dir: str, names: Vec<str>, f: Features, seed: Seed) -> St
             let weight = std.num.max(small(entry, "weight", 1000000)?, 0).to_u32().to_i32()
             if Structures.choice(dir, names, need(entry, ["structure"])?.as_str()?, weight)? is .Some(found) { choices.push(move found) }
         }
-        if choices.is_empty() { continue }
+        if choices.is_empty() || type_of(placement)? == "concentric_rings" && small(placement, "count", 4096)? <= 0 { continue }
         let rings: Vec<(i32, i32)> = []
         let preferred = Vec.filled<bool>(names.len(), false)
         let (spacing, separation) = (1i32, 0i32)

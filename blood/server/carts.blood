@@ -66,9 +66,8 @@ fn Cart.slots(one: Cart) -> (i32, i32, i32) { (one.hold, CART_ROW, 0) }
 
 fn Cart.spot(one: Cart) -> Spot { Spot { x: one.x, y: one.y, z: one.z, half: CART_WIDTH / 2.0, height: CART_HEIGHT, alive: true } }
 
-/// A new cart, `false` when there are too many.
-fn World.add_cart(mut w: World, at: (f64, f64, f64)) -> bool {
-    if w.ground.carts.len() >= MAX_CARTS { return false }
+/// A new cart, the last of the list.
+fn World.add_cart(mut w: World, at: (f64, f64, f64)) {
     let one = Cart.gone()
     one.entity = w.ground.next
     w.ground.next += 1
@@ -78,12 +77,16 @@ fn World.add_cart(mut w: World, at: (f64, f64, f64)) -> bool {
     one.sent = at
     one.done = false
     w.ground.carts.push(move one)
-    true
 }
 
 /// Gives a new cart its chest.
 fn World.add_hold(mut w: World, i: u64) {
-    w.ground.holds = w.ground.holds % 0x1000000 + 1
+    // once round, the numbers of carts that are still there are passed over
+    loop (taken: bool = true) {
+        if !taken { break }
+        w.ground.holds = w.ground.holds % 0x1000000 + 1
+        continue(w.boxes.items.contains(box_key((w.ground.holds, CART_ROW, 0))))
+    }
     w.ground.carts[i].hold = w.ground.holds
     w.boxes.items.insert(box_key(w.ground.carts[i].slots()), Vec.filled(CART_CHEST_SLOTS, inventory.Stack.empty()))
 }
@@ -352,9 +355,47 @@ fn Cart.touches(one: Cart, x: f64, y: f64, z: f64, half: f64, height: f64) -> bo
     std.f64.abs(one.x - x) < reach && std.f64.abs(one.z - z) < reach && y < one.y + CART_HEIGHT && y + height > one.y
 }
 
-/// Carts, mobs and players that overlap push each other.
-fn World.jostle(mut w: World, mut one: Cart, players: Vec<(i64, f64, f64, f64)>) {
+/// What stood where when the tick began, in cells wider than anything reaches or goes in a tick.
+struct Crowd {
+    carts: Map<u64, Vec<u64>>,
+    mobs: Map<u64, Vec<i64>>,
+}
+
+const CROWD_CELL: f64 = 8.0
+
+fn crowd_cell(x: f64, z: f64) -> u64 { chunk_key(((x / CROWD_CELL).floor().to_i64(), (z / CROWD_CELL).floor().to_i64())) }
+
+fn World.crowd(w: World) -> Crowd {
+    let out = Crowd { carts: Map.new(), mobs: Map.new() }
     for i in 0..w.ground.carts.len() {
+        let cell = crowd_cell(w.ground.carts[i].x, w.ground.carts[i].z)
+        let list = out.carts.remove(cell) ?? []
+        list.push(i)
+        out.carts.insert(cell, move list)
+    }
+    for id in w.herd.mobs.keys_view() {
+        let .Some(m) = w.herd.mobs.get_view(id) else { continue }
+        let cell = crowd_cell(m.x, m.z)
+        let list = out.mobs.remove(cell) ?? []
+        list.push(id)
+        out.mobs.insert(cell, move list)
+    }
+    out
+}
+
+/// Carts, mobs and players that overlap push each other.
+fn World.jostle(mut w: World, mut one: Cart, players: Vec<(i64, f64, f64, f64)>, crowd: Crowd) {
+    let others: Vec<u64> = []
+    let mobs: Vec<i64> = []
+    for dx in -1i64..2 {
+        for dz in -1i64..2 {
+            let cell = crowd_cell(one.x + dx.to_f64() * CROWD_CELL, one.z + dz.to_f64() * CROWD_CELL)
+            if crowd.carts.get_view(cell) is .Some(list) { for i in list { others.push(i) } }
+            if crowd.mobs.get_view(cell) is .Some(list) { for id in list { mobs.push(id) } }
+        }
+    }
+    others.sort()
+    for i in others {
         if w.ground.carts[i].done { continue }
         let (x, y, z) = (w.ground.carts[i].x, w.ground.carts[i].y, w.ground.carts[i].z)
         if !one.touches(x, y, z, CART_WIDTH / 2.0 - 0.2, CART_HEIGHT) { continue }
@@ -378,7 +419,7 @@ fn World.jostle(mut w: World, mut one: Cart, players: Vec<(i64, f64, f64, f64)>)
         one.vz -= za
     }
     let met: Vec<i64> = []
-    for id in w.herd.mobs.keys_view() {
+    for id in mobs {
         if w.herd.mobs.get_view(id) is .Some(m) && m.alive() && one.touches(m.x, m.y, m.z, m.width / 2.0, m.height) { met.push(id) }
     }
     for id in met {
@@ -410,6 +451,7 @@ pub fn tick_carts(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64
             players.push((client.conn.entity, client.conn.pose.x, client.conn.pose.y, client.conn.pose.z))
         }
     }
+    let crowd = w.crowd()
     for i in 0..w.ground.carts.len() {
         if w.ground.carts[i].done { continue }
         let here = w.ground.carts[i].chunk()
@@ -442,7 +484,7 @@ pub fn tick_carts(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64
         let sat = one.rider
         one.age += 1
         w.drive(mut one, wish)
-        w.jostle(mut one, players)
+        w.jostle(mut one, players, crowd)
         if sat != 0 && one.rider == 0 {
             one.news.push(passengers(one.entity, 0))
         }
@@ -469,9 +511,8 @@ pub fn tick_carts(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64
         w.ground.carts[i] = move one
         if lost {
             let _ = w.boxes.items.remove(box_key(w.ground.carts[i].slots()))
-            w.ground.carts[i].done = true
-        }
-        if burnt {
+            w.wreck(mut clients, i, false)
+        } else if burnt {
             w.spill_cart(i)
             w.wreck(mut clients, i, true)
         }
@@ -583,7 +624,9 @@ fn use_cart(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32)) -> b
     if name != "minecart" && name != "chest_minecart" { return false }
     let .Some(state) = w.rail_at(clicked.0, clicked.1, clicked.2) else { return false }
     let up = if property(w.data, state, "shape").starts_with("ascending") { 0.5625 } else { 0.0625 }
-    if !w.add_cart((clicked.0.to_f64() + 0.5, clicked.1.to_f64() + up, clicked.2.to_f64() + 0.5)) { return true }
+    // Only placing stops at the limit: a saved cart left out would be lost with all it holds.
+    if w.ground.carts.len() >= MAX_CARTS { return true }
+    w.add_cart((clicked.0.to_f64() + 0.5, clicked.1.to_f64() + up, clicked.2.to_f64() + 0.5))
     if name == "chest_minecart" { w.add_hold(w.ground.carts.len() - 1) }
     w.touch((chunk_of(clicked.0.to_f64()), chunk_of(clicked.2.to_f64())))
     c.swung = .Some(hand)
@@ -641,7 +684,8 @@ fn World.fill_cart(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> b
     let kind = without_namespace(text_field(fields, "id"))
     if kind != "minecart" && kind != "chest_minecart" { return false }
     let .Some(place) = doubles(fields, "Pos") else { return true }
-    if (chunk_of(place.0), chunk_of(place.2)) != at || !w.add_cart(place) { return true }
+    if (chunk_of(place.0), chunk_of(place.2)) != at { return true }
+    w.add_cart(place)
     let last = w.ground.carts.len() - 1
     if kind == "chest_minecart" {
         w.add_hold(last)
@@ -655,9 +699,9 @@ fn World.fill_cart(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> b
         w.ground.carts[last].loot = text_field(fields, "LootTable").clone()
     }
     let speed = doubles(fields, "Motion") ?? (0.0, 0.0, 0.0)
-    w.ground.carts[last].vx = speed.0
-    w.ground.carts[last].vy = speed.1
-    w.ground.carts[last].vz = speed.2
+    w.ground.carts[last].vx = std.num.clamp(speed.0, -10.0, 10.0)
+    w.ground.carts[last].vy = std.num.clamp(speed.1, -10.0, 10.0)
+    w.ground.carts[last].vz = std.num.clamp(speed.2, -10.0, 10.0)
     for f in fields {
         if f.name == "FlippedRotation" && f.tag is .Byte(n) { w.ground.carts[last].flipped = n != 0 }
         if f.name == "Rotation" && f.tag is .List(turn) && turn.len() == 2 && turn[0] is .Float(yaw) && std.f32.abs(yaw) <= 360.0 {

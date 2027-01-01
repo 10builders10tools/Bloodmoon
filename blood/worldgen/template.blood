@@ -7,8 +7,8 @@ const TEMPLATE_AIR: u8 = 1
 // A structure block: never placed, it may mark where loot goes.
 const TEMPLATE_MARKER: u8 = 2
 
-// No template of the jar is near this.
-const MAX_TEMPLATE_SIDE: i32 = 64
+// As far as the chunks searched around a start reach. No template of the jar is longer.
+const MAX_TEMPLATE_SIDE: i32 = 32
 
 @derive(Copy)
 struct TemplateBlock {
@@ -96,6 +96,7 @@ fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys
         marrow.decode(marrow.decompress(.Gzip, bytes)?)?
     } catch { _ => fail bad("$name.nbt cannot be read") }
     let size = triple(doc.root, "size")?
+    if size.0 == 0 || size.1 == 0 || size.2 == 0 { fail bad("$name.nbt is empty") }
     let palettes: Vec<TemplatePalette> = []
     if marrow.find_field(doc.root, "palettes") is .Some(_) {
         for list in list_of(doc.root, "palettes")? {
@@ -104,6 +105,9 @@ fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys
         }
     } else {
         palettes.push(p.template_palette(list_of(doc.root, "palette")?)?)
+    }
+    for i in 0..palettes.len() {
+        if palettes[i].states.len() != palettes[0].states.len() { fail bad("$name.nbt has uneven palettes") }
     }
     let blocks: Vec<TemplateBlock> = []
     for entry in list_of(doc.root, "blocks")? {

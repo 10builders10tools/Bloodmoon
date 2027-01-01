@@ -833,6 +833,7 @@ fn respawn(mut c: Conn, mut w: World) {
     let (x, y, z) = if c.respawn_at is .Some(p) { (p.0.to_f64() + 0.5, p.1.to_f64() + up, p.2.to_f64() + 0.5) } else { w.survival.spawn }
     c.pose = Pose { x, y, z, yaw: 0.0, pitch: 0.0, sneaking: false }
     c.flying = false
+    c.riding = 0
     let body = std.bytes.Bytes.new()
     let spawn = vascular.SpawnInfo {
         dimension_type: w.survival.dimension_type, dimension: "minecraft:overworld", gamemode: mode.id().to_i64().to_u8(), previous_gamemode: -1,
