@@ -38,6 +38,8 @@ pub struct BiomeSpawns {
     ambient: Vec<Entry> = [],
     /// A river, where vanilla turns fish down nearly always.
     river: bool = false,
+    white_rabbits: bool = false,
+    gold_rabbits: bool = false,
     /// Chance of one more group of animals in a new chunk.
     at_start: f64,
     /// In the tag for slimes above ground.
@@ -90,6 +92,8 @@ pub fn load_spawns(assets: str, biomes: Map<str, u64>) -> Map<u64, BiomeSpawns> 
     let out: Map<u64, BiomeSpawns> = Map.new()
     let slimy = tagged_biomes(assets, "allows_surface_slime_spawns", biomes)?
     let rivers = tagged_biomes(assets, "is_river", biomes)?
+    let white = tagged_biomes(assets, "spawns_white_rabbits", biomes)?
+    let gold = tagged_biomes(assets, "spawns_gold_rabbits", biomes)?
     for name in biomes.keys_view() {
         let text = read_file("$assets/datapack/data/minecraft/worldgen/biome/$name.json")?
         let d = std.json.Doc.new()
@@ -112,6 +116,7 @@ pub fn load_spawns(assets: str, biomes: Map<str, u64>) -> Map<u64, BiomeSpawns> 
         out.insert(biomes.lookup(name.clone()) ?? 0, BiomeSpawns {
             monsters, creatures, water, ambient, at_start, surface_slimes: slimy.contains(biomes.lookup(name.clone()) ?? 0),
             river: rivers.contains(biomes.lookup(name.clone()) ?? 0),
+            white_rabbits: white.contains(biomes.lookup(name.clone()) ?? 0), gold_rabbits: gold.contains(biomes.lookup(name.clone()) ?? 0),
         })
     }
     out
@@ -175,7 +180,7 @@ fn World.may_stand(mut w: World, kind: Kind, x: i32, y: i32, z: i32) -> bool {
     let ground = w.data.states[below.to_u64()].block.to_u64()
     let sky = w.light.light(solar.SKY, x, y, z) ?? 15
     let block = w.light.light(solar.BLOCK, x, y, z) ?? 0
-    if !kind.monster() { return std.num.max(sky, block) > 8 && tagged(w.data, "block", "minecraft:animals_spawnable_on", ground) }
+    if !kind.monster() { return std.num.max(sky, block) > 8 && tagged(w.data, "block", if kind == .Rabbit { "minecraft:rabbits_spawnable_on" } else { "minecraft:animals_spawnable_on" }, ground) }
     w.data.blocks[ground].name != "bedrock" && w.data.blocks[ground].name != "magma_block" && w.dark_enough(x, y, z)
 }
 

@@ -1,0 +1,56 @@
+namespace server
+
+fn bunny(mut w: World, x: f64, z: f64) -> Mob fails { Bad } {
+    let id = w.spawn_mob(.Rabbit, x, 0.0, z) ?? -1
+    let .Some(m) = w.herd.mobs.remove(id) else { fail Bad { why: "no rabbit" } }
+    m
+}
+
+test "a rabbit hops and rests between hops" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = bunny(mut w, 0.5, 0.5)?
+        for _ in 0..5 { w.hop_rabbit(mut m, 0.0, false) }
+        assert m.ground && m.y == 0.0
+        let hops = 0u64
+        let up = false
+        for _ in 0..60 {
+            w.hop_rabbit(mut m, 1.0, false)
+            if !m.ground && !up { hops += 1 }
+            up = !m.ground
+        }
+        assert hops >= 2 && hops <= 5 && m.z > 1.0
+    }
+}
+
+test "a rabbit eats a ripe carrot down one age and then is full" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let .Some(soil) = w.state_named("farmland") else { fail Bad { why: "no farmland" } }
+        let .Some(young) = w.state_named("carrots") else { fail Bad { why: "no carrots" } }
+        w.put_state((2, -1, 0), soil)
+        w.put_state((2, 0, 0), young + 7)
+        let m = bunny(mut w, 2.5, 0.5)?
+        assert w.want_carrots(mut m)
+        w.raid(mut m)
+        assert w.at_state((2, 0, 0)) == young + 6 && m.brain.full == 40
+        m.brain.raid_wait = 0
+        assert !w.want_carrots(mut m)
+    }
+}
+
+test "a rabbit keeps its kind and hunger through a save" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = bunny(mut w, 0.5, 0.5)?
+        m.color = 5
+        m.brain.full = 30
+        let .Compound(fields) = m.tag(w.names) else { fail Bad { why: "no tag" } }
+        w.fill_mob((0, 0), fields)
+        let ids: Vec<i64> = []
+        for id in w.herd.mobs.keys_view() { ids.push(id) }
+        assert ids.len() == 1
+        let .Some(back) = w.herd.mobs.remove(ids[0]) else { fail Bad { why: "not back" } }
+        assert back.color == 5 && back.brain.full == 30
+    }
+}
