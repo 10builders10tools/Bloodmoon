@@ -363,6 +363,12 @@ fn Features.run_feature(f: Features, mut d: Deco, at: u64, top: u64, depth: u64,
         f.column(mut d, config, x, y, z)
     } else if kind == F_LAKE {
         f.lake(mut d, config, x, y, z)
+    } else if kind == F_GEODE {
+        f.geode(mut d, config, x, y, z)
+    } else if kind == F_BLOB {
+        f.blob(mut d, config, x, y, z)
+    } else if kind == F_LICHEN {
+        f.lichen(mut d, config, x, y, z)
     } else if kind == F_ROOM {
         f.monster_room(mut d, x, y, z)
     } else if kind == F_TREE {

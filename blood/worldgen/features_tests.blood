@@ -317,3 +317,41 @@ test "a dungeon gets a spawner and chests, and a lava lake fills" {
         assert lava > 10
     }
 }
+
+test "a geode is hollow and lined, a rock sits on the ground and lichen clings to stone" {
+    provide { std.sys.Host } {
+        let f = load_features(overworld_tree()?, 0)?
+        let p = f.palette
+        let stone = p.state("stone")?
+        let grass = p.state("grass_block")?
+        let around: Vec<Vec<u16>> = []
+        let biomes: Vec<Vec<u8>> = []
+        for _ in 0..9 {
+            let chunk = Vec.filled<u16>(98304, stone)
+            for column in 0u64..256 {
+                chunk[column * 384 + 164] = grass
+                for y in 165u64..384 { chunk[column * 384 + y] = p.air }
+            }
+            around.push(chunk)
+            biomes.push(Vec.filled<u8>(1536, 0))
+        }
+        let d = Deco { area: Area.new(p, 0, 0, around)?, rand: Rand.new(3), biomes, chunk_x: 0, chunk_z: 0 }
+        assert f.geodes.len() == 1 && f.blobs.len() == 1 && f.lichens.len() == 1
+        f.geode(mut d, 0, 0, 0, 0)
+        let (basalt, amethyst, hollow, buds) = (0u64, 0u64, 0u64, 0u64)
+        for w in d.area.writes {
+            if p.is(w.state, "smooth_basalt") { basalt += 1 }
+            if p.is(w.state, "amethyst_block") { amethyst += 1 }
+            if w.state == p.air { hollow += 1 }
+            if p.is(w.state, "amethyst_cluster") || p.is(w.state, "small_amethyst_bud") || p.is(w.state, "medium_amethyst_bud") || p.is(w.state, "large_amethyst_bud") { buds += 1 }
+        }
+        assert basalt > amethyst && amethyst > 50 && hollow > 50 && buds > 0
+        f.blob(mut d, 0, 8, 120, 8)
+        assert p.is(d.area.get(p, 8, 101, 8), "mossy_cobblestone")
+        // a pocket of air in the stone
+        d.area.set(p, 12, 20, 12, p.air)
+        f.lichen(mut d, 0, 12, 20, 12)
+        assert p.is(d.area.get(p, 12, 20, 12), "glow_lichen")
+        assert d.area.get(p, 12, 20, 12) != p.state("glow_lichen")?
+    }
+}
