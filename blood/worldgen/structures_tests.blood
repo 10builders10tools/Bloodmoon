@@ -342,7 +342,7 @@ test "villages of every biome grow streets, houses, loot and places for their pe
         let seed = Seed { value: 1, secret: .Some([9; 32]) }
         let f = load_features(tree, 1)?
         let s = Structures.load(data_dir(), tree.names, mut f, seed) catch {
-            DataError { what } => { dbg(what)
+            DataError { what } => { let _ = what
                 Structures.load(data_dir(), tree.names, mut f, seed)? }
             _ => ?,
         }
