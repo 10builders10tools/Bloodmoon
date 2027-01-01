@@ -85,6 +85,8 @@ test "give, summon, kill, time and spawn points" {
         assert client.conn.pose.x == w.spawn_point.0 + 2.0 && client.conn.pose.y == 5.0 && client.conn.pose.z == 7.5
         let at = client.conn.respawn_at ?? (0, 0, 0)
         assert at.0 == 4 && at.1 == 1 && at.2 == -4
+        // nobody dies before their client has the land
+        client.conn.vitals.grace = 0
         clients.insert(3, move client)
         // Creative mode does not stop `/kill`.
         typed(mut clients, mut w, -1, "gamemode creative Ann")

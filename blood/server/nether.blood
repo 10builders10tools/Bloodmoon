@@ -28,6 +28,7 @@ fn share(mut from: World, mut to: World) {
 /// The nether's world, over the overworld's settings.
 pub fn World.become_nether(mut w: World, over: World) {
     w.dim = NETHER
+    w.ground.next = FIRST_NETHER_ID
     w.pulse.nether = true
     w.pulse.rules.min_y = 0
     w.pulse.rules.max_y = NETHER_TOP

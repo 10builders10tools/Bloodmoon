@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.42"
+pub const VERSION: str = "0.0.43"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -407,6 +407,7 @@ fn save(clients: Map<i32, Client>, mut world: World, mut nether: World, requests
     // Even an empty one lets the storage thread try again what failed.
     let batch = world.take_changes()
     let below = nether.take_changes()
+    batch.announce = std.mem.replace(mut world.announce, false) || std.mem.replace(mut nether.announce, false)
     while !below.chunks.is_empty() {
         let one = try { below.chunks.pop()? } catch { NotFound { .. } => break }
         batch.chunks.push(move one)

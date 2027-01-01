@@ -147,3 +147,15 @@ test "chat refuses what vanilla refuses, and its brake lets go again" {
     let spam = try { check_talk(mut c, "spam")?; false } catch { Bad { .. } => true }
     assert spam
 }
+
+test "what a player does waits until the land under them is there" {
+    let w = small_world()?
+    let c = player_at(1000.5, 0.0, 4.5)
+    let everyone: Vec<Pose> = [c.pose.clone()]
+    c.actions.push(Action.Hold { slot: 3 })
+    act(mut c, mut w, everyone)
+    assert c.actions.len() == 1 && c.bag.selected() == 0
+    c.pose.x = 4.5
+    act(mut c, mut w, everyone)
+    assert c.actions.is_empty() && c.bag.selected() == 3
+}
