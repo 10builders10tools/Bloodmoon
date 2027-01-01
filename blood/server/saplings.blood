@@ -1,5 +1,5 @@
 /// Saplings turn into worldgen's trees.
-// shortcut: trunks that are not written yet (cherry, mega spruce and jungle and the like) stay saplings, and
+// shortcut: trunks that are not written yet (red poplar and the like) stay saplings, and
 // flowers nearby put no bee nest on a tree until there are bees.
 namespace server
 
@@ -9,9 +9,9 @@ pub struct Saplings {
     trees: Map<str, u64>,
 }
 
-const TREE_NAMES: [str; 11] = [
+const TREE_NAMES: [str; 14] = [
     "oak", "fancy_oak", "spruce", "birch", "jungle_tree_no_vine", "acacia", "dark_oak", "pale_oak_bonemeal",
-    "cherry", "red_poplar", "azalea_tree",
+    "cherry", "red_poplar", "azalea_tree", "mega_spruce", "mega_pine", "mega_jungle_tree",
 ]
 
 pub fn load_saplings(move features: worldgen.Features) -> Saplings needs { std.sys.Fs } fails { worldgen.DataError, std.sys.IoError, std.Malformed } {
@@ -44,10 +44,10 @@ fn World.grow_sapling(mut w: World, at: (i32, i32, i32)) {
     let block = w.data.states[state.to_u64()].block
     let name = w.data.blocks[block.to_u64()].name.clone()
     let square = w.four_saplings(at, block)
-    // trees that only grow from four, and the ones whose four would make a tree not written yet
+    // trees that only grow from four, and the big ones four make
     let (kind, fours): (str, bool) = if name == "oak_sapling" { (if w.ground.chance() < 0.9 { "oak" } else { "fancy_oak" }, false) }
-        else if name == "spruce_sapling" { (if square is .Some(_) { "" } else { "spruce" }, false) }
-        else if name == "jungle_sapling" { (if square is .Some(_) { "" } else { "jungle_tree_no_vine" }, false) }
+        else if name == "spruce_sapling" { (if square is .None { "spruce" } else if w.ground.chance() < 0.5 { "mega_pine" } else { "mega_spruce" }, square.is_some()) }
+        else if name == "jungle_sapling" { (if square is .None { "jungle_tree_no_vine" } else { "mega_jungle_tree" }, square.is_some()) }
         else if name == "birch_sapling" { ("birch", false) }
         else if name == "acacia_sapling" { ("acacia", false) }
         else if name == "dark_oak_sapling" { ("dark_oak", true) }

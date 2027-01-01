@@ -224,3 +224,61 @@ test "grass, flowers and cactus stand on their soil" {
         assert grass > 100 && cactus > 0
     }
 }
+
+test "snow and ice lie where it is cold and nowhere else" {
+    provide { std.sys.Host } {
+        let tree = overworld_tree()?
+        let f = load_features(tree, 0)?
+        let p = f.palette
+        let (water, grass) = (p.state("water")?, p.state("grass_block")?)
+        for (name, cold) in [("snowy_plains", true), ("plains", false)] {
+            let blocks = Vec.filled<u16>(98304, p.air)
+            // ground in one column, water in the next, up to y 63
+            blocks[127] = grass
+            blocks[127 + 384] = water
+            let biome: u8 = 0
+            while tree.names[biome.to_u64()] != name { biome += 1 }
+            let around: Vec<Vec<u8>> = []
+            for _ in 0..9 { around.push(Vec.filled<u8>(1536, biome)) }
+            f.freeze(0, 0, mut blocks, around)?
+            assert (blocks[128] == p.state("snow")?) == cold
+            assert blocks[127] == (if cold { p.with(grass, "snowy", "true") } else { grass })
+            assert blocks[127 + 384] == (if cold { p.state("ice")? } else { water })
+            // no snow on the new ice
+            assert blocks[128 + 384] == p.air
+        }
+    }
+}
+
+test "the big trees grow" {
+    provide { std.sys.Host } {
+        let f = load_features(overworld_tree()?, 0)?
+        let grass = f.palette.state("grass_block")?
+        for name in ["mega_spruce", "mega_pine", "mega_jungle_tree", "cherry"] {
+            let .Some(tree) = f.load_tree(name)? else { assert false
+                return }
+            for random in 0u64..8 {
+                let writes = f.grow_tree(tree, 8, 64, 8, random, |x, y, z| { if y < 64 { grass } else { 0 } })
+                let logs: u64 = 0
+                let leaves: u64 = 0
+                for w in writes {
+                    let block = f.palette.names[f.palette.block[w.state.to_u64()].to_u64()].clone()
+                    if block.ends_with("_log") { logs += 1 }
+                    if block.ends_with("_leaves") { leaves += 1 }
+                }
+                assert logs >= 7 && leaves >= 30
+            }
+        }
+    }
+}
+
+test "the flower noises are vanilla's" {
+    // Printed by 26.4.1 itself for seed 2345.
+    let cases: Vec<(i64, f64, f64, u32)> = [
+        (0, 100.0, 200.0, 0xbe0141b1), (0, -1234.0, 77.0, 0x3e66d7d6), (-3, 5000.0, -9000.0, 0xbec3534b), (-10, 100.0, 200.0, 0x3dab9e99),
+    ]
+    for (octave, x, z, bits) in cases {
+        let noise = NormalNoise.legacy(2345, octave, 0.955388882960065)
+        assert noise.get(x * 0.005, 64.0 * 0.005, z * 0.005).to_bits() == bits
+    }
+}

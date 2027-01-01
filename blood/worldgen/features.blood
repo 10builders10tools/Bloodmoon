@@ -39,6 +39,9 @@ const P_STATE: u64 = 0
 const P_WEIGHTED_STATES: u64 = 1
 const P_RULES: u64 = 2
 const P_RANDOM_INT: u64 = 3
+const P_NOISE: u64 = 4
+const P_THRESHOLD: u64 = 5
+const P_DUAL: u64 = 6
 
 const M_COUNT: u64 = 0
 const M_SQUARE: u64 = 1
@@ -124,6 +127,8 @@ struct Provider {
     source: u64 = 0
     property: str = ""
     values: u64 = 0
+    // Into `patches`.
+    patches: u64 = 0
 }
 
 struct Modifier {
@@ -178,6 +183,13 @@ pub struct Features {
     palette: Palette
     sin: Vec<f32> = []
     foliage: Vec<Simplex> = []
+    // Vanilla's temperature noises, and what each biome of the tree is like.
+    frozen: Vec<Simplex> = []
+    warmth: Vec<Simplex> = []
+    climates: Vec<Climate> = []
+    patches: Vec<Patches> = []
+    no_snow: u64 = 0
+    holds_snow: u64 = 0
     ints: Vec<IntRange> = []
     predicates: Vec<Predicate> = []
     providers: Vec<Provider> = []
@@ -524,6 +536,9 @@ fn Features.provider(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 nee
             let when = f.predicate(need(rule, ["if_true"])?, depth + 1)?
             out.rules.push((when, f.provider(need(rule, ["then"])?, depth + 1)?))
         }
+    } else if kind == "noise" || kind == "noise_threshold" || kind == "dual_noise" {
+        out.kind = if kind == "noise" { P_NOISE } else if kind == "noise_threshold" { P_THRESHOLD } else { P_DUAL }
+        out.patches = f.patches(kind, c)?
     } else if kind == "randomized_int" || kind == "randomized_int_state_provider" {
         out.kind = P_RANDOM_INT
         out.source = f.provider(need(c, ["source"])?, depth + 1)?
@@ -918,11 +933,19 @@ pub fn Features.load(dir: str, assets: str, tree: BiomeTree, seed: Seed) -> Feat
         palette: Palette.load(assets)?,
         sin: sine_table(),
         foliage: simplex_octaves(2345, 1),
+        frozen: simplex_octaves(3456, 3),
+        warmth: simplex_octaves(1234, 1),
     }
     f.features.push(Feature { kind: F_NONE })
     for tag in PLANT_TAGS {
         let _ = f.palette.tag(tag)?
     }
     f.order(tree.names)?
+    for name in tree.names {
+        let climate = f.climate_of(name)?
+        f.climates.push(climate)
+    }
+    f.no_snow = f.palette.tag("cannot_support_snow_layer")?
+    f.holds_snow = f.palette.tag("support_override_snow_layer")?
     f
 }

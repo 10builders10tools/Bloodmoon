@@ -1,0 +1,158 @@
+namespace worldgen
+
+// The trunks and foliage of the big trees: vanilla's `GiantTrunkPlacer`,
+// `MegaJungleTrunkPlacer`, `CherryTrunkPlacer`, `CherryFoliagePlacer` and `AlterGroundDecorator`.
+
+fn Features.giant_trunk(f: Features, mut d: Deco, mut g: Grown, tree: u64, state: u16, height: i32, x: i32, y: i32, z: i32, mut nodes: Vec<Crown>) {
+    for (dx, dz) in [(0i32, 0i32), (1, 0), (0, 1), (1, 1)] { f.dirt(mut d, mut g, tree, x + dx, y - 1, z + dz) }
+    for up in 0..height {
+        f.try_log(mut d, mut g, x, y + up, z, state)
+        if up < height - 1 {
+            for (dx, dz) in [(1i32, 0i32), (1, 1), (0, 1)] { f.try_log(mut d, mut g, x + dx, y + up, z + dz, state) }
+        }
+    }
+    nodes.push(Crown { x, y: y + height, z, radius: 0, giant: true })
+}
+
+/// A giant trunk with limbs that climb out of its upper half.
+fn Features.mega_jungle(f: Features, mut d: Deco, mut g: Grown, tree: u64, state: u16, height: i32, x: i32, y: i32, z: i32, mut nodes: Vec<Crown>) {
+    f.giant_trunk(mut d, mut g, tree, state, height, x, y, z, mut nodes)
+    let at = height - 2 - d.rand.bounded(4)
+    while at > height / 2 {
+        let angle = d.rand.float() * 6.2831855f32
+        let (bx, bz): (i32, i32) = (0, 0)
+        for b in 0i32..5 {
+            // A quarter turn further on, the sine table gives the cosine.
+            let turned = ((angle.to_f64() * SIN_SCALE + 16384.0 + 0.5).to_i64() & 65535).to_u64()
+            bx = (1.5f32 + f.sin[turned] * b.to_f32()).to_i32()
+            bz = (1.5f32 + table_sin(f.sin, angle) * b.to_f32()).to_i32()
+            let _ = f.log(mut d, mut g, x + bx, y + at - 3 + b / 2, z + bz, state)
+        }
+        nodes.push(Crown { x: x + bx, y: y + at, z: z + bz, radius: -2, giant: false })
+        at -= 2 + d.rand.bounded(4)
+    }
+}
+
+fn Features.cherry(f: Features, mut d: Deco, mut g: Grown, tree: u64, state: u16, height: i32, x: i32, y: i32, z: i32, mut nodes: Vec<Crown>) {
+    f.dirt(mut d, mut g, tree, x, y - 1, z)
+    let (low, high) = (f.trees[tree].start_low, f.trees[tree].start_high)
+    let first = std.num.max(0, height - 1 + d.rand.between(low, high))
+    let second = std.num.max(0, height - 1 + d.rand.between(low, high - 1))
+    if second >= first { second += 1 }
+    let branches = f.int_get(f.trees[tree].branches, mut d.rand)
+    let trunk = if branches == 3 { height } else if branches >= 2 { std.num.max(first, second) + 1 } else { first + 1 }
+    for up in 0..trunk { let _ = f.log(mut d, mut g, x, y + up, z, state) }
+    if branches == 3 { nodes.push(Crown { x, y: y + trunk, z, radius: 0, giant: false }) }
+    let way = d.rand.bounded(4).to_i64().to_u64()
+    f.cherry_branch(mut d, mut g, tree, state, height, (x, y, z), way, first, first < trunk - 1, mut nodes)
+    if branches >= 2 {
+        f.cherry_branch(mut d, mut g, tree, state, height, (x, y, z), (way + 2) % 4, second, second < trunk - 1, mut nodes)
+    }
+}
+
+fn Features.cherry_branch(f: Features, mut d: Deco, mut g: Grown, tree: u64, state: u16, height: i32, origin: (i32, i32, i32), way: u64, from: i32, trunk_goes_on: bool, mut nodes: Vec<Crown>) {
+    let (dx, dz) = HORIZONTAL[way]
+    let sideways = f.palette.with(state, "axis", if dx != 0 { "x" } else { "z" })
+    let y = origin.1 + from
+    let end = height - 1 + f.int_get(f.trees[tree].end, mut d.rand)
+    let away = trunk_goes_on || end < from
+    let reach = f.int_get(f.trees[tree].length, mut d.rand) + (if away { 1i32 } else { 0 })
+    let (x, z) = (origin.0, origin.2)
+    let (to_x, to_y, to_z) = (origin.0 + dx * reach, origin.1 + end, origin.2 + dz * reach)
+    let first: i32 = if away { 2 } else { 1 }
+    for _ in 0..first {
+        x += dx
+        z += dz
+        let _ = f.log(mut d, mut g, x, y, z, sideways)
+    }
+    let up: i32 = if to_y > y { 1 } else { -1 }
+    loop {
+        let left = (to_x - x).abs() + (to_y - y).abs() + (to_z - z).abs()
+        if left == 0 { break }
+        let rise = d.rand.float() < (to_y - y).abs().to_f32() / left.to_f32()
+        if rise {
+            y += up
+        } else {
+            x += dx
+            z += dz
+        }
+        let _ = f.log(mut d, mut g, x, y, z, if rise { state } else { sideways })
+    }
+    nodes.push(Crown { x: to_x, y: to_y + 1, z: to_z, radius: 0, giant: false })
+}
+
+fn Features.cherry_crown(f: Features, mut d: Deco, mut g: Grown, tree: u64, node: Crown, offset: i32, height: i32, radius: i32) {
+    let cy = node.y + offset
+    let r = radius + node.radius - 1
+    f.square(mut d, mut g, tree, node, cy, r - 2, height - 3)
+    f.square(mut d, mut g, tree, node, cy, r - 1, height - 4)
+    let y = height - 5
+    while y >= 0 {
+        f.square(mut d, mut g, tree, node, cy, r, y)
+        y -= 1
+    }
+    f.hanging(mut d, mut g, tree, node, cy, r, -1)
+    f.hanging(mut d, mut g, tree, node, cy, r - 1, -2)
+}
+
+/// A layer, and leaves dangling under the rim of what lies above it.
+fn Features.hanging(f: Features, mut d: Deco, mut g: Grown, tree: u64, node: Crown, cy: i32, radius: i32, y: i32) {
+    f.square(mut d, mut g, tree, node, cy, radius, y)
+    let wide: i32 = if node.giant { 1 } else { 0 }
+    for way in 0..4u64 {
+        let (ax, az) = HORIZONTAL[way]
+        let (ex, ez) = HORIZONTAL[(way + 1) % 4]
+        let out = if ex + ez > 0 { radius + wide } else { radius }
+        let x = node.x + ex * out - ax * radius
+        let z = node.z + ez * out - az * radius
+        for _ in -radius..(radius + wide) {
+            let low = cy + y - 1
+            if g.leaves.contains((x, low + 1, z)) && f.dangle(mut d, mut g, tree, node, cy, f.trees[tree].hang, x, low, z) {
+                let _ = f.dangle(mut d, mut g, tree, node, cy, f.trees[tree].extend, x, low - 1, z)
+            }
+            x += ax
+            z += az
+        }
+    }
+}
+
+fn Features.dangle(f: Features, mut d: Deco, mut g: Grown, tree: u64, node: Crown, cy: i32, chance: f32, x: i32, y: i32, z: i32) -> bool {
+    // No farther than this from the block under the crown's middle.
+    if (x - node.x).abs() + (y - cy + 1).abs() + (z - node.z).abs() >= 7 || d.rand.float() > chance { return false }
+    let before = g.leaves.len()
+    f.leaf(mut d, mut g, tree, x, y, z)
+    g.leaves.len() > before
+}
+
+/// Podzol in patches around the foot of the trunk.
+fn Features.alter_ground(f: Features, mut d: Deco, tree: u64, at: u64, logs: Vec<(i32, i32, i32)>) {
+    if logs.is_empty() { return }
+    let provider = f.trees[tree].decorators[at].provider
+    let low = logs[0].1
+    for p in logs {
+        if p.1 != low { continue }
+        for (dx, dz) in [(-1i32, -1i32), (2, -1), (-1, 2), (2, 2)] { f.patch(mut d, provider, p.0 + dx, p.1, p.2 + dz) }
+        for _ in 0..5 {
+            let spot = d.rand.bounded(64)
+            let (x, z) = (spot % 8, spot / 8)
+            if x == 0 || x == 7 || z == 0 || z == 7 { f.patch(mut d, provider, p.0 - 3 + x, p.1, p.2 - 3 + z) }
+        }
+    }
+}
+
+fn Features.patch(f: Features, mut d: Deco, provider: u64, x: i32, y: i32, z: i32) {
+    for dx in -2i32..3 {
+        for dz in -2i32..3 {
+            if dx.abs() == 2 && dz.abs() == 2 { continue }
+            let up: i32 = 2
+            while up >= -3 {
+                if f.provide_state(mut d, provider, x + dx, y + up, z + dz) is .Some(state) {
+                    d.area.set(f.palette, x + dx, y + up, z + dz, state)
+                    break
+                }
+                if up < 0 && !f.air_at(d, x + dx, y + up, z + dz) { break }
+                up -= 1
+            }
+        }
+    }
+}

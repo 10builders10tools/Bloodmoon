@@ -1,0 +1,69 @@
+namespace worldgen
+
+// Vanilla's `SnowAndFreezeFeature` and the temperature of `Biome`. Run on a finished chunk, so
+// snow lies on what neighbours grew into it whatever order they were made in.
+
+const RAIN_FROM: f32 = 0.15
+// Sea level and 17, above which it gets colder.
+const COOLING_FROM: i32 = 80
+
+struct Climate { temperature: f32, falls: bool, frozen: bool }
+
+fn Features.climate_of(f: Features, name: str) -> Climate needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let text = f.read("biome", name)?
+    let root = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    Climate {
+        temperature: need(root, ["temperature"])?.as_f64()?.to_f32(),
+        falls: need(root, ["has_precipitation"])?.as_bool()?,
+        frozen: field(root, ["temperature_modifier"])? is .Some(m) && m.as_str()? == "frozen",
+    }
+}
+
+fn Features.temperature(f: Features, climate: u64, x: i32, y: i32, z: i32) -> f32 {
+    let (fx, fz) = (x.to_f64(), z.to_f64())
+    let out = f.climates[climate].temperature
+    if f.climates[climate].frozen {
+        let patch = simplex_sum(f.frozen, fx * 0.05, fz * 0.05) * 7.0 + simplex_sum(f.foliage, fx * 0.2, fz * 0.2)
+        if patch < 0.3 && simplex_sum(f.foliage, fx * 0.09, fz * 0.09) < 0.8 { out = 0.2 }
+    }
+    if y <= COOLING_FROM { return out }
+    let shift = simplex_sum(f.warmth, (x.to_f32() / 8.0).to_f64(), (z.to_f32() / 8.0).to_f64()).to_f32() * 8.0
+    out - (shift + (y - COOLING_FROM).to_f32()) * 0.05 / 40.0
+}
+
+/// Ice on still water and a layer of snow where it is cold. `blocks` are one chunk's, columns
+/// bottom up, and `biomes` those of the 3x3 chunks around it.
+// shortcut: block light is not asked, as vanilla has none yet when features run.
+pub fn Features.freeze(f: Features, chunk_x: i32, chunk_z: i32, mut blocks: Vec<u16>, biomes: Vec<Vec<u8>>) fails { DataError } {
+    let p = f.palette
+    let (snow, ice) = (p.state("snow")?, p.state("ice")?)
+    let bit = 1u8 << H_MOTION.to_u32().to_u8()
+    for column in 0..256u64 {
+        let x = chunk_x * 16 + (column % 16).to_u32().to_i32()
+        let z = chunk_z * 16 + (column / 16).to_u32().to_i32()
+        // The first free cell over what stops motion.
+        let y = column_top(p, blocks, column, 384, bit)
+        if y <= MIN_Y { continue }
+        let climate = f.biome_among(biomes, chunk_x, chunk_z, x, y, z).to_u64()
+        if climate >= f.climates.len() { continue }
+        let at = (y - MIN_Y).to_u64() + column * 384
+        let below = blocks[at - 1]
+        if f.temperature(climate, x, y - 1, z) < RAIN_FROM && p.is(below, "water") && p.fluid[below.to_u64()] == FLUID_WATER {
+            blocks[at - 1] = ice
+            below = ice
+        }
+        if !inside(y) || !f.climates[climate].falls || f.temperature(climate, x, y, z) >= RAIN_FROM { continue }
+        let there = blocks[at]
+        if (!p.is_air(there) && !p.is(there, "snow")) || !f.snow_stays(below) { continue }
+        blocks[at] = snow
+        blocks[at - 1] = p.with(below, "snowy", "true")
+    }
+}
+
+// Vanilla's `SnowLayerBlock.canSurvive`.
+fn Features.snow_stays(f: Features, below: u16) -> bool {
+    let p = f.palette
+    if p.in_tag(below, f.no_snow) { return false }
+    if p.in_tag(below, f.holds_snow) { return true }
+    p.has(below, FLAG_FULL_CUBE) || (p.is(below, "snow") && p.value(below, "layers") == "8")
+}

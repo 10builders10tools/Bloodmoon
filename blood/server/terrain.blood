@@ -257,7 +257,7 @@ fn Generator.carve(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
 }
 
 /// The blocks with everything that grew in this chunk and into it from its neighbours.
-fn finished(at: (i64, i64), known: Known) -> Vec<u16> {
+fn Generator.finished(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
     // Empty never happens, `build` sees to it. It would stop the server here, before a hole in the land is saved.
     let columns = known.carved.get_cloned(chunk_key(at)) ?? []
     for dx in -1i64..2 {
@@ -270,6 +270,8 @@ fn finished(at: (i64, i64), known: Known) -> Vec<u16> {
             }
         }
     }
+    // Only a name missing from the game data can stop it.
+    g.features.freeze(at.0.to_i32(), at.1.to_i32(), mut columns, cells(known.climates, at)) catch { _ => {} }
     let out: Vec<u16> = Vec.with_capacity(COLUMN_CELLS)
     for y in 0..HEIGHT {
         for column in 0..256u64 { out.push(columns[y + column * HEIGHT]) }
@@ -309,7 +311,7 @@ fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view
         ground = s.ground.clone()
         s.blocks.clone()
     } else {
-        finished(at, known)
+        g.finished(at, known)
     }
     let parts: Vec<std.bytes.Bytes> = []
     let climate: Vec<std.bytes.Bytes> = []

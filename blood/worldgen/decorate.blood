@@ -177,6 +177,16 @@ fn Features.provide_state(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: 
         }
         return f.provide_state(mut d, f.providers[at].fallback, x, y, z)
     }
+    if kind == P_NOISE {
+        let n = f.providers[at].patches
+        return .Some(state_at(f.patches[n].states, noise_at(f.patches[n].noise, f.patches[n].scale, x, y, z)))
+    }
+    if kind == P_THRESHOLD {
+        return .Some(f.threshold_state(mut d.rand, f.providers[at].patches, x, y, z))
+    }
+    if kind == P_DUAL {
+        return .Some(f.dual_state(f.providers[at].patches, x, y, z))
+    }
     let .Some(state) = f.provide_state(mut d, f.providers[at].source, x, y, z) else {
         return .None
     }
@@ -185,14 +195,16 @@ fn Features.provide_state(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: 
 }
 
 // The biome vanilla reads at a block, taken from the nine chunks.
-fn Features.biome_at(f: Features, d: Deco, x: i32, y: i32, z: i32) -> u8 {
+fn Features.biome_at(f: Features, d: Deco, x: i32, y: i32, z: i32) -> u8 { f.biome_among(d.biomes, d.chunk_x, d.chunk_z, x, y, z) }
+
+fn Features.biome_among(f: Features, biomes: Vec<Vec<u8>>, chunk_x: i32, chunk_z: i32, x: i32, y: i32, z: i32) -> u8 {
     let quart = blend_biome(f.mixer, x, y, z)
-    let cx = (quart.0 >> 2) - d.chunk_x + 1
-    let cz = (quart.2 >> 2) - d.chunk_z + 1
+    let cx = (quart.0 >> 2) - chunk_x + 1
+    let cz = (quart.2 >> 2) - chunk_z + 1
     // Outside the nine chunks: the centre chunk's edge.
     let at = if cx < 0 || cx > 2 || cz < 0 || cz > 2 { 4 } else { (cx * 3 + cz).to_u64() }
     let qy = std.num.clamp(quart.1 + 16, 0, 95)
-    d.biomes[at][(qy + ((quart.0 & 3) + (quart.2 & 3) * 4) * 96).to_u64()]
+    biomes[at][(qy + ((quart.0 & 3) + (quart.2 & 3) * 4) * 96).to_u64()]
 }
 
 fn Features.allows_biome(f: Features, d: Deco, placed: u64, x: i32, y: i32, z: i32) -> bool {
