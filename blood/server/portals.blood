@@ -171,6 +171,7 @@ fn World.break_portals(mut w: World, changed: Vec<(i32, i32, i32)>) {
             gone.push(solar.Change { x: n.0, y: n.1, z: n.2, state: 0 })
         }
     }
+    for c in gone { w.closed.push((c.x, c.y, c.z)) }
     // `set` comes back here for the portal blocks beside these
     if !gone.is_empty() { w.set(gone) }
 }
