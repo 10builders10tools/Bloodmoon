@@ -59,6 +59,8 @@ pub struct SurvivalData {
     /// Bare names by registry id.
     /// The effects of each potion, by its id.
     potions: Vec<Vec<Effect>>,
+    /// The color of each effect.
+    effect_colors: Vec<i32>,
     enchantments: Vec<str>,
     /// By the same ids.
     defs: Vec<Enchant>,
@@ -69,7 +71,7 @@ pub struct SurvivalData {
 }
 
 pub fn SurvivalData.new() -> SurvivalData {
-    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), potions: [], enchantments: [], defs: [], damage_types: Map.new(), transforms: [], seeds: [] }
+    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), potions: [], effect_colors: [], enchantments: [], defs: [], damage_types: Map.new(), transforms: [], seeds: [] }
 }
 
 /// A name, or a list of names.
@@ -201,6 +203,12 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
         if one.value.get("effects") is .Some(effects) { listed.insert(number(one.value, "id")?, read_effects(effects)) }
     }
     for id in 0..listed.len() { out.potions.push(listed.remove(id) ?? []) }
+    let effects = std.json.Doc.new()
+    load(mut effects, "$assets/effect.json")?
+    for name in EFFECT_NAMES {
+        let color = if effects.root().get(name) is .Some(one) { float_at(one, "color", 0.0).to_i32() } else { 0 }
+        out.effect_colors.push(color)
+    }
     let datapack = "$assets/datapack/data/minecraft"
     for block in data.blocks {
         let path = "$datapack/loot_table/blocks/${block.name}.json"

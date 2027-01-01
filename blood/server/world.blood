@@ -62,6 +62,11 @@ pub struct World {
     ground: Ground,
     hoppers: Hoppers,
     furnaces: Furnaces,
+    /// Brewing stands by box key.
+    stands: Map<u64, Stand>,
+    /// Potions that broke this tick, and the clouds lingering ones left.
+    splashes: Vec<Splash>,
+    clouds: Vec<Cloud>,
     /// Where a box went into its item this time, so its loot does not drop a second one.
     unboxed: Vec<(i32, i32, i32)>,
     /// Players a dispenser can dress this tick, and what it put on whom.
@@ -143,7 +148,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
+        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -176,6 +181,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
                 if packed { w.drop_shulker(at, old, stacks) } else { w.spill(at, stacks) }
             }
             w.reset_furnace((c.x, c.y, c.z))
+            let _ = w.stands.remove(box_key(at))
             if w.opens[w.data.states[old.to_u64()].block.to_u64()] == .Crafter { w.forget_crafter(box_key(at)) }
         }
         real.push(c)
@@ -186,6 +192,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
     for c in real {
         if w.opens((c.x, c.y, c.z)) == .Hopper { w.add_hopper((c.x, c.y, c.z), 0) }
         if w.is_furnace((c.x, c.y, c.z)) { w.add_furnace((c.x, c.y, c.z)) }
+        if w.opens((c.x, c.y, c.z)) == .Brewing { w.add_stand((c.x, c.y, c.z)) }
     }
 }
 

@@ -8,7 +8,7 @@
 
 # Bloodmoon
 
-Bloodmoon is a private Minecraft server written in Blood and built by Blood's own compiler. This is version 0.0.26, for Minecraft Java Edition 26.4.1.
+Bloodmoon is a private Minecraft server written in Blood and built by Blood's own compiler. This is version 0.0.27, for Minecraft Java Edition 26.4.1.
 
 The goal is to keep anarchy gameplay unrestricted apart from flight and speed hacks.
 
@@ -31,6 +31,8 @@ The goal is to keep anarchy gameplay unrestricted apart from flight and speed ha
 - Experience as vanilla: orbs from mobs a player killed, from mined ores and from furnaces (paid when you take the result or break the furnace), levels and the bar, seven points a level dropped on death. Orbs and levels are saved. There is no experience from fishing or trading.
 - The enchanting table (bookshelves, three offers from a seed kept for each player, lapis and levels), the anvil (combining, repairing, renaming, its cost and wear) and the grindstone (taking enchantments off for experience). A falling anvil hurts nobody.
 - What enchantments do: the protections, sharpness, smite, bane of arthropods, knockback, fire aspect, looting, sweeping edge, efficiency, silk touch, fortune, unbreaking, mending, the bow ones, feather falling, respiration, aqua affinity, depth strider, thorns and the two curses. Not yet: blast protection against knockback, fire protection shortening a burn, bane of arthropods slowing, and the ones for fishing, crossbows, tridents and maces.
+- Shields: a quarter second to come up, they stop hits, arrows (which bounce off) and blasts from the half circle in front, wear, and an axe lowers them for five seconds.
+- Potions: brewing stands with every recipe of the datapack, fuel and hoppers on all faces, splash and lingering potions, and tipped arrows. Mobs take only instant health and damage. Clouds are not saved and all have one color.
 - Status effects on players, from food, milk, honey, suspicious stew, drinkable potions and `/effect`, saved with the player. Splash and lingering potions, brewing and tipped arrows are not in, mobs have no effects, and a few effects only show their icon (luck, health boost, the trial and raid ones). Others see invisibility and glowing but no particles, and monsters still see an invisible player.
 - Beds: they set the spawn point, you sleep in them at night, and the night is skipped once every player has slept (the vanilla default). Monsters nearby, a block on the bed or a bed already taken keep you out, damage wakes you, and dying brings you back beside your bed while it is there. Beds do not explode in other dimensions, as there are none yet.
 - Commands with tab completion and the official messages: `/gamemode` (and F3+F4), `/give`, `/time`, `/tp`, `/kill`, `/summon` (the mobs below), `/spawnpoint`, `/setworldspawn`, `/say`, `/list`, `/help`, `/seed`, `/xp` (and `/experience`), `/effect`, `/op`, `/deop`, `/save-all`, `/stop`. Operators are kept in `ops.json` in the folder the server runs from. Nobody is one at first: type `op YourName` into the server's terminal, which may run every command

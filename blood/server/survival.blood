@@ -111,6 +111,8 @@ pub struct Vitals {
     dead_ticks: i32,
     digging: Digging,
     using: Option<Using>,
+    /// Ticks an axe keeps the shield down.
+    shield_wait: u64,
     /// A respawn is out and not confirmed, so positions are still the old ones.
     moving: bool,
     /// Ticks since the last swing, for the attack cooldown, and the item then held.
@@ -153,7 +155,7 @@ pub fn Vitals.new() -> Vitals {
         mode: .Creative, health: MAX_HEALTH, food: MAX_FOOD, saturation: 5.0, exhaustion: 0.0, food_timer: 0, air: MAX_AIR, fire: -FIRE_GRACE,
         fall: 0.0, at: .None, ground: true, sprinting: false, gliding: false, grace: LOAD_GRACE, cooldown: 0, last_hurt: 0.0, dead_ticks: 0,
         digging: Digging { active: false, at: (0, 0, 0), start: 0, delayed: false, delayed_at: (0, 0, 0), delayed_start: 0, stage: -1, face: 0 },
-        using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, 0), effects: [], absorption: 0.0, told_absorption: 0.0, told_body: (0, 0, 0, 0, 0, 0.0), told_gear: (0, 0, 0),
+        using: .None, shield_wait: 0, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, 0), effects: [], absorption: 0.0, told_absorption: 0.0, told_body: (0, 0, 0, 0, 0, 0.0), told_gear: (0, 0, 0),
         sleeping: .None, sleep_ticks: 0, check_bed: false, xp_level: 0, xp_progress: 0.0, xp_total: 0, xp_seed: 0, xp_delay: 0, level_sound: 0, xp_told: .None,
     }
 }
@@ -383,6 +385,7 @@ fn start_using(mut c: Conn, w: World, hand: i32) {
     let ticks: u64 = 0
     if w.survival.traits.get_view(s.item) is .Some(t) { ticks = t.eat }
     if w.data.items[s.item].name == "bow" && (c.vitals.mode == .Creative || w.arrow_slot(c) is .Some(_)) { ticks = BOW_DRAW }
+    if w.data.items[s.item].name == "shield" && c.vitals.shield_wait == 0 { ticks = SHIELD_USE }
     if ticks == 0 { return }
     if c.vitals.mode == .Survival && w.data.items[s.item].food && c.vitals.food >= MAX_FOOD && !w.data.items[s.item].can_always_eat { return }
     c.vitals.using = .Some(Using { hand, slot: c.bag.hand_slot(hand), item: s.item, left: ticks })
@@ -435,6 +438,7 @@ fn chew(c: Conn, mut w: World, using: Using) {
 }
 
 fn tick_using(mut c: Conn, mut w: World) {
+    c.vitals.shield_wait = c.vitals.shield_wait.saturating_sub(1)
     let .Some(using) = c.vitals.using else { return }
     let held = c.bag.held(using.hand)
     if held.is_empty() || held.item != using.item || c.bag.hand_slot(using.hand) != using.slot {
@@ -465,9 +469,54 @@ pub fn stop_using(mut c: Conn, status: i32) {
     if status == RELEASE_USE || status == CANCEL_USE || status == SWAP_HANDS { c.vitals.using = .None }
 }
 
+// ---- the shield
+
+/// The way a player faces behind a shield that has been up long enough.
+fn guard_of(c: Conn, w: World) -> Option<f32> {
+    let .Some(using) = c.vitals.using else { return .None }
+    let up = w.data.items[using.item].name == "shield" && SHIELD_USE.saturating_sub(using.left) >= SHIELD_DELAY
+    if up { .Some(c.pose.yaw) } else { .None }
+}
+
+/// Vanilla blocks what comes from the half circle in front: `(dx, dz)` points at where from.
+pub fn faces(yaw: f32, dx: f64, dz: f64) -> bool {
+    let angle = yaw.to_f64() * TURN / 360.0
+    dz * std.f64.cos(angle) - dx * std.f64.sin(angle) >= 0.0
+}
+
+/// Whether the shield stops a hit from `(x, z)`, which then wears it and does nothing else.
+fn shield(mut c: Conn, mut w: World, x: f64, z: f64, amount: f32) -> bool {
+    if c.vitals.mode != .Survival || c.vitals.dead() || amount <= 0.0 { return false }
+    let .Some(yaw) = guard_of(c, w) else { return false }
+    let .Some(using) = c.vitals.using else { return false }
+    if !faces(yaw, x - c.pose.x, z - c.pose.z) { return false }
+    if amount >= 3.0 { wear(mut c, mut w, using.slot, 1 + std.num.min(amount.floor().to_u64(), 10000)) }
+    if c.vitals.cooldown <= 10 {
+        // A blocked hit counts as a hit of nothing, so the next one is not held back by it.
+        c.vitals.cooldown = 20
+        c.vitals.last_hurt = 0.0
+        w.sound("item.shield.block", c.pose.x, c.pose.y, c.pose.z)
+    }
+    true
+}
+
+/// What an axe does to a shield it hits.
+fn disable_shield(mut c: Conn, mut w: World) {
+    c.vitals.using = .None
+    c.vitals.shield_wait = SHIELD_DISABLED
+    let body = std.bytes.Bytes.new()
+    vascular.Cooldown { group: "minecraft:shield", ticks: SHIELD_DISABLED.to_i64().to_i32() }.encode_out_play_cooldown(mut body)
+    send(mut c, body)
+    w.sound("item.shield.break", c.pose.x, c.pose.y, c.pose.z)
+}
+
 // ---- where the player is
 
 const WATER: u8 = 1
+/// A shield's use duration, the ticks before it blocks, and how long an axe keeps it down.
+const SHIELD_USE: u64 = 72000
+const SHIELD_DELAY: u64 = 5
+const SHIELD_DISABLED: u64 = 100
 const LAVA: u8 = 2
 
 fn World.name_at(w: World, x: i32, y: i32, z: i32) -> str {

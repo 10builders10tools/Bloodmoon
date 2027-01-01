@@ -1,0 +1,267 @@
+/// Thrown potions, the clouds lingering ones leave and tipped arrows, as vanilla's `ThrownSplashPotion`,
+/// `ThrownLingeringPotion`, `AreaEffectCloud` and `Arrow`.
+namespace server
+
+const SPLASH_REACH: f64 = 4.0
+const CLOUD_RADIUS: f32 = 3.0
+const CLOUD_ON_USE: f32 = 0.5
+const CLOUD_SMALLEST: f32 = 0.5
+const CLOUD_LIFE: i32 = 600
+const CLOUD_WAIT: i32 = 10
+const CLOUD_AGAIN: i32 = 20
+const CLOUD_HEIGHT: f64 = 0.5
+// shortcut: a hard limit on clouds, only a flood of throws reaches it.
+const MAX_CLOUDS: u64 = 256
+const SPLASH_EVENT: i32 = 2002
+const INSTANT_SPLASH_EVENT: i32 = 2007
+const WATER_COLOR: i32 = 3694022
+/// `DATA_RADIUS` of a cloud.
+const DATA_RADIUS: u8 = 8
+
+pub struct Splash { x: f64, y: f64, z: f64, owner: i64, potion: inventory.Stack }
+
+/// A lingering cloud. It is not saved.
+pub struct Cloud {
+    entity: i64,
+    type_id: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    owner: i64,
+    potion: inventory.Stack,
+    age: i32,
+    radius: f32,
+    /// Who it has touched, and until which age they are left alone.
+    touched: Map<i64, i32>,
+}
+
+/// How much of a potion's time what carries it gives.
+fn World.potency(w: World, s: inventory.Stack) -> f64 {
+    let name = w.item_name(s.item)
+    if name == "lingering_potion" { 0.25 } else if name == "tipped_arrow" { 0.125 } else { 1.0 }
+}
+
+fn instant_amount(base: i32, amplifier: i32, scale: f64) -> f32 { (doubled(base, amplifier).to_f64() * scale + 0.5).floor().to_f32() }
+
+/// `near` weakens what acts at once, `long` what lasts.
+fn dose(mut c: Conn, mut w: World, effects: Vec<Effect>, near: f64, long: f64, by: Option<Killer>) {
+    for one in effects {
+        if one.id == INSTANT_HEALTH {
+            c.vitals.heal(instant_amount(4, one.amplifier, near))
+        } else if one.id == INSTANT_DAMAGE {
+            let who: Option<Killer> = if by is .Some(k) { .Some(Killer { entity: k.entity, name: k.name.clone(), looting: 0, smelts: false }) } else { .None }
+            let _ = hurt_by(mut c, mut w, .Magic, instant_amount(6, one.amplifier, near), who)
+        } else if instant(one.id) {
+            take_effect(mut c, mut w, one)
+        } else {
+            let lasting = one
+            if lasting.duration != -1 { lasting.duration = (lasting.duration.to_f64() * long + 0.5).floor().to_i32() }
+            if lasting.duration == -1 || lasting.duration > 20 { let _ = give_effect(mut c, lasting) }
+        }
+    }
+}
+
+/// What acts at once on a mob, the other way round for the undead.
+// shortcut: mobs keep no effects, give them some when one of them needs it.
+fn World.dose_mob(mut w: World, mut m: Mob, effects: Vec<Effect>, scale: f64, by: i64, name: str) {
+    let undead = m.kind == .Zombie || m.kind == .Skeleton
+    for one in effects {
+        if one.id != INSTANT_HEALTH && one.id != INSTANT_DAMAGE { continue }
+        if (one.id == INSTANT_HEALTH) != undead {
+            if m.alive() { m.health = std.f32.min(m.health + instant_amount(4, one.amplifier, scale), m.kind.health()) }
+        } else {
+            let who: Option<Killer> = if name.is_empty() { .None } else { .Some(Killer { entity: by, name: name.clone(), looting: 0, smelts: false }) }
+            let _ = m.hurt_by(mut w, .Magic, instant_amount(6, one.amplifier, scale), who)
+        }
+    }
+}
+
+/// The effects of the tipped arrow that just hurt a player.
+fn tip_player(mut c: Conn, mut w: World, arrow: inventory.Stack) {
+    if arrow.is_empty() || w.item_name(arrow.item) != "tipped_arrow" { return }
+    let effects = carried_effects(mut w, arrow)
+    let long = w.potency(arrow)
+    dose(mut c, mut w, effects, 1.0, long, .None)
+}
+
+fn World.tip_mob(mut w: World, mut m: Mob, arrow: inventory.Stack) {
+    if arrow.is_empty() || w.item_name(arrow.item) != "tipped_arrow" { return }
+    let effects = carried_effects(mut w, arrow)
+    w.dose_mob(mut m, effects, 1.0, -1, "")
+}
+
+/// The squared distance from a broken potion to a box standing at `(x, y, z)`, `.None` out of reach.
+fn splash_distance(s: Splash, x: f64, y: f64, z: f64, half: f64, height: f64) -> Option<f64> {
+    // the potion is a quarter block each way, and the box is a little larger than it looks
+    let (bottle, margin) = (0.125f64, 0.3f64)
+    let wide = std.f64.max(std.f64.abs(x - s.x) - half - margin - bottle, 0.0)
+    let deep = std.f64.max(std.f64.abs(z - s.z) - half - margin - bottle, 0.0)
+    let high = std.f64.max(std.f64.max(y - margin - (s.y + 2.0 * bottle), s.y - (y + height + margin)), 0.0)
+    if std.f64.abs(x - s.x) >= SPLASH_REACH + half + bottle || std.f64.abs(z - s.z) >= SPLASH_REACH + half + bottle { return .None }
+    if y >= s.y + 2.0 * bottle + 2.0 || y + height <= s.y - 2.0 { return .None }
+    let far = wide * wide + deep * deep + high * high
+    if far < SPLASH_REACH * SPLASH_REACH { .Some(far) } else { .None }
+}
+
+fn World.potion_color(w: World, effects: Vec<Effect>) -> i32 {
+    let (red, green, blue, total) = (0i32, 0i32, 0i32, 0i32)
+    for one in effects {
+        let color = w.survival.effect_colors[one.id]
+        let weight = std.num.clamp(one.amplifier, 0, 127) + 1
+        red += weight * ((color >> 16) & 255)
+        green += weight * ((color >> 8) & 255)
+        blue += weight * (color & 255)
+        total += weight
+    }
+    if total == 0 { WATER_COLOR } else { ((red / total) << 16) | ((green / total) << 8) | (blue / total) }
+}
+
+fn Cloud.appear(one: Cloud) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let add = vascular.AddEntity {
+        entity_id: one.entity.to_i32(), uuid: vascular.Uuid { hi: 2, lo: one.entity.to_u64() }, kind: one.type_id, x: one.x, y: one.y, z: one.z,
+        velocity: vascular.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pitch: 0, yaw: 0, head_yaw: 0, data: 0,
+    }
+    add.encode_out_play_add_entity(mut body)
+    body
+}
+
+// shortcut: every cloud has the client's own color, send its particle when it should show the potion's.
+fn Cloud.size(one: Cloud) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
+    vascular.put_var(mut body, one.entity.to_i32())
+    body.push_byte(DATA_RADIUS)
+    put_varint(mut body, TYPE_FLOAT)
+    body.push_u32_be(one.radius.to_bits())
+    body.push_byte(DATA_END)
+    body
+}
+
+/// Water puts out whoever is near, and the fire at and around where it broke.
+fn World.quench(mut w: World, s: Splash) {
+    let at = (s.x.floor().to_i32(), s.y.floor().to_i32(), s.z.floor().to_i32())
+    let beside: [(i32, i32, i32); 6] = [(0, 0, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
+    for d in beside {
+        let (x, y, z) = (at.0 + d.0, at.1 + d.1, at.2 + d.2)
+        let name = w.name_at(x, y, z)
+        if name == "fire" || name == "soul_fire" { w.put_state((x, y, z), 0) }
+    }
+}
+
+/// Bursts what broke this tick and runs the clouds, now that the players are at hand.
+pub fn potions(mut clients: Map<i32, Client>, mut w: World) {
+    for s in std.mem.replace(mut w.splashes, []) { burst(mut clients, mut w, s) }
+    let left: Vec<Cloud> = []
+    for one in move std.mem.replace(mut w.clouds, []) {
+        if tick_cloud(mut clients, mut w, mut one) { left.push(move one) }
+    }
+    w.clouds = move left
+}
+
+fn thrower_name(clients: Map<i32, Client>, entity: i64) -> str {
+    for fd in clients.keys_view() {
+        if clients.get_view(fd) is .Some(one) { if one.conn.entity == entity { return one.conn.name.clone() } }
+    }
+    ""
+}
+
+fn burst(mut clients: Map<i32, Client>, mut w: World, s: Splash) {
+    let effects = carried_effects(mut w, s.potion)
+    let name = thrower_name(clients, s.owner)
+    let water = inventory.potion_of(s.potion) == w.items.menus.recipes.potions.lookup("water")
+    let at = (s.x.floor().to_i32(), s.y.floor().to_i32(), s.z.floor().to_i32())
+    let acts = effects.len() > 0
+    let event = if acts && instant(effects[0].id) { INSTANT_SPLASH_EVENT } else { SPLASH_EVENT }
+    w.level_event(at.0, at.1, at.2, event, w.potion_color(effects), -1)
+    w.sound("entity.splash_potion.break", s.x, s.y, s.z)
+    if water { w.quench(s) }
+    let lingering = w.item_name(s.potion.item) == "lingering_potion"
+    if lingering {
+        if !acts || w.clouds.len() >= MAX_CLOUDS { return }
+        let .Some(type_id) = w.entity_type("area_effect_cloud") else { return }
+        let entity = w.ground.next
+        w.ground.next += 1
+        w.clouds.push(Cloud { entity, type_id, x: s.x, y: s.y, z: s.z, owner: s.owner, potion: s.potion.dup(), age: 0, radius: CLOUD_RADIUS, touched: Map.new() })
+        return
+    }
+    let long = w.potency(s.potion)
+    for fd in fds(clients) {
+        let .Some(one) = clients.remove(fd) else { continue }
+        if one.conn.state == .Play && !one.conn.closing && !one.conn.vitals.dead() {
+            let p = one.conn.pose
+            let tall = if p.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
+            if splash_distance(s, p.x, p.y, p.z, HALF_WIDTH, tall) is .Some(far) {
+                if water { one.conn.vitals.fire = std.num.min(one.conn.vitals.fire, 0) }
+                let near = 1.0 - std.f64.sqrt(far) / SPLASH_REACH
+                let by: Option<Killer> = if name.is_empty() { .None } else { .Some(Killer { entity: s.owner, name: name.clone(), looting: 0, smelts: false }) }
+                dose(mut one.conn, mut w, effects, near, near * long, by)
+            }
+        }
+        clients.insert(fd, move one)
+    }
+    let ids: Vec<i64> = []
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(m) && splash_distance(s, m.x, m.y, m.z, m.width / 2.0, m.height) is .Some(_) { ids.push(id) }
+    }
+    for id in ids {
+        let .Some(m) = w.herd.mobs.remove(id) else { continue }
+        if m.alive() {
+            if splash_distance(s, m.x, m.y, m.z, m.width / 2.0, m.height) is .Some(far) {
+                if water { m.fire = std.num.min(m.fire, 0) }
+                w.dose_mob(mut m, effects, 1.0 - std.f64.sqrt(far) / SPLASH_REACH, s.owner, name)
+            }
+        }
+        w.herd.mobs.insert(id, move m)
+    }
+}
+
+fn Cloud.holds(one: Cloud, x: f64, y: f64, z: f64, height: f64) -> bool {
+    let (dx, dz) = (x - one.x, z - one.z)
+    let r = one.radius.to_f64()
+    dx * dx + dz * dz <= r * r && y < one.y + CLOUD_HEIGHT && y + height > one.y
+}
+
+/// One tick of one cloud. False when it is gone.
+fn tick_cloud(mut clients: Map<i32, Client>, mut w: World, mut one: Cloud) -> bool {
+    one.age += 1
+    if one.age - CLOUD_WAIT >= CLOUD_LIFE { return false }
+    if one.age < CLOUD_WAIT { return true }
+    one.radius -= CLOUD_RADIUS / CLOUD_LIFE.to_i64().to_f64().to_f32()
+    if one.radius < CLOUD_SMALLEST { return false }
+    if one.age % 5 != 0 { return true }
+    let effects = carried_effects(mut w, one.potion)
+    let long = w.potency(one.potion)
+    let name = thrower_name(clients, one.owner)
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        let p = client.conn.pose
+        let there = client.conn.state == .Play && !client.conn.closing && !client.conn.vitals.dead()
+        let entity = client.conn.entity
+        if there && one.radius >= CLOUD_SMALLEST && (one.touched.lookup(entity) ?? 0) <= one.age && one.holds(p.x, p.y, p.z, HEIGHT_STANDING) {
+            one.touched.insert(entity, one.age + CLOUD_AGAIN)
+            let by: Option<Killer> = if name.is_empty() { .None } else { .Some(Killer { entity: one.owner, name: name.clone(), looting: 0, smelts: false }) }
+            dose(mut client.conn, mut w, effects, 0.5, long, by)
+            one.radius -= CLOUD_ON_USE
+        }
+        clients.insert(fd, move client)
+    }
+    let acts = false
+    for e in effects { acts = acts || e.id == INSTANT_HEALTH || e.id == INSTANT_DAMAGE }
+    let ids: Vec<i64> = []
+    if acts {
+        for id in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(id) is .Some(m) && one.holds(m.x, m.y, m.z, m.height) { ids.push(id) }
+        }
+    }
+    for id in ids {
+        let .Some(m) = w.herd.mobs.remove(id) else { continue }
+        if m.alive() && one.radius >= CLOUD_SMALLEST && (one.touched.lookup(id) ?? 0) <= one.age && one.holds(m.x, m.y, m.z, m.height) {
+            one.touched.insert(id, one.age + CLOUD_AGAIN)
+            w.dose_mob(mut m, effects, 0.5, one.owner, name)
+            one.radius -= CLOUD_ON_USE
+        }
+        w.herd.mobs.insert(id, move m)
+    }
+    one.radius >= CLOUD_SMALLEST
+}

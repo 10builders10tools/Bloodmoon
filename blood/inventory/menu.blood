@@ -23,10 +23,10 @@ pub fn Mode.from_wire(n: u64) -> Option<Mode> {
 }
 
 @derive(Copy, Eq)
-pub enum Kind { Player, Crafting, Chest, Furnace, Enchant, Anvil, Grindstone }
+pub enum Kind { Player, Crafting, Chest, Furnace, Brewing, Enchant, Anvil, Grindstone }
 
 @derive(Copy, Eq)
-pub enum SlotKind { Box, Normal, Armor { equip: Equip }, Fuel, Output, Result, Disabled, Single, Lapis, Worn }
+pub enum SlotKind { Box, Normal, Armor { equip: Equip }, Fuel, Output, Result, Disabled, Single, Lapis, Worn, Bottle, Reagent, BrewFuel }
 
 @derive(Copy)
 pub struct Slot { pub at: u64, pub kind: SlotKind }
@@ -139,6 +139,16 @@ pub fn Menu.furnace(cooker: Cooker) -> Menu {
     m
 }
 
+/// Three bottles, what is brewed into them, and the fuel.
+pub fn Menu.brewing() -> Menu {
+    let m = blank(.Brewing, 5)
+    for i in 0..3 { m.add(PLAYER_SIZE + i, .Bottle) }
+    m.add(PLAYER_SIZE + 3, .Reagent)
+    m.add(PLAYER_SIZE + 4, .BrewFuel)
+    m.add_player()
+    m
+}
+
 /// The item and the lapis of an enchanting table.
 pub fn Menu.enchanting() -> Menu {
     let m = blank(.Enchant, 2)
@@ -210,6 +220,9 @@ fn can_insert(kind: SlotKind, s: Stack, items: Items) -> bool {
         .Output => false,
         .Result => false,
         .Single => true,
+        .Bottle => !s.is_empty() && s.item < items.list.len() && items.list[s.item].bottle,
+        .Reagent => !s.is_empty() && s.item < items.list.len() && items.list[s.item].reagent,
+        .BrewFuel => !s.is_empty() && s.item < items.list.len() && items.list[s.item].name == "blaze_powder",
         .Lapis => items.list[s.item].name == "lapis_lazuli",
         // Only what has wear or enchantments to take off.
         .Worn => items.list[s.item].damageable || items.list[s.item].name == "enchanted_book" || enchanted(s),
@@ -224,7 +237,7 @@ fn enchanted(s: Stack) -> bool {
 
 fn max_for(kind: SlotKind, s: Stack, items: Items) -> u64 {
     let max = std.num.min(s.max_size(items), MAX_COUNT)
-    if kind is .Armor { .. } || kind == SlotKind.Single { return std.num.min(max, 1) }
+    if kind is .Armor { .. } || kind == SlotKind.Single || kind == SlotKind.Bottle { return std.num.min(max, 1) }
     if kind == SlotKind.Fuel && !s.is_empty() && s.item < items.list.len() && items.list[s.item].name == "bucket" {
         return 1
     }
@@ -423,6 +436,7 @@ fn Menu.quick_move(mut m: Menu, i: u64, rules: Rules) -> Stack {
             }
         },
         .Furnace => m.furnace_move(i, mut rest, rules),
+        .Brewing => m.brewing_move(i, mut rest, rules),
         .Crafting => m.table_move(i, mut rest, rules),
         .Player => m.player_move(i, mut rest, rules),
         .Enchant => m.enchant_move(i, mut rest, rules),
@@ -447,6 +461,17 @@ fn Menu.furnace_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool
     }
     if i < 30 { return m.insert_item(mut rest, 30, 39, false, rules) }
     m.insert_item(mut rest, 3, 30, false, rules)
+}
+
+fn Menu.brewing_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool {
+    if i < 5 { return m.insert_item(mut rest, 5, 41, true, rules) }
+    if can_insert(.BrewFuel, rest, rules.items) {
+        if m.insert_item(mut rest, 4, 5, false, rules) { return true }
+    }
+    if can_insert(.Reagent, rest, rules.items) { return m.insert_item(mut rest, 3, 4, false, rules) }
+    if can_insert(.Bottle, rest, rules.items) { return m.insert_item(mut rest, 0, 3, false, rules) }
+    if i < 32 { return m.insert_item(mut rest, 32, 41, false, rules) }
+    m.insert_item(mut rest, 5, 32, false, rules)
 }
 
 fn Menu.table_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool {

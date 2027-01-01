@@ -363,13 +363,16 @@ fn motion(entity: i64, speed: (f64, f64, f64)) -> std.bytes.Bytes {
     body
 }
 
-fn Item.content(one: Item, rules: ItemRules) -> std.bytes.Bytes {
+fn Item.content(one: Item, rules: ItemRules) -> std.bytes.Bytes { item_data(one.entity, one.stack, rules) }
+
+/// The stack a dropped item or a thrown potion shows.
+fn item_data(entity: i64, stack: inventory.Stack, rules: ItemRules) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_ENTITY_DATA)
-    vascular.put_var(mut body, one.entity.to_i32())
+    vascular.put_var(mut body, entity.to_i32())
     body.push_byte(DATA_ITEM)
     put_varint(mut body, TYPE_STACK)
-    rules.to_wire(one.stack).put(mut body)
+    rules.to_wire(stack).put(mut body)
     body.push_byte(DATA_END)
     body
 }
@@ -478,6 +481,7 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     w.tick_falling(centers)
     w.tick_hoppers(centers)
     w.tick_furnaces(centers)
+    w.tick_stands(centers)
     w.tick_crafters(centers)
 }
 

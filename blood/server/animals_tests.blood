@@ -93,7 +93,7 @@ test "some thrown eggs hatch" {
     provide { std.sys.Host } {
         let w = survival_world()?
         for _ in 0..200 {
-            let e = Egg { entity: 5, type_id: 0, owner: 1, x: 2.5, y: 1.0, z: 2.5, vx: 0.0, vy: 0.0, vz: 0.0, time: 0, done: false }
+            let e = Egg { entity: 5, type_id: 0, owner: 1, x: 2.5, y: 1.0, z: 2.5, vx: 0.0, vy: 0.0, vz: 0.0, time: 0, done: false, potion: inventory.Stack.empty() }
             w.break_egg(mut e)
         }
         assert babies(w) > 5 && babies(w) == w.herd.mobs.len()
