@@ -17,11 +17,11 @@ const S_JUNGLE_TEMPLE: u64 = 7
 const S_BURIED_TREASURE: u64 = 8
 const S_STRONGHOLD: u64 = 9
 const S_FORTRESS: u64 = 10
-const S_BASTION: u64 = 11
+const S_JIGSAW: u64 = 11
 
 // Vanilla's structure sets that are ported, with how many chunks a piece of one can reach.
-const SETS: [(str, i32); 9] = [("buried_treasures", 0), ("mineshafts", 8), ("shipwrecks", 2), ("ruined_portals", 2), ("igloos", 2),
-    ("desert_pyramids", 2), ("jungle_temples", 2), ("strongholds", 9), ("nether_complexes", 8)]
+const SETS: [(str, i32); 10] = [("buried_treasures", 0), ("mineshafts", 8), ("shipwrecks", 2), ("ruined_portals", 2), ("igloos", 2),
+    ("desert_pyramids", 2), ("jungle_temples", 2), ("villages", 7), ("strongholds", 9), ("nether_complexes", 8)]
 
 struct Choice {
     weight: i32
@@ -29,6 +29,8 @@ struct Choice {
     // By biome index.
     biomes: Vec<bool>
     setups: Vec<PortalSetup> = []
+    // Of `Structures.starts`.
+    jigsaw: u64 = 0
 }
 
 struct StructureSet {
@@ -49,8 +51,11 @@ pub struct Structures {
     sets: Vec<StructureSet> = []
     pub templates: Vec<Template> = []
     template_names: Vec<str> = []
-    // The bastion's template pools, its start pool first.
+    // Jigsaw structures and the template pools they grow from.
+    starts: Vec<JigsawStart> = []
     pools: Vec<Pool> = []
+    pool_names: Vec<str> = []
+    pool_ids: Map<str, u64> = []
 }
 
 /// A box of blocks, both ends included.
@@ -84,7 +89,7 @@ fn biome_tag(dir: str, names: Vec<str>, tag: str, mut out: Vec<bool>, depth: u64
     }
 }
 
-fn Structures.choice(dir: str, names: Vec<str>, nether: bool, name: str, weight: i32) -> Option<Choice> needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+fn Structures.choice(mut s: Structures, dir: str, names: Vec<str>, nether: bool, name: str, weight: i32) -> Option<Choice> needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let text = std.sys.Fs.read_text("$dir/structure/${name.replace("minecraft:", "")}.json")?
     let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
     let type_name = type_of(c)?
@@ -104,19 +109,20 @@ fn Structures.choice(dir: str, names: Vec<str>, nether: bool, name: str, weight:
     else if type_name == "buried_treasure" { S_BURIED_TREASURE }
     else if type_name == "stronghold" { S_STRONGHOLD }
     else if type_name == "fortress" { S_FORTRESS }
-    else if type_name == "jigsaw" && name.ends_with("bastion_remnant") { S_BASTION }
+    else if type_name == "jigsaw" && (name.ends_with("bastion_remnant") || name.contains("village_")) { S_JIGSAW }
     else { return .None }
     // Only these are the Nether's, and it has no others.
-    let mine = kind == S_FORTRESS || kind == S_BASTION
+    let mine = kind == S_FORTRESS || name.ends_with("bastion_remnant")
     for i in 0..setups.len() { mine = mine || setups[i].placement == V_NETHER }
     if mine != nether { return .None }
     let biomes = Vec.filled<bool>(names.len(), false)
     biome_tag(dir, names, need(c, ["biomes"])?.as_str()?, mut biomes, 0)?
-    .Some(Choice { weight, kind, biomes, setups })
+    let jigsaw = if kind == S_JIGSAW { s.jigsaw_kind(c)? } else { 0 }
+    .Some(Choice { weight, kind, biomes, setups, jigsaw })
 }
 
 /// Reads the structure sets that are ported and their templates. `names` are the biome tree's.
-pub fn Structures.load(dir: str, names: Vec<str>, f: Features, seed: Seed) -> Structures needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn Structures.load(dir: str, names: Vec<str>, mut f: Features, seed: Seed) -> Structures needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let out = Structures { seed: Seed { value: seed.value, secret: seed.secret } }
     for (file, reach) in SETS {
         let text = std.sys.Fs.read_text("$dir/structure_set/$file.json")?
@@ -126,7 +132,7 @@ pub fn Structures.load(dir: str, names: Vec<str>, f: Features, seed: Seed) -> St
         let list = need(c, ["structures"])?
         while list.next_elem()? is .Some(entry) {
             let weight = std.num.max(small(entry, "weight", 1000000)?, 0).to_u32().to_i32()
-            if Structures.choice(dir, names, f.realm.nether, need(entry, ["structure"])?.as_str()?, weight)? is .Some(found) { choices.push(move found) }
+            if out.choice(dir, names, f.realm.nether, need(entry, ["structure"])?.as_str()?, weight)? is .Some(found) { choices.push(move found) }
         }
         if choices.is_empty() { continue }
         let rings: Vec<(i32, i32)> = []
@@ -159,7 +165,7 @@ pub fn Structures.load(dir: str, names: Vec<str>, f: Features, seed: Seed) -> St
         out.templates.push(f.palette.template("$dir/../structure", name)?)
         out.template_names.push(name.clone())
     }
-    if f.realm.nether { out.load_jigsaw(f, dir, "bastion/starts")? }
+    out.read_pools(mut f, dir)?
     out
 }
 
@@ -298,8 +304,8 @@ fn Structures.starts_near(s: Structures, r: Router, tree: BiomeTree, at: u64, x:
     out
 }
 
-// The pieces of the structure starting here, none when the biome will not have one.
-fn Structures.start(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, z: i32) -> Vec<Piece> {
+// The structure starting here, without pieces when the biome will not have one.
+fn Structures.start(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, z: i32) -> Layout {
     let left: Vec<u64> = []
     for i in 0..s.sets[at].choices.len() { left.push(i) }
     let pick = s.source("pick", x, z, s.sets[at].salt)
@@ -314,33 +320,75 @@ fn Structures.start(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, 
         }
         let choice = left[n]
         let kind = s.sets[at].choices[choice].kind
-        let pieces = if kind == S_MINESHAFT || kind == S_MESA_MINESHAFT { s.mineshaft_start(r, tree, at, choice, x, z) }
+        if kind == S_JIGSAW {
+            let layout = s.jigsaw_layout(r, tree, at, choice, x, z)
+            if !layout.pieces.is_empty() { return layout }
+        }
+        let pieces = if kind == S_JIGSAW { [] }
+            else if kind == S_MINESHAFT || kind == S_MESA_MINESHAFT { s.mineshaft_start(r, tree, at, choice, x, z) }
             else if kind == S_SHIPWRECK || kind == S_BEACHED_SHIPWRECK { s.shipwreck_start(r, tree, at, choice, x, z) }
             else if kind == S_RUINED_PORTAL { s.portal_start(r, tree, at, choice, x, z) }
             else if kind == S_IGLOO { s.igloo_start(r, tree, at, choice, x, z) }
             else if kind == S_BURIED_TREASURE { s.treasure_start(r, tree, at, choice, x, z) }
             else if kind == S_STRONGHOLD { s.stronghold_start(r, tree, at, choice, x, z) }
-            else if kind == S_BASTION { s.bastion_start(r, tree, at, choice, x, z) }
             else if kind == S_FORTRESS { s.fortress_start(r, tree, at, choice, x, z) }
             else { s.temple_start(r, tree, at, choice, x, z) }
-        if !pieces.is_empty() { return pieces }
-        let _ = left.remove(n) catch { NotFound { .. } => return [] }
+        if !pieces.is_empty() { return Layout { pieces } }
+        let _ = left.remove(n) catch { NotFound { .. } => return Layout {} }
     }
-    []
+    Layout {}
 }
 
-/// Every piece that reaches into a chunk, in the order they are built.
-pub fn Structures.pieces_in(s: Structures, r: Router, tree: BiomeTree, chunk_x: i32, chunk_z: i32) -> Vec<Piece> {
+fn layout_key(at: u64, x: i32, z: i32) -> u64 {
+    (at << 56) | ((x.to_i64().to_u64() & 0xfffffff) << 28) | (z.to_i64().to_u64() & 0xfffffff)
+}
+
+fn Structures.grows(s: Structures, at: u64) -> bool {
+    for i in 0..s.sets[at].choices.len() {
+        if s.sets[at].choices[i].kind == S_JIGSAW { return true }
+    }
+    false
+}
+
+/// Lays out, once, every jigsaw structure near these chunks: many chunks share one.
+pub fn Structures.lay_out(s: Structures, r: Router, tree: BiomeTree, chunks: Vec<(i64, i64)>, mut layouts: Map<u64, Layout>) needs { std.tasks.Tasks } {
+    let wanted: Vec<(u64, i32, i32)> = []
+    let seen: Set<u64> = Set.new()
+    for at in 0..s.sets.len() {
+        if !s.grows(at) { continue }
+        for (cx, cz) in chunks {
+            for (x, z) in s.starts_near(r, tree, at, cx.to_i32(), cz.to_i32()) {
+                let key = layout_key(at, x, z)
+                if !layouts.contains(key) && seen.insert(key) { wanted.push((at, x, z)) }
+            }
+        }
+    }
+    let found = std.tasks.par_map(wanted, { one => s.start(r, tree, one.0, one.1, one.2) })
+    for i in 0..wanted.len() { layouts.insert(layout_key(wanted[i].0, wanted[i].1, wanted[i].2), std.mem.replace(mut found[i], Layout {})) }
+}
+
+/// Every piece that reaches into a chunk, in the order they are built. A start that `lay_out`
+/// has not seen is worked out here.
+pub fn Structures.pieces_in(s: Structures, r: Router, tree: BiomeTree, chunk_x: i32, chunk_z: i32, layouts: Map<u64, Layout>) -> Vec<Piece> {
     let out: Vec<Piece> = []
     let (bx, bz) = (chunk_x * 16, chunk_z * 16)
     for at in 0..s.sets.len() {
         for (x, z) in s.starts_near(r, tree, at, chunk_x, chunk_z) {
-            for piece in s.start(r, tree, at, x, z) {
-                let m = piece.margin
-                let chunk = Bx { x0: bx - m, y0: MIN_Y, z0: bz - m, x1: bx + 15 + m, y1: MIN_Y + HEIGHT - 1, z1: bz + 15 + m }
-                if piece.area.hits(chunk) { out.push(piece.dup()) }
+            let key = layout_key(at, x, z)
+            if layouts.get_view(key) is .Some(found) {
+                reaching(found.pieces, bx, bz, mut out)
+            } else {
+                reaching(s.start(r, tree, at, x, z).pieces, bx, bz, mut out)
             }
         }
     }
     out
+}
+
+fn reaching(pieces: Vec<Piece>, bx: i32, bz: i32, mut out: Vec<Piece>) {
+    for i in 0..pieces.len() {
+        let m = pieces[i].margin
+        let chunk = Bx { x0: bx - m, y0: MIN_Y, z0: bz - m, x1: bx + 15 + m, y1: MIN_Y + HEIGHT - 1, z1: bz + 15 + m }
+        if pieces[i].area.hits(chunk) { out.push(pieces[i].dup()) }
+    }
 }

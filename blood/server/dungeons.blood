@@ -30,6 +30,9 @@ fn held_entity(one: worldgen.Write) -> Option<marrow.Tag> {
         ]
         return .Some(.Compound(cart))
     }
+    // shortcut: a village's villagers, golems and cats only mark their places. When the mobs exist,
+    // return their entity here, as for the chest minecart; chunks made before then have none.
+    if one.holds >= worldgen.HOLDS_VILLAGER { return .None }
     if one.holds == worldgen.HOLDS_CHEST || one.holds >= worldgen.HOLDS_SHIP_MAP {
         let table = if one.holds == worldgen.HOLDS_CHEST { "chests/simple_dungeon" } else { worldgen.HELD_TABLES[(one.holds - worldgen.HOLDS_SHIP_MAP).to_u64()].clone() }
         at.push(field("id", .Str(if one.holds == worldgen.HOLDS_DISPENSER { "minecraft:dispenser" } else { "minecraft:chest" })))

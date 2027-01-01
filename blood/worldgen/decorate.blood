@@ -380,6 +380,8 @@ fn Features.run_feature(f: Features, mut d: Deco, at: u64, top: u64, depth: u64,
         f.spring(mut d, config, x, y, z)
     } else if kind == F_MAGMA {
         f.magma(mut d, config, x, y, z)
+    } else if kind == F_PILE {
+        f.block_pile(mut d, config, x, y, z)
     } else if kind == F_SIMPLE_BLOCK {
         f.simple_block(mut d, config, x, y, z)
     } else if kind == F_COLUMN {
@@ -537,4 +539,25 @@ pub fn Features.decorate(f: Features, chunk_x: i32, chunk_z: i32, around: Vec<Ve
         }
     }
     std.mem.take(mut d.area.writes)
+}
+
+// Vanilla's `BlockPileFeature`: a rough heap two blocks high.
+fn Features.block_pile(f: Features, mut d: Deco, provider: u64, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    if y < f.realm.low + 5 { return }
+    let (rx, rz) = (2 + d.rand.bounded(2), 2 + d.rand.bounded(2))
+    for py in y..=y + 1 {
+        for px in x - rx..=x + rx {
+            for pz in z - rz..=z + rz {
+                let (dx, dz) = (x - px, z - pz)
+                let near = (dx * dx + dz * dz).to_f32() <= d.rand.float() * 10.0 - d.rand.float() * 6.0
+                if !near && d.rand.float() >= 0.031 { continue }
+                if !p.is_air(d.area.get(p, px, py, pz)) { continue }
+                let under = d.area.get(p, px, py - 1, pz)
+                let holds = if p.is(under, "dirt_path") { d.rand.bounded(2) == 0 } else { p.sturdy(under, 1) }
+                if !holds { continue }
+                if f.provide_state(mut d, provider, px, py, pz) is .Some(state) { d.area.set(p, px, py, pz, state) }
+            }
+        }
+    }
 }

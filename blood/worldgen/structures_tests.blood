@@ -15,8 +15,8 @@ test "mineshafts start where the secret says, and build into a chunk" {
         let tree = overworld_tree()?
         let secret: [u8; 32] = [7; 32]
         let f = load_features(tree, 1)?
-        let s = Structures.load(data_dir(), tree.names, f, Seed { value: 1, secret: .Some(secret) })?
-        let plain = Structures.load(data_dir(), tree.names, f, Seed.vanilla(1))?
+        let s = Structures.load(data_dir(), tree.names, mut f, Seed { value: 1, secret: .Some(secret) })?
+        let plain = Structures.load(data_dir(), tree.names, mut f, Seed.vanilla(1))?
         let found = starts(s, 10000)
         // 0.004 of 14400 chunks
         assert found.len() > 25 && found.len() < 100
@@ -24,13 +24,13 @@ test "mineshafts start where the secret says, and build into a chunk" {
         let router = Router.load(data_dir(), "overworld", Seed.vanilla(1))?
         let (built, chests, webs) = (0u64, 0u64, 0u64)
         for at in starts(s, 12) {
-            let pieces = s.start(router, tree, 1, at.0, at.1)
+            let pieces = s.start(router, tree, 1, at.0, at.1).pieces
             if pieces.is_empty() { continue }
             assert pieces[0].kind == P_ROOM && pieces.len() > 3
-            let again = s.start(router, tree, 1, at.0, at.1)
+            let again = s.start(router, tree, 1, at.0, at.1).pieces
             assert again.len() == pieces.len() && again[again.len() - 1].area.x0 == pieces[pieces.len() - 1].area.x0
             // every piece that reaches a chunk is handed to it
-            let reach = s.pieces_in(router, tree, at.0, at.1)
+            let reach = s.pieces_in(router, tree, at.0, at.1, [])
             assert !reach.is_empty()
             let p = f.palette
             let stone = p.state("stone")?
@@ -86,12 +86,12 @@ test "template structures and temples build with their chests" {
     provide { std.sys.Host } {
         let tree = overworld_tree()?
         let f = load_features(tree, 1)?
+        let s = Structures.load(data_dir(), tree.names, mut f, Seed { value: 1, secret: .Some([9; 32]) })?
         let p = f.palette
-        let s = Structures.load(data_dir(), tree.names, f, Seed { value: 1, secret: .Some([9; 32]) })?
         let router = Router.load(data_dir(), "overworld", Seed.vanilla(1))?
         let stone = p.state("stone")?
         for at in 0..s.sets.len() {
-            if at == 1 || !s.sets[at].rings.is_empty() { continue }
+            if at == 1 || !s.sets[at].rings.is_empty() || s.grows(at) { continue }
             let (tries, writes, chests) = (0u64, 0u64, 0u64)
             for x in -2000i32..2000 {
                 if writes > 0 || tries > 3000 { break }
@@ -99,12 +99,12 @@ test "template structures and temples build with their chests" {
                     if writes > 0 || tries > 3000 { break }
                     if !s.starts_at(at, x, z) { continue }
                     tries += 1
-                    let pieces = s.start(router, tree, at, x, z)
+                    let pieces = s.start(router, tree, at, x, z).pieces
                     if pieces.is_empty() { continue }
                     for cx in x - 2..=x + 2 {
                         for cz in z - 2..=z + 2 {
                             let reach: Vec<Piece> = []
-                            for piece in s.pieces_in(router, tree, cx, cz) {
+                            for piece in s.pieces_in(router, tree, cx, cz, []) {
                                 if piece.kind >= P_SHIPWRECK && piece.kind < P_SH_STRAIGHT { reach.push(piece.dup()) }
                             }
                             if reach.is_empty() { continue }
@@ -140,9 +140,9 @@ test "strongholds lie in rings the secret picks, each with one portal room and i
     provide { std.sys.Host } {
         let tree = overworld_tree()?
         let f = load_features(tree, 1)?
+        let s = Structures.load(data_dir(), tree.names, mut f, Seed { value: 1, secret: .Some([9; 32]) })?
+        let other = Structures.load(data_dir(), tree.names, mut f, Seed { value: 1, secret: .Some([8; 32]) })?
         let p = f.palette
-        let s = Structures.load(data_dir(), tree.names, f, Seed { value: 1, secret: .Some([9; 32]) })?
-        let other = Structures.load(data_dir(), tree.names, f, Seed { value: 1, secret: .Some([8; 32]) })?
         let at = s.sets.len() - 1
         assert s.sets[at].rings.len() == 128 && s.sets[at].rings != other.sets[at].rings
         // the first ring holds three, about 88 chunks out at the nearest
@@ -154,7 +154,7 @@ test "strongholds lie in rings the secret picks, each with one portal room and i
         let router = Router.load(data_dir(), "overworld", Seed.vanilla(1))?
         let (x, z) = s.sets[at].rings[0]
         let (sx, sz) = s.ring_chunk(router, tree, at, x, z)
-        let pieces = s.start(router, tree, at, sx, sz)
+        let pieces = s.start(router, tree, at, sx, sz).pieces
         assert pieces.len() > 10 && pieces[0].kind == P_SH_STAIRS
         let rooms = 0u64
         for i in 0..pieces.len() {
@@ -179,7 +179,7 @@ test "strongholds lie in rings the secret picks, each with one portal room and i
         for cx in x0..=x1 {
             for cz in z0..=z1 {
                 let reach: Vec<Piece> = []
-                for piece in s.pieces_in(router, tree, cx, cz) {
+                for piece in s.pieces_in(router, tree, cx, cz, []) {
                     if piece.kind >= P_SH_STRAIGHT { reach.push(piece.dup()) }
                 }
                 if reach.is_empty() { continue }
@@ -208,9 +208,10 @@ test "the Nether has fortresses and ruined portals of blackstone, the overworld 
         let seed = Seed { value: 1, secret: .Some([7; 32]) }
         let realm = Realm.load(data_dir(), "nether")?
         let f = Features.load_in(realm, data_dir(), assets_dir(), tree, seed)?
-        let s = Structures.load(data_dir(), tree.names, f, seed)?
+        let s = Structures.load(data_dir(), tree.names, mut f, seed)?
         assert s.sets.len() == 2
-        let over = Structures.load(data_dir(), tree.names, load_features(overworld_tree()?, 1)?, seed)?
+        let g = load_features(overworld_tree()?, 1)?
+        let over = Structures.load(data_dir(), tree.names, mut g, seed)?
         for i in 0..over.sets.len() {
             for k in 0..over.sets[i].choices.len() { assert over.sets[i].choices[k].kind != S_FORTRESS }
         }
@@ -266,7 +267,7 @@ test "the Nether has fortresses and ruined portals of blackstone, the overworld 
         for x in -40i32..40 {
             for z in -40i32..40 {
                 if seen >= 3 || !s.starts_at(at, x, z) { continue }
-                let portal = s.start(router, tree, at, x, z)
+                let portal = s.start(router, tree, at, x, z).pieces
                 if portal.is_empty() { continue }
                 seen += 1
                 assert portal[0].oy >= 15 && portal[0].oy <= 100
@@ -291,13 +292,13 @@ test "bastions grow from their jigsaws, with loot and degraded walls" {
         let tree = BiomeTree.load(data_dir(), "${assets_dir()}/multi_noise_biome_tree.json", "nether")?
         let seed = Seed { value: 1, secret: .Some([7; 32]) }
         let f = Features.load_in(Realm.load(data_dir(), "nether")?, data_dir(), assets_dir(), tree, seed)?
-        let s = Structures.load(data_dir(), tree.names, f, seed)?
+        let s = Structures.load(data_dir(), tree.names, mut f, seed)?
         let router = Router.load(data_dir(), "nether", seed)?
         let p = f.palette
         let at = 0u64
         while at < s.sets.len() && s.sets[at].choices.len() != 2 { at += 1 }
         let choice = 0u64
-        while s.sets[at].choices[choice].kind != S_BASTION { choice += 1 }
+        while s.sets[at].choices[choice].kind != S_JIGSAW { choice += 1 }
         let around: Vec<Vec<u16>> = []
         let biomes: Vec<Vec<u8>> = []
         for _ in 0..9 {
@@ -307,12 +308,12 @@ test "bastions grow from their jigsaws, with loot and degraded walls" {
         let (seen, most, chests, cracked) = (0u64, 0u64, 0u64, 0u64)
         for x in 0i32..40 {
             if seen >= 8 { break }
-            let pieces = s.bastion_start(router, tree, at, choice, x * 40, 7)
+            let pieces = s.jigsaw_layout(router, tree, at, choice, x * 40, 7).pieces
             if pieces.is_empty() { continue }
             seen += 1
             most = std.num.max(most, pieces.len())
             assert pieces[0].area.y0 == 32
-            assert s.bastion_start(router, tree, at, choice, x * 40, 7).len() == pieces.len()
+            assert s.jigsaw_layout(router, tree, at, choice, x * 40, 7).pieces.len() == pieces.len()
             let here: Vec<Bx> = []
             for i in 0..pieces.len() { here.push(pieces[i].area.dup()) }
             for cx in (pieces[0].area.x0 >> 4) - 6..(pieces[0].area.x0 >> 4) + 7 {
@@ -333,4 +334,82 @@ test "bastions grow from their jigsaws, with loot and degraded walls" {
         }
         assert seen >= 4 && most > 20 && chests > 0 && cracked > 0
     }
+}
+
+test "villages of every biome grow streets, houses, loot and places for their people" {
+    provide { std.sys.Host } {
+        let tree = overworld_tree()?
+        let seed = Seed { value: 1, secret: .Some([9; 32]) }
+        let f = load_features(tree, 1)?
+        let s = Structures.load(data_dir(), tree.names, mut f, seed) catch {
+            DataError { what } => { dbg(what)
+                Structures.load(data_dir(), tree.names, mut f, seed)? }
+            _ => ?,
+        }
+        let router = Router.load(data_dir(), "overworld", seed)?
+        let p = f.palette
+        let at = 0u64
+        while s.sets[at].choices.len() != 5 { at += 1 }
+        let around: Vec<Vec<u16>> = []
+        let biomes: Vec<Vec<u8>> = []
+        for _ in 0..9 {
+            let ground = Vec.filled<u16>(98304, p.air)
+            let stone = p.state("stone")?
+            for column in 0..256u64 {
+                for y in 0..128u64 { ground[column * 384 + y] = stone }
+            }
+            around.push(move ground)
+            biomes.push(Vec.filled<u8>(1536, 0))
+        }
+        let seen: Set<str> = Set.new()
+        let (built, beds, bells, chests, people, streets) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+        for (x, z) in starts_of(s, at, 400) {
+            if seen.len() == 5 { break }
+            let layout = s.start(router, tree, at, x, z)
+            if layout.pieces.is_empty() { continue }
+            let name = s.template_names[layout.pieces[0].template].clone()
+            if !seen.insert(name.split("/")[1].clone()) { continue }
+            built += 1
+            assert layout.pieces.len() > 10 && !layout.rigids.is_empty() && !layout.junctions.is_empty()
+            if built == 1 { assert s.start(router, tree, at, x, z).pieces.len() == layout.pieces.len() }
+            let chunks: Set<u64> = Set.new()
+            for i in 0..layout.pieces.len() {
+                let (cx, cz) = (layout.pieces[i].area.x0 >> 4, layout.pieces[i].area.z0 >> 4)
+                for (nx, nz) in [(cx, cz), (cx + 1, cz), (cx, cz + 1), (cx + 1, cz + 1)] {
+                    if !chunks.insert(chunk_id(nx, nz)) { continue }
+                    let d = Deco { area: Area.new(p, nx, nz, around.clone())?, rand: Rand.new(7), biomes: biomes.clone(), chunk_x: nx, chunk_z: nz }
+                    let here: Vec<Piece> = []
+                    reaching(layout.pieces, nx * 16, nz * 16, mut here)
+                    for piece in here { f.build_piece(mut d, s.templates, piece) }
+                    for write in d.area.writes {
+                        if write.holds >= HOLDS_VILLAGER { people += 1 }
+                        else if write.holds != 0 { chests += 1 }
+                        else if write.x >> 4 == nx && write.z >> 4 == nz {
+                            let block = p.names[p.block[write.state.to_u64()].to_u64()].clone()
+                            if block.ends_with("_bed") { beds += 1 }
+                            if block == "bell" { bells += 1 }
+                            // streets lie on the ground, which here is flat
+                            if block == "dirt_path" && write.y == 63 { streets += 1 }
+                            assert block != "jigsaw" && block != "structure_block" && block != "structure_void"
+                        }
+                    }
+                }
+            }
+        }
+        assert seen.len() == 5 && beds > 0 && bells > 0 && chests > 0 && people > 0 && streets > 0
+    }
+}
+
+fn chunk_id(x: i32, z: i32) -> u64 { (x.to_i64().to_u64() << 32) | (z.to_i64().to_u64() & 0xffffffff) }
+
+// The first chunks where the set `at` starts something.
+fn starts_of(s: Structures, at: u64, most: u64) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = []
+    for x in 0i32..2000 {
+        for z in 0i32..68 {
+            if out.len() >= most { return out }
+            if s.starts_at(at, x, z) { out.push((x, z)) }
+        }
+    }
+    out
 }
