@@ -375,12 +375,18 @@ fn Router.solid_column(r: Router, x: i32, z: i32) -> Vec<bool> {
 }
 
 pub fn Router.fill_chunk(r: Router, chunk_x: i32, chunk_z: i32) -> Vec<u16> {
+    r.fill_shaped(chunk_x, chunk_z, Beard {})
+}
+
+/// `fill_chunk` with the terrain fitted to the structures around.
+pub fn Router.fill_shaped(r: Router, chunk_x: i32, chunk_z: i32, beard: Beard) -> Vec<u16> {
     let t = Terrain { noise: r.noise.state(), surface: r.surface.state() }
     let a = r.aquifer(mut t, chunk_x, chunk_z, r.aquifer_random)
     let tall = (r.realm.top - r.realm.low + 1).to_i64().to_u64()
     let volume = Volume { sx: 16, sy: tall, sz: 16, mx: chunk_x * 16, my: r.realm.low, mz: chunk_z * 16, px: 1, py: 1, pz: 1 }
     let densities = zeros(volume.len())
     r.noise.fill_vec(mut t.noise, r.final_density, volume, mut densities)
+    beard.shape(volume, chunk_x, chunk_z, r.realm.low, mut densities)
 
     // A chunk's columns are `HEIGHT` long; what lies outside the generated world stays air.
     let blocks = Vec.filled<u16>(256 * HEIGHT.to_u64(), AIR)

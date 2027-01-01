@@ -1,0 +1,66 @@
+namespace worldgen
+
+// Vanilla's `Beardifier` for `beard_thin`: the terrain fills in under the rigid pieces of a
+// village and makes way above them.
+
+/// What shapes the terrain of one chunk: rigid pieces with their ground level, and junctions.
+pub struct Beard {
+    rigids: Vec<(Bx, i32)> = []
+    junctions: Vec<(i32, i32, i32)> = []
+}
+
+// How far a piece shapes the land.
+const BEARD_RADIUS: i32 = 12
+
+// `x`, `z` from the piece and `y` from its ground.
+fn beard_value(x: i32, y: i32, z: i32) -> f32 {
+    let up = y.to_f64() + 0.5
+    let flat = (x * x + z * z).to_f64()
+    let far = flat + up * up
+    (-up / std.f64.sqrt(far / 2.0) / 2.0 * std.f64.exp(-far / 16.0)).to_f32()
+}
+
+// Adds to the densities of the chunk, whose first cell is at height `low`, what lies near `x`, `z` of `from`.
+fn Beard.press(b: Beard, volume: Volume, chunk_x: i32, chunk_z: i32, low: i32, from: Bx, ground: i32, strength: f32, mut densities: Vec<f32>) {
+    let reach = BEARD_RADIUS - 1
+    let tall = volume.sy.to_i64().to_i32()
+    for z in std.num.max(from.z0 - reach, chunk_z * 16)..=std.num.min(from.z1 + reach, chunk_z * 16 + 15) {
+        let dz = std.num.max(0, std.num.max(from.z0 - z, z - from.z1))
+        for x in std.num.max(from.x0 - reach, chunk_x * 16)..=std.num.min(from.x1 + reach, chunk_x * 16 + 15) {
+            let dx = std.num.max(0, std.num.max(from.x0 - x, x - from.x1))
+            let column = volume.index((x - chunk_x * 16).to_i64().to_u64(), 0, (z - chunk_z * 16).to_i64().to_u64())
+            for y in std.num.max(ground - BEARD_RADIUS, low)..std.num.min(ground + BEARD_RADIUS, low + tall) {
+                densities[column + (y - low).to_i64().to_u64()] += beard_value(dx, y - ground, dz) * strength
+            }
+        }
+    }
+}
+
+fn Beard.shape(b: Beard, volume: Volume, chunk_x: i32, chunk_z: i32, low: i32, mut densities: Vec<f32>) {
+    for i in 0..b.rigids.len() {
+        b.press(volume, chunk_x, chunk_z, low, b.rigids[i].0, b.rigids[i].0.y0 + b.rigids[i].1, 0.8, mut densities)
+    }
+    for (x, y, z) in b.junctions {
+        b.press(volume, chunk_x, chunk_z, low, Bx { x0: x, y0: y, z0: z, x1: x, y1: y, z1: z }, y, 0.4, mut densities)
+    }
+}
+
+/// The shaping of a chunk by the starts `lay_out` found around it.
+pub fn Structures.beard(s: Structures, r: Router, tree: BiomeTree, chunk_x: i32, chunk_z: i32, layouts: Map<u64, Layout>) -> Beard {
+    let out = Beard {}
+    let (x0, z0) = (chunk_x * 16 - BEARD_RADIUS, chunk_z * 16 - BEARD_RADIUS)
+    let near = Bx { x0, y0: -10000, z0, x1: x0 + 15 + 2 * BEARD_RADIUS, y1: 10000, z1: z0 + 15 + 2 * BEARD_RADIUS }
+    for at in 0..s.sets.len() {
+        if !s.grows(at) { continue }
+        for (x, z) in s.starts_near(r, tree, at, chunk_x, chunk_z) {
+            let .Some(found) = layouts.get_view(layout_key(at, x, z)) else { continue }
+            for i in 0..found.rigids.len() {
+                if found.rigids[i].0.hits(near) { out.rigids.push((found.rigids[i].0.dup(), found.rigids[i].1)) }
+            }
+            for (jx, jy, jz) in found.junctions {
+                if jx > near.x0 && jx < near.x1 && jz > near.z0 && jz < near.z1 { out.junctions.push((jx, jy, jz)) }
+            }
+        }
+    }
+    out
+}

@@ -66,6 +66,8 @@ struct JigsawStart {
     // The height counts from the surface.
     projected: bool
     expands: bool
+    // `beard_thin`, the only adaptation of the structures that are read.
+    beard: bool
 }
 
 /// One start: its pieces and what the terrain under it is shaped by.
@@ -284,6 +286,7 @@ fn Structures.jigsaw_kind(mut s: Structures, c: std.json.Cursor) -> u64 fails { 
         y: small(need(c, ["start_height"])?, "absolute", 320)?,
         projected: field(c, ["project_start_to_heightmap"])? is .Some(_),
         expands: need(c, ["use_expansion_hack"])?.as_bool()?,
+        beard: field(c, ["terrain_adaptation"])? is .Some(v) && v.as_str()? == "beard_thin",
     })
     s.starts.len() - 1
 }
@@ -440,9 +443,11 @@ fn Structures.jigsaw_layout(s: Structures, r: Router, tree: BiomeTree, at: u64, 
         let next = a.waiting.remove(best) catch { NotFound { .. } => break }
         s.grow_from(r, kind, mut a, mut random, next.piece, next.space, next.depth)
     }
-    let out = Layout { junctions: std.mem.replace(mut a.junctions, []) }
+    let beard = s.starts[kind].beard
+    let out = Layout {}
+    if beard { out.junctions = std.mem.replace(mut a.junctions, []) }
     for i in 0..a.pieces.len() {
-        if s.templates[a.pieces[i].template].rigid { out.rigids.push((a.pieces[i].area.dup(), a.grounds[i])) }
+        if beard && s.templates[a.pieces[i].template].rigid { out.rigids.push((a.pieces[i].area.dup(), a.grounds[i])) }
         out.pieces.push(a.pieces[i].dup())
     }
     out

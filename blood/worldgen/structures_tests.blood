@@ -400,6 +400,29 @@ test "villages of every biome grow streets, houses, loot and places for their pe
     }
 }
 
+test "the land under a village is filled in and cleared above" {
+    provide { std.sys.Host } {
+        let router = Router.load(data_dir(), "overworld", Seed.vanilla(1))?
+        let beard = Beard {}
+        // a chunk on dry land
+        let cx = 0i32
+        while router.heights(cx * 16 + 8, 8, 1, 1)[0] < 70 { cx += 10 }
+        let ground = router.heights(cx * 16 + 8, 8, 1, 1)[0]
+        // a floor standing over the land, and one dug into it
+        for (floor, filled) in [(ground + 4, true), (ground - 4, false)] {
+            beard.rigids.clear()
+            beard.rigids.push((Bx { x0: cx * 16, y0: floor, z0: 0, x1: cx * 16 + 15, y1: floor + 5, z1: 15 }, 1))
+            let plain = router.fill_chunk(cx, 0)
+            let shaped = router.fill_shaped(cx, 0, beard)
+            let column = 136u64 * 384
+            let y = (floor - MIN_Y).to_i64().to_u64()
+            if filled { assert plain[column + y] == 0 && shaped[column + y] != 0 }
+            else { assert plain[column + y + 2] != 0 && shaped[column + y + 2] == 0 }
+            assert router.fill_shaped(cx + 3, 3, beard) == router.fill_chunk(cx + 3, 3)
+        }
+    }
+}
+
 fn chunk_id(x: i32, z: i32) -> u64 { (x.to_i64().to_u64() << 32) | (z.to_i64().to_u64() & 0xffffffff) }
 
 // The first chunks where the set `at` starts something.

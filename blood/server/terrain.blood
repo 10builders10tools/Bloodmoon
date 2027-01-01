@@ -270,7 +270,8 @@ fn cells<V: Clone>(m: Map<u64, Vec<V>>, at: (i64, i64)) -> Vec<Vec<V>> {
 /// Terrain with its surface and caves, columns bottom up.
 fn Generator.carve(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
     let (x, z) = (at.0.to_i32(), at.1.to_i32())
-    let columns = g.router.fill_chunk(x, z)
+    let beard = g.structures.beard(g.router, g.tree, x, z, known.layouts)
+    let columns = g.router.fill_shaped(x, z, beard)
     if g.nether { g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns) }
     g.router.build_surface_around(g.surface, cells(known.climates, at), x, z, mut columns)
     if !g.nether { g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns) }
@@ -479,10 +480,13 @@ fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, save
     let lacking = missing_near(around, 1, keys(known.climates))
     let found = std.tasks.par_map(lacking, { at => g.router.fill_biomes(g.tree, at.0.to_i32(), at.1.to_i32()) })
     for i in 0..lacking.len() { known.climates.insert(chunk_key(lacking[i]), std.mem.take(mut found[i])) }
+    // Villages shape the terrain, so they are laid out before it is made.
+    let building: Vec<(i64, i64)> = uncarved.clone()
+    for at in undecorated { building.push(at) }
+    g.structures.lay_out(g.router, g.tree, building, mut known.layouts)
     let so_far = known
     let carved = std.tasks.par_map(uncarved, { at => g.carve(at, so_far) })
     for i in 0..uncarved.len() { known.carved.insert(chunk_key(uncarved[i]), std.mem.take(mut carved[i])) }
-    g.structures.lay_out(g.router, g.tree, undecorated, mut known.layouts)
     let so_far = known
     let writes = std.tasks.par_map(undecorated, { at =>
         // The sizes are always right, which is all it can refuse.
