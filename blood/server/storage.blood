@@ -4,7 +4,6 @@
 namespace server
 
 const NAMESPACE: str = "minecraft:"
-const DIMENSION: str = "dimensions/minecraft/overworld/region"
 const PLAYERS: str = "players/data"
 const GROUND: str = "bloodmoon:ground"
 const REGION_SHIFT: i64 = 5
@@ -13,12 +12,13 @@ const LAST_TRIES: u64 = 5
 
 /// Work for the generator's thread, done in the order it was sent.
 pub enum Job {
-    Make { at: (i64, i64) },
+    Make { dim: u8, at: (i64, i64) },
     Save { batch: Batch },
 }
 
 pub struct SavedChunk {
     at: (i64, i64),
+    dim: u8,
     /// In y, z, x order.
     blocks: Vec<u16>,
     /// Block entities.
@@ -32,9 +32,9 @@ pub struct SavedChunk {
 pub struct SavedPlayer { id: str, data: Vec<u8> }
 
 /// Chunks and players that changed together are saved together, or a crash could double items.
-pub struct Batch { chunks: Vec<SavedChunk>, players: Vec<SavedPlayer>, time: u64, day: u64 }
+pub struct Batch { chunks: Vec<SavedChunk>, players: Vec<SavedPlayer>, time: u64, day: u64, portals: Option<std.bytes.Bytes> }
 
-pub fn Batch.new() -> Batch { Batch { chunks: [], players: [], time: 0, day: 0 } }
+pub fn Batch.new() -> Batch { Batch { chunks: [], players: [], time: 0, day: 0, portals: .None } }
 
 /// Block states by the name and properties they are saved under, such as `chest|facing=north,type=left`.
 pub struct StateNames { names: Vec<str>, ids: Map<str, u16> }
@@ -97,7 +97,9 @@ fn StateNames.from_tag(s: StateNames, tag: marrow.Tag) -> u16 fails { Bad } {
 // something can change them or another program has to read the world.
 fn StateNames.encode(s: StateNames, chunk: SavedChunk) -> Vec<u8> fails { marrow.Error } {
     let sections: Vec<marrow.Section> = []
-    for section in 0..SECTIONS {
+    let first = if chunk.dim == NETHER { NETHER_FIRST_SECTION } else { 0 }
+    let count = if chunk.dim == NETHER { NETHER_SECTIONS } else { SECTIONS }
+    for section in first..first + count {
         let palette: Vec<marrow.Tag> = []
         let known: Map<u16, u16> = Map.new()
         let cells: Vec<u16> = Vec.with_capacity(4096)
@@ -121,7 +123,7 @@ fn StateNames.encode(s: StateNames, chunk: SavedChunk) -> Vec<u8> fails { marrow
     let root: Vec<marrow.Field> = [
         marrow.Field { name: "DataVersion", tag: .Int(marrow.MAX_DATA_VERSION) },
         marrow.Field { name: "xPos", tag: .Int(chunk.at.0.to_i32()) },
-        marrow.Field { name: "yPos", tag: .Int(MIN_Y >> 4) },
+        marrow.Field { name: "yPos", tag: .Int((MIN_Y >> 4) + first.to_i32()) },
         marrow.Field { name: "zPos", tag: .Int(chunk.at.1.to_i32()) },
         marrow.Field { name: "Status", tag: .Str("minecraft:full") },
         marrow.Field { name: "block_entities", tag: .List(chunk.boxes.clone()) },
@@ -132,7 +134,7 @@ fn StateNames.encode(s: StateNames, chunk: SavedChunk) -> Vec<u8> fails { marrow
     marrow.encode_chunk(marrow.Chunk { root, sections })?
 }
 
-fn StateNames.decode(s: StateNames, at: (i64, i64), data: Vec<u8>) -> SavedChunk fails { Bad, marrow.Error } {
+fn StateNames.decode(s: StateNames, dim: u8, at: (i64, i64), data: Vec<u8>) -> SavedChunk fails { Bad, marrow.Error } {
     let chunk = marrow.decode_chunk(data.view_of())?
     let (x, z) = chunk.position()
     if x.to_i64() != at.0 || z.to_i64() != at.1 { fail Bad { why: "it is saved under another position" } }
@@ -141,6 +143,7 @@ fn StateNames.decode(s: StateNames, at: (i64, i64), data: Vec<u8>) -> SavedChunk
     for section in chunk.sections {
         let i = (section.y() - (MIN_Y >> 4)).to_i64()
         if i < 0 || i >= SECTIONS.to_i64() { continue }
+        if dim == NETHER && (i < NETHER_FIRST_SECTION.to_i64() || i >= (NETHER_FIRST_SECTION + NETHER_SECTIONS).to_i64()) { continue }
         let .Some(part) = section.blocks else { fail Bad { why: "a section has no blocks" } }
         let states: Vec<u16> = []
         for tag in part.palette { states.push(s.from_tag(tag)?) }
@@ -148,50 +151,61 @@ fn StateNames.decode(s: StateNames, at: (i64, i64), data: Vec<u8>) -> SavedChunk
         for k in 0..part.cells.len() { blocks[from + k] = states[part.cells[k].to_u64()] }
         seen += 1
     }
-    if seen != SECTIONS { fail Bad { why: "it is not complete" } }
-    SavedChunk { at, blocks, boxes: chunk.list("block_entities"), ticks: all_ticks(chunk), ground: chunk.list(GROUND) }
+    if seen != (if dim == NETHER { NETHER_SECTIONS } else { SECTIONS }) { fail Bad { why: "it is not complete" } }
+    SavedChunk { at, dim, blocks, boxes: chunk.list("block_entities"), ticks: all_ticks(chunk), ground: chunk.list(GROUND) }
 }
 
 pub struct Store {
     dir: str,
-    regions: Map<u64, marrow.Region>,
+    regions: Map<str, marrow.Region>,
     /// What could not be written yet. It is tried again with every save.
-    chunks: Map<u64, SavedChunk>,
+    chunks: Map<str, SavedChunk>,
     players: Map<str, SavedPlayer>,
+    portals: Option<std.bytes.Bytes>,
 }
 
 pub fn Store.new(dir: str) -> Store {
-    Store { dir: dir.clone(), regions: Map.new(), chunks: Map.new(), players: Map.new() }
+    Store { dir: dir.clone(), regions: Map.new(), chunks: Map.new(), players: Map.new(), portals: .None }
 }
 
 fn region_of(at: (i64, i64)) -> (i64, i64) { (at.0 >> REGION_SHIFT, at.1 >> REGION_SHIFT) }
 
-fn region_path(dir: str, r: (i64, i64)) -> str { "$dir/$DIMENSION/r.${r.0}.${r.1}.mca" }
-
-fn Store.region(mut s: Store, r: (i64, i64)) -> marrow.Region needs { std.sys.Fs } fails { std.sys.IoError } {
-    if s.regions.remove(chunk_key(r)) is .Some(open) { return open }
-    marrow.Region.open(region_path(s.dir, r), r.0.to_i32(), r.1.to_i32())?
+fn region_path(dir: str, dim: u8, r: (i64, i64)) -> str {
+    let name = dimension_name(dim)
+    "$dir/dimensions/minecraft/${without_namespace(name)}/region/r.${r.0}.${r.1}.mca"
 }
 
-fn Store.read(mut s: Store, at: (i64, i64), names: StateNames) -> Option<SavedChunk> needs { std.sys.Fs } fails { std.sys.IoError, marrow.Error, Bad } {
+/// What tells a chunk or a region of one dimension from the same place in the other.
+fn region_key(dim: u8, at: (i64, i64)) -> str { "$dim ${at.0} ${at.1}" }
+
+fn Store.region(mut s: Store, dim: u8, r: (i64, i64)) -> marrow.Region needs { std.sys.Fs } fails { std.sys.IoError } {
+    if s.regions.remove(region_key(dim, r)) is .Some(open) { return open }
+    marrow.Region.open(region_path(s.dir, dim, r), r.0.to_i32(), r.1.to_i32())?
+}
+
+fn Store.read(mut s: Store, dim: u8, at: (i64, i64), names: StateNames) -> Option<SavedChunk> needs { std.sys.Fs } fails { std.sys.IoError, marrow.Error, Bad } {
     let r = region_of(at)
-    let file = s.region(r)?
+    let file = s.region(dim, r)?
     let data = file.read(at.0.to_i32(), at.1.to_i32())?
-    s.regions.insert(chunk_key(r), move file)
+    s.regions.insert(region_key(dim, r), move file)
     let .Some(data) = data else { return .None }
-    .Some(names.decode(at, data)?)
+    .Some(names.decode(dim, at, data)?)
 }
 
 /// The saved chunk, `.None` when it is as the generator makes it. A chunk that cannot be read is
 /// made anew, after its region file was copied aside.
 pub fn Store.load(mut s: Store, at: (i64, i64), names: StateNames) -> Option<SavedChunk> needs { std.sys.Fs, std.sys.Stdio } {
-    if s.chunks.get_view(chunk_key(at)) is .Some(c) { return .Some(SavedChunk { at, blocks: c.blocks.clone(), boxes: c.boxes.clone(), ticks: c.ticks.clone(), ground: c.ground.clone() }) }
-    let why = try { return s.read(at, names)? } catch {
+    s.load_in(OVERWORLD, at, names)
+}
+
+pub fn Store.load_in(mut s: Store, dim: u8, at: (i64, i64), names: StateNames) -> Option<SavedChunk> needs { std.sys.Fs, std.sys.Stdio } {
+    if s.chunks.get_view(region_key(dim, at)) is .Some(c) { return .Some(SavedChunk { at, dim, blocks: c.blocks.clone(), boxes: c.boxes.clone(), ticks: c.ticks.clone(), ground: c.ground.clone() }) }
+    let why = try { return s.read(dim, at, names)? } catch {
         std.sys.IoError { path, kind } => "$path: $kind",
         Bad { why } => why,
         _ => "damaged data",
     }
-    let path = region_path(s.dir, region_of(at))
+    let path = region_path(s.dir, dim, region_of(at))
     let copy = "$path.damaged"
     try {
         if !std.sys.Fs.exists(copy)? { let _ = std.sys.Fs.copy_file(path, copy)? }
@@ -202,26 +216,38 @@ pub fn Store.load(mut s: Store, at: (i64, i64), names: StateNames) -> Option<Sav
     .None
 }
 
-fn Store.write_region(mut s: Store, r: (i64, i64), writes: Vec<marrow.ChunkWrite>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, marrow.Error } {
+fn Store.write_region(mut s: Store, dim: u8, r: (i64, i64), writes: Vec<marrow.ChunkWrite>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, marrow.Error } {
     // Not put back after a failure, so the next try opens the file anew.
-    let file = s.region(r)?
+    let file = s.region(dim, r)?
     file.write(writes, .Zlib, true)?
-    s.regions.insert(chunk_key(r), move file)
+    s.regions.insert(region_key(dim, r), move file)
 }
 
 /// Writes a batch and whatever failed before. The journal takes all of it first, so a crash
 /// between two files cannot leave one new and the other old.
 pub fn Store.save(mut s: Store, move batch: Batch, names: StateNames) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let Batch { chunks, players, time, day } = move batch
+    let Batch { chunks, players, time, day, portals } = move batch
+    // Before the chunks: a portal listed too many is dropped when looked for, a missing one is not found.
+    if portals.is_some() { s.portals = move portals }
+    if s.portals is .Some(list) {
+        let kept = try {
+            std.sys.Fs.write_durable("${s.dir}/$PORTALS", list, .Stable)?
+            true
+        } catch { _ => false }
+        if kept { s.portals = .None } else { std.sys.Stdio.eprintln("could not save where the portals are, trying again with the next save") }
+    }
     // Nothing else depends on it, so it stays out of the journal.
     try { write_time(s.dir, time, day)? } catch { _ => std.sys.Stdio.eprintln("could not save the time, trying again with the next save") }
-    for c in move chunks { s.chunks.insert(chunk_key(c.at), move c) }
+    for c in move chunks { s.chunks.insert(region_key(c.dim, c.at), move c) }
     for p in move players { s.players.insert(p.id.clone(), move p) }
     if s.chunks.is_empty() && s.players.is_empty() { return }
-    let journal = Journal { chunks: [], players: [] }
+    let journal = Journal { chunks: [], players: [], nether: [] }
     let failed = try {
         for key in s.chunks.keys_view() {
-            if s.chunks.get_view(key) is .Some(c) { journal.chunks.push(marrow.ChunkWrite { x: c.at.0.to_i32(), z: c.at.1.to_i32(), nbt: names.encode(c)? }) }
+            if s.chunks.get_view(key) is .Some(c) {
+                let one = marrow.ChunkWrite { x: c.at.0.to_i32(), z: c.at.1.to_i32(), nbt: names.encode(c)? }
+                if c.dim == NETHER { journal.nether.push(move one) } else { journal.chunks.push(move one) }
+            }
         }
         for id in s.players.keys_view() {
             if s.players.get_view(id) is .Some(p) { journal.players.push(SavedPlayer { id: p.id.clone(), data: p.data.clone() }) }
@@ -239,24 +265,9 @@ pub fn Store.save(mut s: Store, move batch: Batch, names: StateNames) needs { st
 
 /// Writes what the journal holds to where it belongs, then removes it. Returns what went wrong.
 fn Store.apply(mut s: Store, journal: Journal) -> str needs { std.sys.Fs, std.sys.Clock } {
-    let regions: Map<u64, Vec<marrow.ChunkWrite>> = Map.new()
-    for c in journal.chunks {
-        let r = chunk_key(region_of((c.x.to_i64(), c.z.to_i64())))
-        let list = regions.remove(r) ?? []
-        list.push(marrow.ChunkWrite { x: c.x, z: c.z, nbt: c.nbt.clone() })
-        regions.insert(r, move list)
-    }
-    let failed = ""
-    for key in regions.keys_view() {
-        let .Some(list) = regions.get_view(key) else { continue }
-        try {
-            s.write_region(region_of((list[0].x.to_i64(), list[0].z.to_i64())), list)?
-            for c in list { let _ = s.chunks.remove(chunk_key((c.x.to_i64(), c.z.to_i64()))) }
-        } catch {
-            std.sys.IoError { path, kind } => { failed = "a region file $path: $kind" },
-            _ => { failed = "a region file is damaged" },
-        }
-    }
+    let failed = s.apply_chunks(OVERWORLD, journal.chunks)
+    let other = s.apply_chunks(NETHER, journal.nether)
+    if failed.is_empty() { failed = move other }
     for p in journal.players {
         try {
             write_player(s.dir, p)?
@@ -268,6 +279,28 @@ fn Store.apply(mut s: Store, journal: Journal) -> str needs { std.sys.Fs, std.sy
     if failed.is_empty() {
         // One that stays is written over by the next save, or done once more at the next start.
         std.sys.Fs.remove("${s.dir}/$JOURNAL") ?? ()
+    }
+    failed
+}
+
+fn Store.apply_chunks(mut s: Store, dim: u8, chunks: Vec<marrow.ChunkWrite>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let regions: Map<u64, Vec<marrow.ChunkWrite>> = Map.new()
+    for c in chunks {
+        let r = chunk_key(region_of((c.x.to_i64(), c.z.to_i64())))
+        let list = regions.remove(r) ?? []
+        list.push(marrow.ChunkWrite { x: c.x, z: c.z, nbt: c.nbt.clone() })
+        regions.insert(r, move list)
+    }
+    let failed = ""
+    for key in regions.keys_view() {
+        let .Some(list) = regions.get_view(key) else { continue }
+        try {
+            s.write_region(dim, region_of((list[0].x.to_i64(), list[0].z.to_i64())), list)?
+            for c in list { let _ = s.chunks.remove(region_key(dim, (c.x.to_i64(), c.z.to_i64()))) }
+        } catch {
+            std.sys.IoError { path, kind } => { failed = "a region file $path: $kind" },
+            _ => { failed = "a region file is damaged" },
+        }
     }
     failed
 }
@@ -299,7 +332,7 @@ pub fn recover(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fail
 const JOURNAL: str = "journal"
 
 /// A whole save in one file. Chunks and players are NBT here already.
-struct Journal { chunks: Vec<marrow.ChunkWrite>, players: Vec<SavedPlayer> }
+struct Journal { chunks: Vec<marrow.ChunkWrite>, players: Vec<SavedPlayer>, nether: Vec<marrow.ChunkWrite> }
 
 fn put_block(mut out: std.bytes.Bytes, data: [u8]) {
     out.push_u64_le(data.len())
@@ -335,12 +368,19 @@ fn Journal.encode(j: Journal) -> Vec<u8> {
         put_block(mut out, std.bytes.of_str(p.id).view_of())
         put_block(mut out, p.data.view_of())
     }
+    // after the players, so that a journal from before there was a nether still reads
+    out.push_u64_le(j.nether.len())
+    for c in j.nether {
+        out.push_u64_le(c.x.to_i64().to_u64())
+        out.push_u64_le(c.z.to_i64().to_u64())
+        put_block(mut out, c.nbt.view_of())
+    }
     std.compress.gzip.compress_level(out.view_of(), 1)
 }
 
 fn Journal.decode(file: Vec<u8>) -> Journal fails { Bad, std.Malformed, std.compress.gzip.Error } {
     let data = std.compress.gzip.decompress(file.view_of(), std.u64.MAX)?
-    let out = Journal { chunks: [], players: [] }
+    let out = Journal { chunks: [], players: [], nether: [] }
     let at: u64 = 0
     for _ in 0..take_u64(data.view_of(), mut at)? {
         let x = take_u64(data.view_of(), mut at)?.to_i64().to_i32()
@@ -350,6 +390,13 @@ fn Journal.decode(file: Vec<u8>) -> Journal fails { Bad, std.Malformed, std.comp
     for _ in 0..take_u64(data.view_of(), mut at)? {
         let id = std.text.from_utf8(take_block(data.view_of(), mut at)?)?
         out.players.push(SavedPlayer { id, data: take_block(data.view_of(), mut at)? })
+    }
+    if at < data.len() {
+        for _ in 0..take_u64(data.view_of(), mut at)? {
+            let x = take_u64(data.view_of(), mut at)?.to_i64().to_i32()
+            let z = take_u64(data.view_of(), mut at)?.to_i64().to_i32()
+            out.nether.push(marrow.ChunkWrite { x, z, nbt: take_block(data.view_of(), mut at)? })
+        }
     }
     out
 }
@@ -432,4 +479,29 @@ fn all_ticks(chunk: marrow.Chunk) -> Vec<marrow.Tag> {
     let out = chunk.list("block_ticks")
     for t in chunk.list("fluid_ticks") { out.push(t.clone()) }
     out
+}
+
+const PORTALS: str = "bloodmoon_portals.dat"
+
+/// Nine bytes for every portal block: its dimension and packed position.
+fn portal_list(world: World, nether: World) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for key in world.portals.keys_view() {
+        out.push_byte(OVERWORLD)
+        out.push_u64_be(key)
+    }
+    for key in nether.portals.keys_view() {
+        out.push_byte(NETHER)
+        out.push_u64_be(key)
+    }
+    out
+}
+
+fn read_portals(dir: str, mut world: World, mut nether: World) needs { std.sys.Fs } {
+    let data = try { std.sys.Fs.read("$dir/$PORTALS")? } catch { _ => return }
+    for i in 0..data.len() / 9 {
+        let key: u64 = 0
+        for k in 1..9u64 { key = (key << 8) | data[i * 9 + k].to_u64() }
+        if data[i * 9] == NETHER { nether.portals.insert(key, 1) } else { world.portals.insert(key, 1) }
+    }
 }

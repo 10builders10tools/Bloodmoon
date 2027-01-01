@@ -59,6 +59,7 @@ pub struct Assets {
     /// Registry data, tags and finish configuration, already framed and compressed.
     config: std.bytes.Bytes,
     dimension_type: u64,
+    nether_type: u64,
     /// Registry ids of the biomes by name.
     biomes: Map<str, u64>,
     /// Feet position of a joining player.
@@ -348,7 +349,8 @@ pub fn load_assets(assets: str) -> Assets needs { std.sys.Fs } fails { std.sys.I
 
     let .Some(biomes) = known.lookup("worldgen/biome") else { fail Bad { why: "no biome registry" } }
     let dimension_type = entry_id(known, "dimension_type", "overworld")?
-    Assets { ids, protocol, version, config, dimension_type, biomes, spawn: (0.0, 0.0, 0.0) }
+    let nether_type = entry_id(known, "dimension_type", "the_nether")?
+    Assets { ids, protocol, version, config, dimension_type, nether_type, biomes, spawn: (0.0, 0.0, 0.0) }
 }
 
 fn entry_id(known: Map<str, Map<str, u64>>, registry: str, name: str) -> u64 fails { Bad } {

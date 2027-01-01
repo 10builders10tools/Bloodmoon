@@ -117,6 +117,8 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
         field("Pos", .List(place)),
         field("Rotation", .List(turned)),
         field("abilities", .Compound(abilities)),
+        field("Dimension", .Str(dimension_name(w.dim))),
+        field("PortalCooldown", .Int(c.portal_cool)),
         field("SelectedItemSlot", .Int(c.bag.selected().to_i32())),
         field("Inventory", w.items.item_list(stacks[0..FIRST_ARMOR])),
         field("equipment", .Compound(worn)),
@@ -125,7 +127,7 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
     for f in c.vitals.fields() { root.push(field(f.name, f.tag.clone())) }
     if c.respawn_at is .Some(at) {
         let pos: Vec<i32> = [at.0, at.1, at.2]
-        let respawn: Vec<marrow.Field> = [field("dimension", .Str("minecraft:overworld")), field("pos", .IntArray(pos)), field("forced", .Byte(if c.respawn_forced { 1 } else { 0 }))]
+        let respawn: Vec<marrow.Field> = [field("dimension", .Str(dimension_name(if c.respawn_nether { NETHER } else { OVERWORLD }))), field("pos", .IntArray(pos)), field("forced", .Byte(if c.respawn_forced { 1 } else { 0 }))]
         root.push(field("respawn", .Compound(respawn)))
     }
     // Nothing here is nested or long enough to be refused.
@@ -152,6 +154,7 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
         } else if f.name == "respawn" && f.tag is .Compound(fields) {
             for one in fields {
                 if one.name == "forced" && one.tag is .Byte(b) { c.respawn_forced = b != 0 }
+                if one.name == "dimension" && one.tag is .Str(dim) { c.respawn_nether = dim == dimension_name(NETHER) }
                 if one.name == "pos" && one.tag is .IntArray(p) && p.len() == 3 && inside(p[0].to_f64()) && inside(p[2].to_f64()) {
                     c.respawn_at = .Some((p[0], p[1], p[2]))
                 }
@@ -160,6 +163,9 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
             for one in fields {
                 if one.name == "flying" && one.tag is .Byte(b) { c.flying = b != 0 }
             }
+        } else if f.name == "PortalCooldown" && f.tag is .Int(left) {
+            // or someone who left standing in a portal would be sent back on joining
+            c.portal_cool = std.num.clamp(left, 0, PLAYER_COOLDOWN)
         } else if f.name == "SelectedItemSlot" && f.tag is .Int(slot) {
             if slot >= 0 && slot.to_u64() < HOTBAR_SIZE { c.bag.select(slot.to_u64()) }
         } else if f.name == "Inventory" {
@@ -371,7 +377,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(w.item_tag(w.ground.items[i]))
+        list.push(w.cooled(w.ground.items[i].entity, w.item_tag(w.ground.items[i])))
         ground.insert(chunk, move list)
         w.ground.items[i].kept = true
     }
@@ -380,7 +386,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(w.falling_tag(w.ground.falling[i]))
+        list.push(w.cooled(w.ground.falling[i].entity, w.falling_tag(w.ground.falling[i])))
         ground.insert(chunk, move list)
         w.ground.falling[i].kept = true
     }
@@ -389,7 +395,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(orb_tag(w.ground.orbs[i]))
+        list.push(w.cooled(w.ground.orbs[i].entity, orb_tag(w.ground.orbs[i])))
         ground.insert(chunk, move list)
         w.ground.orbs[i].kept = true
     }
@@ -398,7 +404,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(w.tnt_tag(w.ground.tnt[i]))
+        list.push(w.cooled(w.ground.tnt[i].entity, w.tnt_tag(w.ground.tnt[i])))
         ground.insert(chunk, move list)
         w.ground.tnt[i].kept = true
     }
@@ -407,7 +413,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(w.cart_tag(w.ground.carts[i]))
+        list.push(w.cooled(w.ground.carts[i].entity, w.cart_tag(w.ground.carts[i])))
         ground.insert(chunk, move list)
     }
     w.save_arrows(mut ground)
@@ -423,7 +429,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
     for key in edited {
         let .Some(column) = w.columns.remove(key) else { continue }
         if w.light.blocks(column.at.0.to_i32(), column.at.1.to_i32()) is .Some(blocks) {
-            out.chunks.push(SavedChunk { at: column.at, blocks: blocks.to_owned(), boxes: boxes.remove(key) ?? [], ticks: ticks.get_cloned(key) ?? [], ground: ground.remove(key) ?? [] })
+            out.chunks.push(SavedChunk { at: column.at, dim: w.dim, blocks: blocks.to_owned(), boxes: boxes.remove(key) ?? [], ticks: ticks.get_cloned(key) ?? [], ground: ground.remove(key) ?? [] })
             column.edited = false
         }
         w.columns.insert(key, move column)

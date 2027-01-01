@@ -1,0 +1,105 @@
+namespace server
+
+fn marked(dim: u8, at: (i64, i64), state: u16) -> SavedChunk {
+    let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
+    blocks[(0 - MIN_Y).to_u64() * 256] = state
+    SavedChunk { at, dim, blocks, boxes: [], ticks: [], ground: [] }
+}
+
+test "both dimensions and the players are one save, and a crash before the region files keeps all of it" {
+    let names = StateNames { names: ["air|", "stone|", "netherrack|"], ids: Map.new() }
+    for i in 0..3u16 { names.ids.insert(names.names[i.to_u64()].clone(), i) }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodmoon")?
+        let dir = t.path()
+        let batch = Batch.new()
+        batch.chunks.push(marked(OVERWORLD, (2, 3), 1))
+        batch.chunks.push(marked(NETHER, (2, 3), 2))
+        batch.players.push(SavedPlayer { id: "someone", data: [1u8, 2, 3] })
+        // files where the directories should be, so only the journal gets written
+        std.sys.write_text("${dir}/dimensions", "") ?? ()
+        std.sys.write_text("${dir}/players", "") ?? ()
+        let store = Store.new(dir)
+        store.save(move batch, names)
+        assert store.chunks.len() == 2 && store.load_in(NETHER, (2, 3), names) is .Some(_)
+        std.sys.Fs.remove("${dir}/dimensions") ?? ()
+        std.sys.Fs.remove("${dir}/players") ?? ()
+        recover(dir) catch { _ => assert false }
+        let fresh = Store.new(dir)
+        let first: u64 = (0 - MIN_Y).to_u64() * 256
+        assert fresh.load((2, 3), names) is .Some(above) && above.blocks[first] == 1
+        assert fresh.load_in(NETHER, (2, 3), names) is .Some(below) && below.blocks[first] == 2 && below.blocks.len() == COLUMN_CELLS
+        assert std.sys.Fs.exists("${dir}/dimensions/minecraft/the_nether/region/r.0.0.mca") catch { _ => false }
+        assert std.sys.Fs.exists("${dir}/players/data/someone.dat") catch { _ => false }
+        t.close()?
+    }
+}
+
+test "the nether keeps blocks in its own height and a player's data names it" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        w.dim = NETHER
+        let stone = state_of(w, "stone", [])
+        w.set([solar.Change { x: 0, y: 256, z: 0, state: stone }, solar.Change { x: 0, y: -1, z: 0, state: stone }, solar.Change { x: 0, y: 255, z: 0, state: stone }])
+        assert w.block(0, 256, 0) == .Some(0) && w.block(0, 255, 0) == .Some(stone)
+        let data = w.player_data(Conn.new(1)).data.clone()
+        let doc = marrow.decode(data.view_of())?
+        assert text_field(doc.root, "Dimension") == "minecraft:the_nether"
+    }
+}
+
+test "in the nether water boils away and lava runs fast and far" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        w.dim = NETHER
+        w.pulse.nether = true
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        assert w.pulse.fill(seen, placing.Pos { x: 2, y: 0, z: 2 }, false)
+        w.settle()
+        assert w.block(2, 0, 2) == .Some(0)
+        assert w.pulse.fill(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, placing.Pos { x: 8, y: 0, z: 8 }, true)
+        w.settle()
+        let lava = state_of(w, "lava", [])
+        // 10 ticks a block, six blocks out; overworld lava has not left the first by then
+        for _ in 0..80 {
+            w.pulse.time += 1
+            w.pulse.scheduled_ticks(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
+            w.settle()
+        }
+        assert (w.block(13, 0, 8) ?? 0) > lava && w.block(13, 0, 8) != .Some(0)
+    }
+}
+
+test "an anchor sets the spawn in the nether and blows up elsewhere" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let anchor = state_of(w, "respawn_anchor", [("charges", "1")])
+        put(mut w, (1, 0, 1), anchor)
+        assert w.charges((1, 0, 1)) == .Some(1)
+        let c = survivor()
+        w.dim = NETHER
+        assert use_anchor(mut c, mut w, 0, (1, 0, 1))
+        assert c.respawn_nether && c.respawn_at is .Some(_) && w.blasts.is_empty()
+        w.dim = OVERWORLD
+        assert use_anchor(mut c, mut w, 0, (1, 0, 1))
+        assert w.block(1, 0, 1) == .Some(0) && w.blasts.len() == 1
+    }
+}
+
+test "a respawn at an anchor takes a charge, and an empty one sends the player to the spawn" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let over = meadow()?
+        w.dim = NETHER
+        put(mut w, (1, 0, 1), state_of(w, "respawn_anchor", [("charges", "1")]))
+        let c = survivor()
+        c.respawn_at = .Some((1, 0, 1))
+        c.respawn_nether = true
+        c.vitals.check_bed = true
+        assert !check_anchor(mut c, mut w, mut over)
+        assert w.charges((1, 0, 1)) == .Some(0) && !c.vitals.check_bed
+        c.vitals.check_bed = true
+        assert check_anchor(mut c, mut w, mut over)
+        assert c.respawn_at is .None && !c.respawn_nether
+    }
+}

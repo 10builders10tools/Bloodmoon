@@ -70,6 +70,7 @@ fn keep_newest<V>(mut m: Map<u64, V>, most: u64) {
 /// A generated chunk on its way to the world.
 pub struct Made {
     at: (i64, i64),
+    dim: u8,
     /// In y, z, x order.
     blocks: Vec<u16>,
     /// The packet's block part of each section, and its biome part.
@@ -212,7 +213,8 @@ fn put_heightmap(mut out: std.bytes.Bytes, kind: u64, heights: Vec<u64>) {
 fn heights(blocks: [u16], kinds: Vec<u8>, kind: u8, not: bool) -> Vec<u64> {
     let out: Vec<u64> = Vec.with_capacity(256)
     for column in 0..256u64 {
-        let y = HEIGHT
+        // the nether's are shorter
+        let y = blocks.len() / 256
         while y > 0 {
             let has = (kinds[blocks[(y - 1) * 256 + column].to_u64()] & kind) != 0
             if has != not { break }
@@ -431,7 +433,7 @@ fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view
         put_values(mut part, biomes.view_of()[from..from + 4096], 1, 8)
         climate.push(move part)
     }
-    Made { at, blocks, parts, climate, boxes, ticks, ground, fresh: saved.is_none(), biomes: biome_cells(biomes) }
+    Made { at, dim: if g.nether { NETHER } else { OVERWORLD }, blocks, parts, climate, boxes, ticks, ground, fresh: saved.is_none(), biomes: biome_cells(biomes) }
 }
 
 /// Every chunk within `ring` of one in `around` that `have` lacks, each once.
@@ -506,41 +508,47 @@ fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, save
 
 /// Loads, generates and saves chunks until `jobs` closes and all of them are done. `false` when
 /// something could not be saved.
-pub fn generate(g: Generator, dir: str, names: StateNames, jobs: std.sync.Channel<Job>, made: std.sync.Channel<Made>) -> bool needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn generate(g: Generator, under: Generator, dir: str, names: StateNames, jobs: std.sync.Channel<Job>, made: std.sync.Channel<Made>) -> bool needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let known = Known.new()
+    let known_below = Known.new()
     let store = Store.new(dir)
     let open = true
     while open {
         let first: Option<Job> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
         let next = move first
         let wanted: Vec<(i64, i64)> = []
+        let below: Vec<(i64, i64)> = []
         let batch: Option<Batch> = .None
         open = next.is_some()
         // Chunks are built together up to the next save.
         while next is .Some(_) {
             let .Some(job) = std.mem.replace(mut next, .None) else { break }
             match move job {
-                .Make { at } => wanted.push(at),
+                .Make { dim, at } => if dim == NETHER { below.push(at) } else { wanted.push(at) },
                 .Save { batch: b } => { batch = .Some(b) },
             }
-            if batch.is_none() && wanted.len() < BATCH {
+            if batch.is_none() && wanted.len() + below.len() < BATCH {
                 if jobs.try_recv() is .Ok(more) { next = .Some(more) }
             }
         }
-        if !wanted.is_empty() {
-            let saved: Map<u64, SavedChunk> = Map.new()
-            for at in wanted {
-                if store.load(at, names) is .Some(c) { saved.insert(chunk_key(at), move c) }
-            }
-            let built = g.build(mut known, wanted, saved)
-            while !built.is_empty() {
-                let one = try { built.pop()? } catch { NotFound { .. } => break }
-                let _ = made.try_send(move one)
-            }
-        }
+        if !wanted.is_empty() { g.answer(mut known, mut store, OVERWORLD, wanted, names, made) }
+        if !below.is_empty() { under.answer(mut known_below, mut store, NETHER, below, names, made) }
         if move batch is .Some(b) { store.save(move b, names) }
     }
     store.finish(names)
+}
+
+/// Loads or generates these chunks of one dimension and sends them to the world.
+fn Generator.answer(g: Generator, mut known: Known, mut store: Store, dim: u8, wanted: Vec<(i64, i64)>, names: StateNames, made: std.sync.Channel<Made>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    let saved: Map<u64, SavedChunk> = Map.new()
+    for at in wanted {
+        if store.load_in(dim, at, names) is .Some(c) { saved.insert(chunk_key(at), move c) }
+    }
+    let built = g.build(mut known, wanted, saved)
+    while !built.is_empty() {
+        let one = try { built.pop()? } catch { NotFound { .. } => break }
+        let _ = made.try_send(move one)
+    }
 }
 
 /// Feet position on dry land near the origin, or on the sea without any nearby.
@@ -694,4 +702,22 @@ pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Ma
         std.Malformed { .. } => fail Bad { why: "terrain data is not valid text" }
         _ => ?
     }
+}
+
+/// A second world with its own tables, without sky light, and what makes its land.
+pub fn load_nether_world(assets: str, data_file: str, seed: worldgen.Seed, biomes: Map<str, u64>, dir_world: str) -> (Generator, World) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let game = try {
+        bloodmoon_data.load(data_file)?
+    } catch {
+        bloodmoon_data.Bad { what } => fail Bad { why: "$data_file: $what" }
+        _ => ?
+    }
+    let g = nether_generator(assets, game.data, seed, biomes)?
+    let kinds = state_kinds(game.data)
+    let .Some(light) = solar.Solar.new(light_states(game.data), MIN_Y, SECTIONS, false) else { fail Bad { why: "the light tables are invalid" } }
+    let items = load_items(assets)?
+    let survival = load_survival(assets, game.data, items)?
+    let world = World.new(move light, move kinds, move game.data, move items, dir_world.clone())
+    world.survival = move survival
+    (g, move world)
 }

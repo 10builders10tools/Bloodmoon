@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.40"
+pub const VERSION: str = "0.0.41"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -137,8 +137,8 @@ fn close_fd(fd: i32) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move f)
 }
 
-fn drop_client(mut clients: Map<i32, Client>, mut world: World, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Net, std.sys.Poll } {
-    if clients.remove(fd) is .Some(client) { world.leave(mut client.conn) }
+fn drop_client(mut clients: Map<i32, Client>, mut world: World, mut nether: World, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Net, std.sys.Poll } {
+    if clients.remove(fd) is .Some(client) { leave_world(mut client.conn, mut world, mut nether) }
     std.sys.Poll.deregister(mut poll, fd) ?? ()
     close_fd(fd)
 }
@@ -311,34 +311,112 @@ fn gather(mut clients: Map<i32, Client>, before: Vec<Look>, rules: ItemRules) ->
     out
 }
 
+/// Everything one dimension does in a tick, with the players in it.
+fn tick_world(mut clients: Map<i32, Client>, mut world: World) needs { std.sys.Fs, std.sys.Stdio } {
+    world.wearers = wearers(clients)
+    world.advance(poses(clients))
+    dress(mut clients, mut world)
+    world.tick_items(centers(clients))
+    world.tick_orbs(drawn(clients))
+    let players = poses(clients)
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        if client.conn.state == .Play && !client.conn.closing { act(mut client.conn, mut world, players) }
+        clients.insert(fd, move client)
+    }
+    run_commands(mut clients, mut world)
+    fight(mut clients, mut world)
+    world.spawn_naturally(prey(clients, world))
+    // After the hits, so a mob that dies and what it drops are saved together.
+    world.tick_spawners(prey(clients, world))
+    world.tick_mobs(centers(clients), prey(clients, world))
+    maul(mut clients, mut world)
+    crush(mut clients, mut world)
+    tick_carts(mut clients, mut world, centers(clients))
+    tick_tnt(mut clients, mut world, centers(clients))
+    explosions(mut clients, mut world)
+    world.move_pistons()
+    potions(mut clients, mut world)
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        if client.conn.state == .Play { client.conn.bag.sync(world.boxes, world.items, mut client.conn.outbox, client.conn.compressed) }
+        clients.insert(fd, move client)
+    }
+}
+
+fn centers_in(clients: Map<i32, Client>, dim: u8) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for fd in clients.keys_view() {
+        if clients.get_view(fd) is .Some(client) && client.conn.dim == dim && client.conn.state == .Play && !client.conn.closing {
+            out.push((chunk_of(client.conn.pose.x), chunk_of(client.conn.pose.z)))
+        }
+    }
+    out
+}
+
 /// Lets in who finished logging in. A second login of one account ends the first.
-fn enter(mut clients: Map<i32, Client>, mut world: World, assets: Assets, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
+fn enter(mut clients: Map<i32, Client>, mut world: World, mut nether: World, assets: Assets, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
     for fd in fds(clients) {
         let .Some(client) = clients.remove(fd) else { continue }
         if client.conn.state == .Entering && !client.conn.closing {
             for other in fds(clients) {
                 let .Some(old) = clients.remove(other) else { continue }
                 if old.conn.state == .Play && (old.conn.uuid == client.conn.uuid || old.conn.name == client.conn.name) {
-                    world.leave(mut old.conn)
+                    leave_world(mut old.conn, mut world, mut nether)
                     kick(mut old.conn, assets, "You logged in from another location")
                 }
                 clients.insert(other, move old)
             }
-            world.welcome(mut client.conn, assets, now)
+            client.conn.dim = world.saved_dimension(client.conn.uuid)
+            if client.conn.dim == NETHER {
+                share(mut world, mut nether)
+                nether.welcome(mut client.conn, assets, now)
+                share(mut nether, mut world)
+            } else {
+                world.welcome(mut client.conn, assets, now)
+            }
         }
         clients.insert(fd, move client)
     }
 }
 
-/// Hands everything that changed to the storage thread.
-fn save(clients: Map<i32, Client>, mut world: World, requests: std.sync.Channel<Job>) {
+fn leave_world(mut c: Conn, mut world: World, mut nether: World) {
+    if c.dim == NETHER {
+        share(mut world, mut nether)
+        nether.leave(mut c)
+        share(mut nether, mut world)
+    } else {
+        world.leave(mut c)
+    }
+}
+
+/// Hands everything that changed to the storage thread, both dimensions and the players in one.
+fn save(clients: Map<i32, Client>, mut world: World, mut nether: World, requests: std.sync.Channel<Job>) {
     for fd in clients.keys_view() {
         if clients.get_view(fd) is .Some(client) {
-            if client.conn.state == .Play && !client.conn.left { world.keep(client.conn) }
+            if client.conn.state == .Play && !client.conn.left {
+                if client.conn.dim == NETHER {
+                    share(mut world, mut nether)
+                    nether.keep(client.conn)
+                    share(mut nether, mut world)
+                } else {
+                    world.keep(client.conn)
+                }
+            }
         }
     }
     // Even an empty one lets the storage thread try again what failed.
     let batch = world.take_changes()
+    let below = nether.take_changes()
+    while !below.chunks.is_empty() {
+        let one = try { below.chunks.pop()? } catch { NotFound { .. } => break }
+        batch.chunks.push(move one)
+    }
+    if world.portals_changed || nether.portals_changed {
+        batch.portals = .Some(portal_list(world, nether))
+        world.portals_changed = false
+        nether.portals_changed = false
+    }
     let _ = requests.try_send(Job.Save { batch })
 }
 
@@ -350,6 +428,7 @@ fn serve(
     requests: std.sync.Channel<Job>,
     made: std.sync.Channel<Made>,
     mut world: World,
+    mut nether: World,
     gate: Gate,
     tickets: std.sync.Channel<Ticket>,
     verdicts: std.sync.Channel<Verdict>,
@@ -360,6 +439,7 @@ fn serve(
     let ticks: u64 = 0
     let entities: i64 = 1
     let view = View.new()
+    let nether_view = View.new()
     let crowd: Vec<Look> = []
     // Commands typed into the server's terminal. A closed or redirected input cannot be watched.
     let typed = std.bytes.Bytes.new()
@@ -388,19 +468,14 @@ fn serve(
             hand_over(fd, mut client, assets, tickets)
             let alive = alive && flush(fd, mut client, mut poll)
             clients.insert(fd, move client)
-            if !alive { drop_client(mut clients, mut world, mut poll, fd) }
+            if !alive { drop_client(mut clients, mut world, mut nether, mut poll, fd) }
         }
         let now = std.perf.now_ns()
         if now >= next {
             // Catch up after a slow tick, but not after a long stop.
             next = if now > next + MAX_BEHIND { now + TICK } else { next + TICK }
             ticks += 1
-            world.load(made, now)
-            world.wearers = wearers(clients)
-            world.advance(poses(clients))
-            dress(mut clients, mut world)
-            world.tick_items(centers(clients))
-            world.tick_orbs(drawn(clients))
+            world.load(mut nether, made, now)
             loop {
                 let .Ok(verdict) = verdicts.try_recv() else { break }
                 let Verdict { fd, entity, outcome } = move verdict
@@ -410,52 +485,53 @@ fn serve(
                 clients.insert(fd, move client)
                 continue
             }
-            enter(mut clients, mut world, assets, now)
-            let players = poses(clients)
+            enter(mut clients, mut world, mut nether, assets, now)
+            // the overworld first, then the nether, as vanilla ticks its levels
+            let above = clients_in(mut clients, OVERWORLD)
+            tick_world(mut above, mut world)
+            tick_sleep(mut above, mut world)
+            let below = clients_in(mut clients, NETHER)
+            share(mut world, mut nether)
+            tick_world(mut below, mut nether)
+            share(mut nether, mut world)
+            cross_portals(mut above, mut below, mut world, mut nether, assets)
+            put_back_clients(mut clients, mut above)
+            put_back_clients(mut clients, mut below)
+            // who changed dimension this tick
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
-                if client.conn.state == .Play && !client.conn.closing { act(mut client.conn, mut world, players) }
-                clients.insert(fd, move client)
-            }
-            run_commands(mut clients, mut world)
-            fight(mut clients, mut world)
-            world.spawn_naturally(prey(clients, world))
-            // After the hits, so a mob that dies and what it drops are saved together.
-            world.tick_spawners(prey(clients, world))
-            world.tick_mobs(centers(clients), prey(clients, world))
-            maul(mut clients, mut world)
-            crush(mut clients, mut world)
-            tick_carts(mut clients, mut world, centers(clients))
-            tick_tnt(mut clients, mut world, centers(clients))
-            explosions(mut clients, mut world)
-            world.move_pistons()
-            potions(mut clients, mut world)
-            tick_sleep(mut clients, mut world)
-            for fd in fds(clients) {
-                let .Some(client) = clients.remove(fd) else { continue }
-                if client.conn.state == .Play { client.conn.bag.sync(world.boxes, world.items, mut client.conn.outbox, client.conn.compressed) }
+                if std.mem.replace(mut client.conn.travel, .None) is .Some(dim) { client.conn.dim = dim }
                 clients.insert(fd, move client)
             }
             crowd = gather(mut clients, crowd, world.items)
             let news = world.take_news(mut view)
+            let below_news = nether.take_news(mut nether_view)
             let talk = std.mem.replace(mut world.talk, [])
             for one in talk { log(one.line) }
             let clock: Option<std.bytes.Bytes> = if ticks % TIME_EVERY == 0 { .Some(set_time(world.pulse.time, world.day_time())) } else { .None }
             world.serve(mut view, requests)
+            nether.serve(mut nether_view, requests)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
-                tell(mut client.conn, news)
                 show_crowd(mut client.conn, crowd, world.items)
-                show_items(mut client.conn, world)
-                show_mobs(mut client.conn, world)
+                if client.conn.dim == NETHER {
+                    tell(mut client.conn, below_news)
+                    show_items(mut client.conn, nether)
+                    show_mobs(mut client.conn, nether)
+                } else {
+                    tell(mut client.conn, news)
+                    show_items(mut client.conn, world)
+                    show_mobs(mut client.conn, world)
+                }
                 if client.conn.state == .Play && !client.conn.closing {
                     for one in talk { send(mut client.conn, one.body) }
                     if clock is .Some(body) { send(mut client.conn, body) }
                 }
-                tick(mut client.conn, assets, mut view, now)
+                if client.conn.dim == NETHER { tick(mut client.conn, assets, mut nether_view, now) } else { tick(mut client.conn, assets, mut view, now) }
                 clients.insert(fd, move client)
             }
             world.clear_mob_news()
+            nether.clear_mob_news()
             if gate.public.is_some() { seal_all(mut clients) }
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
@@ -465,10 +541,13 @@ fn serve(
                 let stuck = client.conn.outbox.len() > MAX_OUTBOX ||
                     now - (client.closing_since ?? now) > DRAIN_LIMIT
                 clients.insert(fd, move client)
-                if !alive || done || stuck { drop_client(mut clients, mut world, mut poll, fd) }
+                if !alive || done || stuck { drop_client(mut clients, mut world, mut nether, mut poll, fd) }
             }
-            if world.save_soon || ticks % SAVE_EVERY == 0 { save(clients, mut world, requests) }
-            if ticks % 20 == 0 { world.forget_far(mut view, centers(clients)) }
+            if world.save_soon || ticks % SAVE_EVERY == 0 { save(clients, mut world, mut nether, requests) }
+            if ticks % 20 == 0 {
+                world.forget_far(mut view, centers_in(clients, OVERWORLD))
+                nether.forget_far(mut nether_view, centers_in(clients, NETHER))
+            }
         }
     }
     log("stopping")
@@ -477,9 +556,9 @@ fn serve(
         kick(mut client.conn, assets, "Server closed")
         let _ = flush(fd, mut client, mut poll)
         clients.insert(fd, move client)
-        drop_client(mut clients, mut world, mut poll, fd)
+        drop_client(mut clients, mut world, mut nether, mut poll, fd)
     }
-    save(clients, mut world, requests)
+    save(clients, mut world, mut nether, requests)
 }
 
 pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots, std.tasks.Tasks } fails { std.sys.IoError, Bad, std.Malformed } {
@@ -513,6 +592,11 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
     world.seed = worldgen.Seed { value: seed.value, secret: seed.secret }
     world.spawn_point = read_spawn(args.world) ?? assets.spawn
     world.survival.spawn = world.spawn_point
+    world.survival.dimension_type = assets.dimension_type.to_i64().to_i32()
+    world.survival.nether_type = assets.nether_type.to_i64().to_i32()
+    let (under, nether) = load_nether_world(args.assets, args.data, seed, assets.biomes, args.world)?
+    nether.become_nether(world)
+    read_portals(args.world, mut world, mut nether)
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
     let socket = std.sys.Net.listen(address, std.sys.ListenOptions { reuse_addr: true })?
     let listener_fd = std.os.into_raw(move socket)
@@ -554,8 +638,8 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
         }
         defer std.tasks.Task.join_ok(move askers)
         defer std.sync.Channel.close(tickets)
-        let builder = fork { generate(generator, args.world, names, requests, made) }
-        let served = try serve(assets, listener, mut poll, signals, requests, made, mut world, gate, tickets, verdicts)
+        let builder = fork { generate(generator, under, args.world, names, requests, made) }
+        let served = try serve(assets, listener, mut poll, signals, requests, made, mut world, mut nether, gate, tickets, verdicts)
         std.sync.Channel.close(requests)
         let saved = std.tasks.Task.join_ok(move builder)
         served?

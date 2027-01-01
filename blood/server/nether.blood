@@ -1,0 +1,73 @@
+/// The second dimension. Each is a `World` of its own, and a player is in the one `Conn.dim` says.
+/// Both are saved in one batch, so what crosses over is never on disk twice or not at all.
+namespace server
+
+const OVERWORLD: u8 = 0
+const NETHER: u8 = 1
+/// Worlds are kept 24 sections high from -64. The nether shows and saves the 16 from 0.
+const NETHER_FIRST_SECTION: u64 = 4
+const NETHER_SECTIONS: u64 = 16
+const NETHER_TOP: i32 = 255
+
+fn dimension_name(dim: u8) -> str { if dim == NETHER { "minecraft:the_nether" } else { "minecraft:overworld" } }
+
+/// Moves what the whole server has one of to the world that is about to be ticked.
+fn share(mut from: World, mut to: World) {
+    to.saved = std.mem.replace(mut from.saved, Map.new())
+    to.leaving = std.mem.replace(mut from.leaving, Batch.new())
+    to.ops = std.mem.replace(mut from.ops, Ops.none())
+    let talk = std.mem.replace(mut from.talk, [])
+    to.talk = move talk
+    to.stopping = from.stopping
+    to.save_soon = from.save_soon || to.save_soon
+    from.save_soon = false
+    to.online = from.online
+    to.pulse.day_offset = from.pulse.day_offset
+}
+
+/// The nether's world, over the overworld's settings.
+pub fn World.become_nether(mut w: World, over: World) {
+    w.dim = NETHER
+    w.pulse.nether = true
+    w.pulse.rules.min_y = 0
+    w.pulse.rules.max_y = NETHER_TOP
+    w.survival.mode = over.survival.mode
+    w.survival.spawn = over.spawn_point
+    w.survival.dimension_type = over.survival.dimension_type
+    w.survival.nether_type = over.survival.nether_type
+    w.spawn_point = over.spawn_point
+    w.seed = worldgen.Seed { value: over.seed.value, secret: over.seed.secret }
+    w.pulse.start_at(over.pulse.time)
+}
+
+/// The clients in `dim`, taken out of the rest while their world ticks.
+fn clients_in(mut clients: Map<i32, Client>, dim: u8) -> Map<i32, Client> {
+    let out: Map<i32, Client> = Map.new()
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        if client.conn.dim == dim { out.insert(fd, move client) } else { clients.insert(fd, move client) }
+    }
+    out
+}
+
+fn put_back_clients(mut clients: Map<i32, Client>, mut some: Map<i32, Client>) {
+    for fd in fds(some) {
+        if some.remove(fd) is .Some(client) { clients.insert(fd, move client) }
+    }
+}
+
+/// The dimension a player left in, the overworld for someone new or whose data cannot be read,
+/// which `welcome` then says.
+fn World.saved_dimension(mut w: World, uuid: [u8; 16]) -> u8 needs { std.sys.Fs } {
+    let id = uuid_text(uuid)
+    try {
+        if !w.saved.contains(id) {
+            if read_player(w.dir, id)? is .Some(data) { w.saved.insert(id.clone(), move data) }
+        }
+        let .Some(data) = w.saved.get_view(id) else { return OVERWORLD }
+        let doc = marrow.decode(data.view_of())?
+        if text_field(doc.root, "Dimension") == dimension_name(NETHER) { NETHER } else { OVERWORLD }
+    } catch {
+        _ => OVERWORLD,
+    }
+}

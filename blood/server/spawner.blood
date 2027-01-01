@@ -313,6 +313,8 @@ fn flat_far(at: (i64, i64), p: Prey) -> bool {
 
 /// One tick of natural spawning around the players.
 pub fn World.spawn_naturally(mut w: World, players: Vec<Prey>) {
+    // shortcut: the overworld's rules only, until the nether has its own mobs.
+    if w.dim != OVERWORLD { return }
     if players.is_empty() || w.spawns.is_empty() { return }
     let counted: Set<u64> = Set.new()
     let near: Vec<(i64, i64)> = []
