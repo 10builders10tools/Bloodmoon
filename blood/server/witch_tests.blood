@@ -1,0 +1,46 @@
+namespace server
+
+fn a_witch(mut w: World) -> Mob fails { Bad } {
+    let id = w.spawn_mob(.Witch, 0.5, 0.0, 0.5) ?? -1
+    let .Some(m) = w.herd.mobs.remove(id) else { fail Bad { why: "no witch" } }
+    m
+}
+
+test "a witch throws what its target lacks" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = a_witch(mut w)?
+        let thrown: Vec<str> = []
+        let targets: Vec<(f64, f32, u8)> = [(9.5, 20.0, 0), (5.5, 20.0, 0), (5.5, 20.0, 2), (2.5, 4.0, 0)]
+        for (x, health, ails) in targets {
+            w.throw_at(mut m, Prey { entity: 1, x, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true, tempts: 0, health, ails, guard: .None })
+            let potion = inventory.potion_of(w.herd.eggs[w.herd.eggs.len() - 1].potion)
+            for name in ["slowness", "poison", "harming", "weakness"] {
+                if potion == w.items.menus.recipes.potions.lookup(name) { thrown.push(name.clone()) }
+            }
+        }
+        assert thrown.len() == 4 && thrown[0] == "slowness" && thrown[1] == "poison" && thrown[2] == "harming"
+        assert thrown[3] == "harming" || thrown[3] == "weakness"
+        assert w.herd.eggs[0].by_mob && w.herd.eggs[0].vx > 0.5
+    }
+}
+
+test "a hurt witch drinks healing, standing, and magic barely touches it" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = a_witch(mut w)?
+        let _ = m.hurt_by(mut w, .Magic, 20.0, .None)
+        assert m.health == 23.0
+        m.health = 10.0
+        for _ in 0..500 { if m.drink.is_empty() { w.tick_witch(mut m, []) } }
+        assert !m.drink.is_empty() && m.walking_speed() == 0.0
+        for _ in 0..33 { w.tick_witch(mut m, []) }
+        assert m.drink.is_empty() && m.health == 14.0
+    }
+}
+
+test "a death by a thrown potion names the thrower" {
+    let text = death_text("Ann", .Magic, 0.0, "entity.minecraft.witch")
+    assert text.translate == "death.attack.indirectMagic" && text.with.len() == 2 && text.with[1].translate == "entity.minecraft.witch"
+    assert death_text("Ann", .Magic, 0.0, "").translate == "death.attack.magic"
+}

@@ -155,16 +155,15 @@ impl Victim for Mob {
     fn ignite(mut v: Mob, ticks: i32) { v.fire = std.num.max(v.fire, ticks) }
     fn block(mut v: Mob, mut w: World, x: f64, z: f64, amount: f32, axe: bool) -> bool { false }
     fn afflict(mut v: Mob, mut w: World, weapon: inventory.Stack) {
-        if weapon.is_empty() || v.kind != .Spider { return }
+        if weapon.is_empty() || !v.kind.arthropod() { return }
         let level = w.survival.level(weapon, "bane_of_arthropods")
         // Slowness IV for a second and a half, and up to half a second more for each level past I.
         if level > 0 { v.give(effect(SLOWNESS, 3, 30 + (w.ground.chance() * (10 * (level - 1)).to_f64()).floor().to_i32())) }
     }
     fn weak_to(v: Mob, w: World, weapon: inventory.Stack) -> f32 {
         if weapon.is_empty() { return 0.0 }
-        // The undead and arthropods among the mobs there are.
-        let level = if v.kind == .Zombie || v.kind == .Skeleton { w.survival.level(weapon, "smite") }
-            else if v.kind == .Spider { w.survival.level(weapon, "bane_of_arthropods") }
+        let level = if v.kind.undead() { w.survival.level(weapon, "smite") }
+            else if v.kind.arthropod() { w.survival.level(weapon, "bane_of_arthropods") }
             else { 0u64 }
         2.5 * level.to_f64().to_f32()
     }

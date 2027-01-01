@@ -214,7 +214,7 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
         let path = "$datapack/loot_table/blocks/${block.name}.json"
         if std.sys.Fs.exists(path)? { out.loot.insert(block.name.clone(), read_file(path)?) }
     }
-    for mob in ["pig", "cow", "sheep", "chicken", "zombie", "skeleton", "spider", "creeper"] {
+    for mob in ["pig", "cow", "sheep", "chicken", "zombie", "skeleton", "spider", "creeper", "enderman", "slime", "witch"] {
         out.loot.insert("entities/$mob", read_file("$datapack/loot_table/entities/$mob.json")?)
     }
     for color in WOOL { out.loot.insert("entities/sheep/$color", read_file("$datapack/loot_table/entities/sheep/$color.json")?) }
@@ -343,6 +343,9 @@ fn Rolls.is_so(r: Rolls, node: std.json.DocNode) -> bool {
         } else if who == "this" && f.key_str() == "minecraft:type_specific/sheep" {
             // None are shorn yet.
             if f.value.get("sheared") is .Some(b) { if b.as_bool() ?? true { return false } }
+        } else if who == "this" && f.key_str() == "minecraft:type_specific/cube_mob" {
+            // Only the smallest are asked for their loot.
+            if float_at(f.value, "size", 0.0) != 1.0 { return false }
         } else {
             return false
         }

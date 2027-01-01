@@ -1,0 +1,70 @@
+namespace server
+
+/// Stone under the feet all around, so that there is somewhere to teleport to.
+fn floored(mut w: World) {
+    for x in -40..40i32 { for z in -40..40i32 { put(mut w, (x, -1, z), state_of(w, "stone", [])) } }
+}
+
+fn one_of(mut w: World, id: i64) -> Mob fails { Bad } {
+    let .Some(m) = w.herd.mobs.remove(id) else { fail Bad { why: "no mob" } }
+    m
+}
+
+test "an enderman goes after one who looks at it, not one who looks away" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        floored(mut w)
+        let m = one_of(mut w, w.spawn_mob(.Enderman, 0.5, 0.0, 0.5) ?? -1)?
+        // from 8 blocks east, facing west and up at its head
+        let away: Vec<Prey> = [Prey { entity: 1, x: 8.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true, tempts: 0, yaw: -90.0, pitch: 0.0, guard: .None }]
+        let at: Vec<Prey> = [Prey { entity: 1, x: 8.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true, tempts: 0, yaw: 90.0, pitch: -6.6, guard: .None }]
+        for _ in 0..10 { w.stare(mut m, away) }
+        assert m.brain.target == -1 && !m.stared
+        for _ in 0..5 { w.stare(mut m, at) }
+        assert m.brain.target == 1 && m.stared && w.stared_down(m, at)
+        assert m.walking_speed() > 0.44
+        let hidden: Vec<Prey> = [Prey { entity: 1, x: 8.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true, tempts: 0, yaw: 90.0, pitch: -6.6, disguised: true, guard: .None }]
+        assert !w.stared_down(m, hidden)
+    }
+}
+
+test "an enderman keeps its block over a save, and leaves it once when it dies" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        floored(mut w)
+        let m = one_of(mut w, w.spawn_mob(.Enderman, 0.5, 0.0, 0.5) ?? -1)?
+        put(mut w, (1, 0, 0), state_of(w, "gravel", []))
+        for _ in 0..500 { if m.carried == 0 { w.take_block(mut m) } }
+        assert m.carried == state_of(w, "gravel", []) && (w.block(1, 0, 0) ?? 1) == 0
+        let .Compound(fields) = m.tag(w.names) else { fail Bad { why: "no tag" } }
+        w.fill_mob((0, 0), fields)
+        let found = false
+        for key in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(key) is .Some(back) { found = back.carried == m.carried }
+        }
+        assert found
+        let _ = m.hurt_by(mut w, .Kill, 100.0, .None)
+        assert !m.alive() && m.carried == 0
+        let gravel = 0i32
+        for one in w.ground.items { if w.item_name(one.stack.item) == "gravel" { gravel += 1 } }
+        assert gravel == 1
+    }
+}
+
+test "water hurts an enderman, and it teleports onto solid ground" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        floored(mut w)
+        let m = one_of(mut w, w.spawn_mob(.Enderman, 0.5, 0.0, 0.5) ?? -1)?
+        put(mut w, (0, 0, 0), state_of(w, "water", []))
+        for _ in 0..40 {
+            if m.x == 0.5 {
+                m.cooldown = 0
+                w.tick_enderman(mut m, [])
+            }
+        }
+        assert m.health < 40.0
+        assert std.f64.abs(m.x - 0.5) > 0.1 || std.f64.abs(m.z - 0.5) > 0.1
+        assert m.y == 0.0
+    }
+}

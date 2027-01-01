@@ -70,11 +70,13 @@ fn dose(mut c: Conn, mut w: World, effects: Vec<Effect>, near: f64, long: f64, b
 
 /// A dose for a mob: healing and harming are the other way round for the undead.
 fn World.dose_mob(mut w: World, mut m: Mob, effects: Vec<Effect>, near: f64, long: f64, by: i64, name: str) {
-    let undead = m.kind == .Zombie || m.kind == .Skeleton
+    let undead = m.kind.undead()
     for one in effects {
+        // a witch's own potion does not hurt it
+        if one.id == INSTANT_DAMAGE && by == m.entity { continue }
         if one.id == INSTANT_HEALTH || one.id == INSTANT_DAMAGE {
             if (one.id == INSTANT_HEALTH) != undead {
-                if m.alive() { m.health = std.f32.min(m.health + instant_amount(4, one.amplifier, near), m.kind.health()) }
+                if m.alive() { m.health = std.f32.min(m.health + instant_amount(4, one.amplifier, near), m.max_health()) }
             } else {
                 let who: Option<Killer> = if name.is_empty() { .None } else { .Some(Killer { entity: by, name: name.clone(), looting: 0, smelts: false }) }
                 let _ = m.hurt_by(mut w, .Magic, instant_amount(6, one.amplifier, near), who)
@@ -183,7 +185,8 @@ pub fn potions(mut clients: Map<i32, Client>, mut w: World) {
     w.clouds = move left
 }
 
-fn thrower_name(clients: Map<i32, Client>, entity: i64) -> str {
+fn thrower_name(clients: Map<i32, Client>, w: World, entity: i64) -> str {
+    if w.herd.mobs.get_view(entity) is .Some(m) { return "entity.minecraft.${m.kind.name()}" }
     for fd in clients.keys_view() {
         if clients.get_view(fd) is .Some(one) { if one.conn.entity == entity { return one.conn.name.clone() } }
     }
@@ -192,7 +195,7 @@ fn thrower_name(clients: Map<i32, Client>, entity: i64) -> str {
 
 fn burst(mut clients: Map<i32, Client>, mut w: World, s: Splash) {
     let effects = carried_effects(mut w, s.potion)
-    let name = thrower_name(clients, s.owner)
+    let name = thrower_name(clients, w, s.owner)
     let water = inventory.potion_of(s.potion) == w.items.menus.recipes.potions.lookup("water")
     let at = (s.x.floor().to_i32(), s.y.floor().to_i32(), s.z.floor().to_i32())
     let acts = effects.len() > 0
@@ -235,11 +238,24 @@ fn burst(mut clients: Map<i32, Client>, mut w: World, s: Splash) {
             if splash_distance(s, m.x, m.y, m.z, m.width / 2.0, m.height) is .Some(far) {
                 if water { m.fire = std.num.min(m.fire, 0) }
                 let near = 1.0 - std.f64.sqrt(far) / SPLASH_REACH
-                w.dose_mob(mut m, effects, near, near * long, s.owner, name)
+                if m.kind == .Enderman { w.splash_enderman(mut m, effects, water, near, long) }
+                else { w.dose_mob(mut m, effects, near, near * long, s.owner, name) }
             }
         }
         w.herd.mobs.insert(id, move m)
     }
+}
+
+/// A thrown potion is not there to hurt it: water does, and it leaves from what would harm.
+fn World.splash_enderman(mut w: World, mut m: Mob, effects: Vec<Effect>, water: bool, near: f64, long: f64) {
+    let harms = water
+    let rest: Vec<Effect> = []
+    for one in effects {
+        if one.id == INSTANT_DAMAGE { harms = true } else { rest.push(one) }
+    }
+    if water { let _ = m.hurt_by(mut w, .Magic, 1.0, .None) }
+    w.dose_mob(mut m, rest, near, near * long, -1, "")
+    if harms && m.alive() { w.escape(mut m) }
 }
 
 fn Cloud.holds(one: Cloud, x: f64, y: f64, z: f64, height: f64) -> bool {
@@ -258,7 +274,7 @@ fn tick_cloud(mut clients: Map<i32, Client>, mut w: World, mut one: Cloud) -> bo
     if one.age % 5 != 0 { return true }
     let effects = carried_effects(mut w, one.potion)
     let long = w.potency(one.potion)
-    let name = thrower_name(clients, one.owner)
+    let name = thrower_name(clients, w, one.owner)
     for fd in fds(clients) {
         let .Some(client) = clients.remove(fd) else { continue }
         let p = client.conn.pose
