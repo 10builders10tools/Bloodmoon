@@ -162,7 +162,7 @@ pub fn Structures.load(dir: str, names: Vec<str>, mut f: Features, seed: Seed) -
         })
     }
     for name in template_names() {
-        out.templates.push(f.palette.template("$dir/../structure", name)?)
+        out.templates.push(f.palette.template("$dir/../structure", name, MAX_TEMPLATE_SIDE)?)
         out.template_names.push(name.clone())
     }
     out.read_pools(mut f, dir)?

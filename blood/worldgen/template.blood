@@ -7,7 +7,8 @@ const TEMPLATE_AIR: u8 = 1
 // A structure block: never placed, it may mark where loot goes.
 const TEMPLATE_MARKER: u8 = 2
 
-// As far as the chunks searched around a start reach. No template of the jar is longer.
+// For a placed template, as far as the chunks searched around its start reach. A jigsaw's pieces
+// are kept within its own reach, which is their limit instead.
 const MAX_TEMPLATE_SIDE: i32 = 32
 
 @derive(Copy)
@@ -72,13 +73,13 @@ fn int_field(fields: Vec<marrow.Field>, name: str) -> i32 {
     0
 }
 
-fn triple(fields: Vec<marrow.Field>, name: str) -> (i32, i32, i32) fails { DataError } {
+fn triple(fields: Vec<marrow.Field>, name: str, most: i32) -> (i32, i32, i32) fails { DataError } {
     let list = list_of(fields, name)?
     if list.len() != 3 { fail bad("template: $name has no three numbers") }
     let out: [i32; 3] = [0, 0, 0]
     for i in 0..3u64 {
         let .Int(v) = list[i] else { fail bad("template: $name has no three numbers") }
-        if v < 0 || v > MAX_TEMPLATE_SIDE { fail bad("template too large") }
+        if v < 0 || v > most { fail bad("template too large") }
         out[i] = v
     }
     (out[0], out[1], out[2])
@@ -115,12 +116,12 @@ fn resident(id: str) -> u8 {
 }
 
 /// Reads `structure/<name>.nbt` of the data pack.
-fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys.Fs } fails { DataError, std.sys.IoError } {
+fn Palette.template(p: Palette, dir: str, name: str, most: i32) -> Template needs { std.sys.Fs } fails { DataError, std.sys.IoError } {
     let bytes = std.sys.Fs.read("$dir/$name.nbt")?
     let doc = try {
         marrow.decode(marrow.decompress(.Gzip, bytes)?)?
     } catch { _ => fail bad("$name.nbt cannot be read") }
-    let size = triple(doc.root, "size")?
+    let size = triple(doc.root, "size", most)?
     if size.0 == 0 || size.1 == 0 || size.2 == 0 { fail bad("$name.nbt is empty") }
     let palettes: Vec<TemplatePalette> = []
     if marrow.find_field(doc.root, "palettes") is .Some(_) {
@@ -138,7 +139,7 @@ fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys
     let jigsaws: Vec<Jigsaw> = []
     for entry in list_of(doc.root, "blocks")? {
         let fields = fields_of(entry.clone())?
-        let (x, y, z) = triple(fields, "pos")?
+        let (x, y, z) = triple(fields, "pos", most)?
         let .Int(index) = tag_of(fields, "state")? else { fail bad("template: state is not a number") }
         let state = index.to_i64().to_u64()
         if palettes.is_empty() || state >= palettes[0].states.len() { fail bad("template: state out of range") }
@@ -190,7 +191,7 @@ fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys
             let at: [i32; 3] = [0, 0, 0]
             for i in 0..3u64 {
                 let .Int(v) = place[i] else { fail bad("template: an entity without a place") }
-                at[i] = std.num.clamp(v, -MAX_TEMPLATE_SIDE, MAX_TEMPLATE_SIDE)
+                at[i] = std.num.clamp(v, -most, most)
             }
             let (x, y, z) = (at[0], at[1], at[2])
             residents.push((x, y, z, code))

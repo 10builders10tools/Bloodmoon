@@ -172,6 +172,13 @@ fn Structures.processors(mut s: Structures, mut f: Features, dir: str, name: str
     }
 }
 
+// The farthest any jigsaw structure reaches from its start.
+fn Structures.longest(s: Structures) -> i32 {
+    let out: i32 = 0
+    for i in 0..s.starts.len() { out = std.num.max(out, s.starts[i].reach) }
+    out
+}
+
 // The pool of that name, to be read by `read_pools`.
 fn Structures.pool_named(mut s: Structures, name: str) -> u64 {
     let key = name.replace("minecraft:", "")
@@ -220,7 +227,7 @@ fn Structures.element(mut s: Structures, mut f: Features, dir: str, element: std
     let list = if processors.kind()? is .Str { processors.as_str()?.replace("minecraft:", "") } else { "" }
     let key = "$location $list $kind $rigid"
     if loaded.lookup(key.clone()) is .Some(found) { return found }
-    let template = f.palette.template("$dir/../structure", location)?
+    let template = f.palette.template("$dir/../structure", location, s.longest())?
     s.processors(mut f, dir, list, mut template)?
     template.rigid = rigid
     template.legacy = kind == "legacy_single_pool_element"
