@@ -256,10 +256,36 @@ pub fn World.collect_orbs(mut w: World, mut c: Conn) {
         w.ground.orbs[i].kept = false
         // The player's file and this land go to disk in one batch, so the orb is in one of them.
         w.touch(at)
-        give_points(mut c, mut w, value.to_i64())
+        let left = mend(mut c, mut w, value.to_i64().to_u64())
+        if left > 0 { give_points(mut c, mut w, left.to_i64()) }
         if w.ground.orbs[i].count == 0 { w.sweep_orbs() }
         return
     }
+}
+
+/// Vanilla's mending: an orb repairs one worn item that has it before it counts, two points of
+/// damage for one of experience. Returns what is left over.
+fn mend(mut c: Conn, mut w: World, value: u64) -> u64 {
+    let menu = c.bag.top()
+    let left = value
+    // Each round mends one item fully or spends the orb, so the slots bound it.
+    for _ in 0..6u64 {
+        let worn: Vec<u64> = []
+        let slots: Vec<u64> = [c.bag.selected(), inventory.OFFHAND, FIRST_ARMOR, FIRST_ARMOR + 1, FIRST_ARMOR + 2, FIRST_ARMOR + 3]
+        for slot in slots {
+            let s = c.bag.menus[menu].stacks[slot].dup()
+            if !s.is_empty() && w.survival.level(s, "mending") > 0 && damage_of(s) > 0 { worn.push(slot) }
+        }
+        if left == 0 || worn.is_empty() { break }
+        let slot = worn[w.herd.below(worn.len())]
+        let s = c.bag.menus[menu].stacks[slot].dup()
+        let can = left * 2
+        let done = std.num.min(can, damage_of(s))
+        c.bag.menus[menu].stacks[slot] = with_number(s, DAMAGE_PART, damage_of(s) - done)
+        left -= done * left / can
+    }
+    if left != value { c.bag.menus[menu].refresh(w.items.menus) }
+    left
 }
 
 fn World.orb_appear(w: World, one: Orb) -> std.bytes.Bytes {

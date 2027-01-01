@@ -899,6 +899,43 @@ test "sections count what can grow, so random ticks can pass the others by" {
     }
 }
 
+test "a client hears which way an arrow flies" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let c = survivor()
+        c.bag.menus[0].stacks[0] = item(w, "bow", 1)
+        c.bag.menus[0].stacks[20] = item(w, "arrow", 2)
+        // north and level
+        c.pose.yaw = 180.0
+        w.loose(mut c, 0, BOW_DRAW - 25)
+        let (yaw, pitch) = w.herd.arrows[0].facing()
+        assert std.f32.abs(yaw) > 175.0 && std.f32.abs(pitch) < 5.0
+        let body = w.herd.arrows[0].moved(false).view_of()
+        // yaw, pitch and head turn stand before the last byte
+        let sent = std.bytes.Bytes.new()
+        sent.push_u32_be(yaw.to_bits())
+        sent.push_u32_be(pitch.to_bits())
+        for i in 0..8u64 { assert body[body.len() - 13 + i] == sent.view_of()[i] }
+    }
+}
+
+test "a sheared sheep gives one to three wool" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let c = survivor()
+        c.bag.menus[0].stacks[0] = item(w, "shears", 1)
+        let seen: Vec<u64> = [0, 0, 0, 0, 0]
+        for _ in 0..90 {
+            let .Some(id) = w.spawn_mob(.Sheep, 4.5, 0.0, 4.5) else { return }
+            let .Some(m) = w.herd.mobs.remove(id) else { return }
+            w.ground.items.clear()
+            assert w.shear(mut c, mut m, 0) && !w.shear(mut c, mut m, 0)
+            seen[w.ground.items.len()] += 1
+        }
+        assert seen[0] == 0 && seen[1] > 10 && seen[2] > 10 && seen[3] > 10 && seen[4] == 0
+    }
+}
+
 test "a bow shoots one arrow that sticks, is saved, and is picked up once" {
     provide { std.sys.Host } {
         let w = survival_world()?

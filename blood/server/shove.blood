@@ -244,7 +244,7 @@ fn World.ridden(mut w: World, r: Ride) {
             w.herd.arrows[i].kept = false
             let e = std.mem.replace(mut w.herd.arrows[i].news, [])
             e.push(w.herd.arrows[i].grounded())
-            e.push(position_sync(w.herd.arrows[i].entity, (x, y, z), false))
+            e.push(w.herd.arrows[i].moved(false))
             e.push(motion(w.herd.arrows[i].entity, (w.herd.arrows[i].vx, w.herd.arrows[i].vy, w.herd.arrows[i].vz)))
             w.herd.arrows[i].news = move e
         },

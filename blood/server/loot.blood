@@ -60,6 +60,8 @@ pub struct SurvivalData {
     /// The effects of each potion, by its id.
     potions: Vec<Vec<Effect>>,
     enchantments: Vec<str>,
+    /// By the same ids.
+    defs: Vec<Enchant>,
     damage_types: Map<str, u64>,
     transforms: Vec<Transform>,
     /// What carving a pumpkin gives.
@@ -67,7 +69,7 @@ pub struct SurvivalData {
 }
 
 pub fn SurvivalData.new() -> SurvivalData {
-    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), potions: [], enchantments: [], damage_types: Map.new(), transforms: [], seeds: [] }
+    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), potions: [], enchantments: [], defs: [], damage_types: Map.new(), transforms: [], seeds: [] }
 }
 
 /// A name, or a list of names.
@@ -210,6 +212,7 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
     for color in WOOL { out.loot.insert("entities/sheep/$color", read_file("$datapack/loot_table/entities/sheep/$color.json")?) }
     // Registry ids follow the sorted names, as sent to the client.
     out.enchantments = json_names("$datapack/enchantment", false)?
+    out.defs = load_enchants(datapack, out.enchantments)?
     out.transforms = load_transforms(datapack, data)?
     out.seeds = read_loot("$datapack/loot_table/carve/pumpkin.json")?
     let kinds = json_names("$datapack/damage_type", false)?

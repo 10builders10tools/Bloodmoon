@@ -320,14 +320,16 @@ fn World.move_item(mut w: World, mut one: Item) {
 
 fn Item.moved(one: Item) -> std.bytes.Bytes { position_sync(one.entity, (one.x, one.y, one.z), one.ground) }
 
-fn position_sync(entity: i64, at: (f64, f64, f64), ground: bool) -> std.bytes.Bytes {
+fn position_sync(entity: i64, at: (f64, f64, f64), ground: bool) -> std.bytes.Bytes { facing_sync(entity, at, 0.0, 0.0, ground) }
+
+fn facing_sync(entity: i64, at: (f64, f64, f64), yaw: f32, pitch: f32, ground: bool) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_ENTITY_POSITION_SYNC)
     vascular.put_var(mut body, entity.to_i32())
     // A straight path.
     vascular.put_var(mut body, 0)
     for v in [at.0, at.1, at.2] { put_f64(mut body, v) }
-    for _ in 0..3 { body.push_u32_be(0) }
+    for v in [yaw, pitch, 0.0f32] { body.push_u32_be(v.to_bits()) }
     body.push_byte(if ground { 1 } else { 0 })
     body
 }

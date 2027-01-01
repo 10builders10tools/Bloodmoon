@@ -40,6 +40,9 @@ const MAX_AMPLIFIER: i32 = 255
 const ATTRIBUTE_ATTACK_SPEED: i32 = 5
 const ATTRIBUTE_MAX_ABSORPTION: i32 = 22
 const ATTRIBUTE_MOVEMENT_SPEED: i32 = 26
+const ATTRIBUTE_MINING_EFFICIENCY: i32 = 24
+const ATTRIBUTE_SUBMERGED_MINING_SPEED: i32 = 34
+const ATTRIBUTE_WATER_MOVEMENT_EFFICIENCY: i32 = 37
 const DATA_ABSORPTION: u8 = 17
 const FLAG_INVISIBLE: u8 = 32
 const FLAG_GLOWING: u8 = 64
@@ -245,6 +248,37 @@ fn tell_body(mut c: Conn, w: World) {
         let parts: Vec<vascular.AttributeModifier> = []
         if now.4 > 0 { parts.push(modifier("effect.absorption", 4.0 * now.4.to_f64(), 0)) }
         changes.push(vascular.Attribute { id: ATTRIBUTE_MAX_ABSORPTION, value: 0.0, modifiers: move parts })
+    }
+    let body = std.bytes.Bytes.new()
+    vascular.Attributes { entity_id: c.entity.to_i32(), attributes: move changes }.encode_out_play_update_attributes(mut body)
+    send(mut c, body)
+}
+
+/// The enchantments whose work the client does itself, which it learns as attributes.
+fn tell_gear(mut c: Conn, w: World) {
+    let menu = c.bag.top()
+    let held = c.bag.held(0)
+    let efficiency = if held.is_empty() { 0u64 } else { w.survival.level(held, "efficiency") }
+    let aqua = w.survival.level(c.bag.menus[menu].stacks[FIRST_ARMOR + 3], "aqua_affinity")
+    let strider = w.survival.level(c.bag.menus[menu].stacks[FIRST_ARMOR], "depth_strider")
+    let told = c.vitals.told_gear
+    if efficiency == told.0 && aqua == told.1 && strider == told.2 { return }
+    c.vitals.told_gear = (efficiency, aqua, strider)
+    let changes: Vec<vascular.Attribute> = []
+    if efficiency != told.0 {
+        let parts: Vec<vascular.AttributeModifier> = []
+        if efficiency > 0 { parts.push(modifier("enchantment.efficiency/mainhand", (efficiency * efficiency + 1).to_f64(), 0)) }
+        changes.push(vascular.Attribute { id: ATTRIBUTE_MINING_EFFICIENCY, value: 0.0, modifiers: move parts })
+    }
+    if aqua != told.1 {
+        let parts: Vec<vascular.AttributeModifier> = []
+        if aqua > 0 { parts.push(modifier("enchantment.aqua_affinity/head", 4.0 * aqua.to_f64(), 2)) }
+        changes.push(vascular.Attribute { id: ATTRIBUTE_SUBMERGED_MINING_SPEED, value: 0.2, modifiers: move parts })
+    }
+    if strider != told.2 {
+        let parts: Vec<vascular.AttributeModifier> = []
+        if strider > 0 { parts.push(modifier("enchantment.depth_strider/feet", std.num.min(strider, 3).to_f64() / 3.0, 0)) }
+        changes.push(vascular.Attribute { id: ATTRIBUTE_WATER_MOVEMENT_EFFICIENCY, value: 0.0, modifiers: move parts })
     }
     let body = std.bytes.Bytes.new()
     vascular.Attributes { entity_id: c.entity.to_i32(), attributes: move changes }.encode_out_play_update_attributes(mut body)

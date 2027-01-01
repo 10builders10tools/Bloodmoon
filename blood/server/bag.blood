@@ -34,6 +34,8 @@ pub struct Bag {
     seen_cursor: Option<inventory.Stack>,
     /// The furnace bars the client was told.
     bars: Vec<u64>,
+    /// What was typed into an anvil.
+    rename: Option<str>,
     revision: i32,
     /// What left the inventory and is to land on the ground.
     thrown: Vec<inventory.Stack>,
@@ -44,7 +46,7 @@ pub fn Bag.new() -> Bag {
     own.creative = true
     let seen: Vec<Option<inventory.Stack>> = []
     for _ in own.slots { seen.push(.Some(inventory.Stack.empty())) }
-    Bag { menus: [own], window: 0, last_window: 0, parts: [], seen, seen_cursor: .Some(inventory.Stack.empty()), bars: [], revision: 0, thrown: [] }
+    Bag { menus: [own], window: 0, last_window: 0, parts: [], seen, seen_cursor: .Some(inventory.Stack.empty()), bars: [], rename: .None, revision: 0, thrown: [] }
 }
 
 fn Bag.top(b: Bag) -> u64 { b.menus.len() - 1 }
@@ -229,6 +231,7 @@ pub fn Bag.open(mut b: Bag, move menu: inventory.Menu, kind: u64, move title: st
     for _ in menu.slots { b.seen.push(.None) }
     b.seen_cursor = .None
     b.bars.clear()
+    b.rename = .None
     b.menus.push(move menu)
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_OPEN_SCREEN)
@@ -276,7 +279,7 @@ fn Bag.put_back(mut b: Bag, menu: u64, rules: ItemRules) {
 pub fn Bag.loose(b: Bag) -> Vec<inventory.Stack> {
     let m = b.menus[b.top()]
     let out: Vec<inventory.Stack> = [m.cursor.dup()]
-    for k in 0..m.grid_width * m.grid_width { out.push(m.stacks[inventory.PLAYER_SIZE + k].dup()) }
+    for k in 0..m.inputs { out.push(m.stacks[inventory.PLAYER_SIZE + k].dup()) }
     for s in b.thrown { out.push(s.dup()) }
     out
 }
