@@ -57,13 +57,16 @@ test "water hurts an enderman, and it teleports onto solid ground" {
         floored(mut w)
         let m = one_of(mut w, w.spawn_mob(.Enderman, 0.5, 0.0, 0.5) ?? -1)?
         put(mut w, (0, 0, 0), state_of(w, "water", []))
+        w.tick_enderman(mut m, [])
+        assert m.health == 39.0
+        // it tries on the ticks between two hits as well
         for _ in 0..40 {
             if m.x == 0.5 {
-                m.cooldown = 0
+                m.cooldown = 20
                 w.tick_enderman(mut m, [])
             }
         }
-        assert m.health < 40.0
+        assert m.health == 39.0
         assert std.f64.abs(m.x - 0.5) > 0.1 || std.f64.abs(m.z - 0.5) > 0.1
         assert m.y == 0.0
     }
