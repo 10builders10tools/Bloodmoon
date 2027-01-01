@@ -1,0 +1,318 @@
+namespace worldgen
+
+// Building a mineshaft piece into one chunk. Vanilla clips every read and write to that chunk,
+// which is what makes the result the same in any load order.
+
+struct Timber {
+    wood: u16
+    planks: u16
+    fence: u16
+    chain: u16
+    air: u16
+}
+
+fn Features.timber(f: Features, mesa: bool) -> Timber {
+    let p = f.palette
+    let (wood, planks, fence) = if mesa { ("dark_oak_log", "dark_oak_planks", "dark_oak_fence") } else { ("oak_log", "oak_planks", "oak_fence") }
+    Timber {
+        wood: p.state(wood) ?? p.air,
+        planks: p.state(planks) ?? p.air,
+        fence: p.state(fence) ?? p.air,
+        chain: p.state("iron_chain") ?? p.air,
+        air: p.state("cave_air") ?? p.air,
+    }
+}
+
+// Where a piece's own coordinates lie. Rooms and crossings have none and use the world's.
+fn Piece.oriented(p: Piece) -> bool { p.kind == P_CORRIDOR || p.kind == P_STAIRS }
+
+fn Piece.wx(p: Piece, x: i32, z: i32) -> i32 {
+    if !p.oriented() { return x }
+    if p.way == WEST { p.area.x1 - z } else if p.way == EAST { p.area.x0 + z } else { p.area.x0 + x }
+}
+
+fn Piece.wy(p: Piece, y: i32) -> i32 {
+    if p.oriented() { p.area.y0 + y } else { y }
+}
+
+fn Piece.wz(p: Piece, x: i32, z: i32) -> i32 {
+    if !p.oriented() { return z }
+    if p.way == NORTH { p.area.z1 - z } else if p.way == SOUTH { p.area.z0 + z } else { p.area.z0 + x }
+}
+
+// A direction of the piece in the world: south and west are mirrored, west and east turned.
+fn Piece.turn(p: Piece, side: u64) -> str {
+    let out = side
+    if (p.way == SOUTH || p.way == WEST) && (side == NORTH || side == SOUTH) { out = (side + 2) % 4 }
+    if p.way == WEST || p.way == EAST { out = (out + 1) % 4 }
+    TURNS[out].clone()
+}
+
+fn Deco.inside_chunk(d: Deco, x: i32, z: i32) -> bool {
+    x >= d.chunk_x * 16 && x < d.chunk_x * 16 + 16 && z >= d.chunk_z * 16 && z < d.chunk_z * 16 + 16
+}
+
+// Air outside the chunk, as vanilla reads it.
+fn Features.look(f: Features, d: Deco, piece: Piece, x: i32, y: i32, z: i32) -> u16 {
+    let (bx, bz) = (piece.wx(x, z), piece.wz(x, z))
+    if !d.inside_chunk(bx, bz) { return f.palette.air }
+    d.area.get(f.palette, bx, piece.wy(y), bz)
+}
+
+// Timber already standing is left alone.
+fn Features.put(f: Features, mut d: Deco, piece: Piece, t: Timber, x: i32, y: i32, z: i32, state: u16) {
+    let (bx, bz) = (piece.wx(x, z), piece.wz(x, z))
+    if !d.inside_chunk(bx, bz) { return }
+    let p = f.palette
+    let there = p.block[d.area.get(p, bx, piece.wy(y), bz).to_u64()]
+    for kept in [t.planks, t.wood, t.fence, t.chain] {
+        if there == p.block[kept.to_u64()] { return }
+    }
+    d.area.set(p, bx, piece.wy(y), bz, state)
+}
+
+fn Features.fill(f: Features, mut d: Deco, piece: Piece, t: Timber, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state: u16) {
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            for z in z0..=z1 { f.put(mut d, piece, t, x, y, z, state) }
+        }
+    }
+}
+
+// Under the sea floor of the chunk.
+fn Features.indoors(f: Features, d: Deco, piece: Piece, x: i32, y: i32, z: i32) -> bool {
+    let (bx, bz) = (piece.wx(x, z), piece.wz(x, z))
+    d.inside_chunk(bx, bz) && piece.wy(y + 1) < d.area.top(H_OCEAN_WG, bx, bz)
+}
+
+// Liquid on the piece's skin within the chunk, or a deep dark, and the piece is not built.
+fn Features.blocked(f: Features, d: Deco, piece: Piece) -> bool {
+    let p = f.palette
+    let x0 = std.num.max(piece.area.x0 - 1, d.chunk_x * 16)
+    let x1 = std.num.min(piece.area.x1 + 1, d.chunk_x * 16 + 15)
+    let z0 = std.num.max(piece.area.z0 - 1, d.chunk_z * 16)
+    let z1 = std.num.min(piece.area.z1 + 1, d.chunk_z * 16 + 15)
+    let (y0, y1) = (std.num.max(piece.area.y0 - 1, MIN_Y), std.num.min(piece.area.y1 + 1, MIN_Y + HEIGHT - 1))
+    let biome = f.biome_at(d, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2)
+    if f.mineshaft_blocking[biome.to_u64()] { return true }
+    for x in x0..=x1 {
+        for z in z0..=z1 {
+            if p.has(d.area.get(p, x, y0, z), FLAG_LIQUID) || p.has(d.area.get(p, x, y1, z), FLAG_LIQUID) { return true }
+        }
+    }
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if p.has(d.area.get(p, x, y, z0), FLAG_LIQUID) || p.has(d.area.get(p, x, y, z1), FLAG_LIQUID) { return true }
+        }
+        for z in z0..=z1 {
+            if p.has(d.area.get(p, x0, y, z), FLAG_LIQUID) || p.has(d.area.get(p, x1, y, z), FLAG_LIQUID) { return true }
+        }
+    }
+    false
+}
+
+// Planks where a floor is missing.
+fn Features.floor_block(f: Features, mut d: Deco, piece: Piece, x: i32, y: i32, z: i32, planks: u16) {
+    if !f.indoors(d, piece, x, y, z) { return }
+    let (bx, by, bz) = (piece.wx(x, z), piece.wy(y), piece.wz(x, z))
+    if !f.palette.sturdy(d.area.get(f.palette, bx, by, bz), 1) { d.area.set(f.palette, bx, by, bz, planks) }
+}
+
+fn Features.mineshaft_piece(f: Features, mut d: Deco, piece: Piece) {
+    if f.blocked(d, piece) { return }
+    let t = f.timber(piece.mesa)
+    let b = piece.area
+    if piece.kind == P_ROOM {
+        f.fill(mut d, piece, t, b.x0, b.y0 + 1, b.z0, b.x1, std.num.min(b.y0 + 3, b.y1), b.z1, t.air)
+        for i in 0..piece.entrances.len() {
+            let e = piece.entrances[i]
+            f.fill(mut d, piece, t, e.x0, e.y1 - 2, e.z0, e.x1, e.y1, e.z1, t.air)
+        }
+        f.dome(mut d, piece, t)
+    } else if piece.kind == P_STAIRS {
+        f.fill(mut d, piece, t, 0, 5, 0, 2, 7, 1, t.air)
+        f.fill(mut d, piece, t, 0, 0, 7, 2, 2, 8, t.air)
+        for i in 0i32..5 { f.fill(mut d, piece, t, 0, 5 - i - if i < 4 { 1i32 } else { 0 }, 2 + i, 2, 7 - i, 2 + i, t.air) }
+    } else if piece.kind == P_CROSSING {
+        f.crossing(mut d, piece, t)
+    } else {
+        f.corridor(mut d, piece, t)
+    }
+}
+
+// The upper half of an ellipsoid over the room.
+fn Features.dome(f: Features, mut d: Deco, piece: Piece, t: Timber) {
+    let b = piece.area
+    let (y0, y1) = (b.y0 + 4, b.y1)
+    let wide = (b.x1 - b.x0 + 1).to_f64()
+    let high = (y1 - y0 + 1).to_f64()
+    let deep = (b.z1 - b.z0 + 1).to_f64()
+    let cx = b.x0.to_f64() + wide / 2.0
+    let cz = b.z0.to_f64() + deep / 2.0
+    for y in y0..=y1 {
+        let ny = (y - y0).to_f64() / high
+        for x in b.x0..=b.x1 {
+            let nx = (x.to_f64() - cx) / (wide * 0.5)
+            for z in b.z0..=b.z1 {
+                let nz = (z.to_f64() - cz) / (deep * 0.5)
+                if nx * nx + ny * ny + nz * nz <= 1.05 { f.put(mut d, piece, t, x, y, z, t.air) }
+            }
+        }
+    }
+}
+
+fn Features.crossing(f: Features, mut d: Deco, piece: Piece, t: Timber) {
+    let b = piece.area
+    let two = b.y1 - b.y0 + 1 > 3
+    let spans: Vec<(i32, i32)> = if two { [(b.y0, b.y0 + 2), (b.y1 - 2, b.y1)] } else { [(b.y0, b.y1)] }
+    for span in spans {
+        f.fill(mut d, piece, t, b.x0 + 1, span.0, b.z0, b.x1 - 1, span.1, b.z1, t.air)
+        f.fill(mut d, piece, t, b.x0, span.0, b.z0 + 1, b.x1, span.1, b.z1 - 1, t.air)
+    }
+    if two { f.fill(mut d, piece, t, b.x0 + 1, b.y0 + 3, b.z0 + 1, b.x1 - 1, b.y0 + 3, b.z1 - 1, t.air) }
+    for x in [b.x0 + 1, b.x1 - 1] {
+        for z in [b.z0 + 1, b.z1 - 1] {
+            if !f.palette.is_air(f.look(d, piece, x, b.y1 + 1, z)) { f.fill(mut d, piece, t, x, b.y0, z, x, b.y1, z, t.planks) }
+        }
+    }
+    for x in b.x0..=b.x1 {
+        for z in b.z0..=b.z1 { f.floor_block(mut d, piece, x, b.y0 - 1, z, t.planks) }
+    }
+}
+
+fn Features.corridor(f: Features, mut d: Deco, piece: Piece, t: Timber) {
+    let p = f.palette
+    let length = piece.sections * 5 - 1
+    let web = p.state("cobweb") ?? p.air
+    f.fill(mut d, piece, t, 0, 0, 0, 2, 1, length, t.air)
+    for x in 0i32..3 {
+        for z in 0..=length {
+            if d.rand.float() <= 0.8 { f.put(mut d, piece, t, x, 2, z, t.air) }
+        }
+    }
+    if piece.webbed {
+        for y in 0i32..2 {
+            for x in 0i32..3 {
+                for z in 0..=length {
+                    if d.rand.float() <= 0.6 && f.indoors(d, piece, x, y, z) { f.put(mut d, piece, t, x, y, z, web) }
+                }
+            }
+        }
+    }
+    for section in 0..piece.sections {
+        let z = 2 + section * 5
+        f.support(mut d, piece, t, z)
+        for (x, off, chance) in [(0i32, -1i32, 0.1f32), (2, -1, 0.1), (0, 1, 0.1), (2, 1, 0.1), (0, -2, 0.05), (2, -2, 0.05), (0, 2, 0.05), (2, 2, 0.05)] {
+            f.cobweb(mut d, piece, t, chance, x, 2, z + off, web)
+        }
+        if d.rand.bounded(100) == 0 { f.mine_chest(mut d, piece, 2, 0, z - 1) }
+        if d.rand.bounded(100) == 0 { f.mine_chest(mut d, piece, 0, 0, z + 1) }
+        if piece.webbed && section == 0 && f.indoors(d, piece, 1, 0, piece.spawner) {
+            // Ordinary spiders until there are cave spiders.
+            let (bx, by, bz) = (piece.wx(1, piece.spawner), piece.wy(0), piece.wz(1, piece.spawner))
+            let spawner = p.state("spawner") ?? p.air
+            d.area.set(p, bx, by, bz, spawner)
+            d.area.hold(bx, by, bz, spawner, HOLDS_SPIDER, 0)
+        }
+    }
+    for x in 0i32..3 {
+        for z in 0..=length { f.floor_block(mut d, piece, x, -1, z, t.planks) }
+    }
+    f.stilts(mut d, piece, t, 2)
+    if piece.sections > 1 { f.stilts(mut d, piece, t, length - 2) }
+    if piece.rails {
+        let rail = p.state("rail") ?? p.air
+        // north and south in the piece's own coordinates
+        let laid = p.with(rail, "shape", if piece.way == WEST || piece.way == EAST { "east_west" } else { "north_south" })
+        for z in 0..=length {
+            let below = f.look(d, piece, 1, -1, z)
+            if p.is_air(below) || !p.has(below, FLAG_SOLID_RENDER) { continue }
+            let chance: f32 = if f.indoors(d, piece, 1, 0, z) { 0.7 } else { 0.9 }
+            if d.rand.float() < chance { f.put(mut d, piece, t, 1, 0, z, laid) }
+        }
+    }
+}
+
+// Two fence posts and a beam, where there is a ceiling to hold.
+fn Features.support(f: Features, mut d: Deco, piece: Piece, t: Timber, z: i32) {
+    let p = f.palette
+    for x in 0i32..3 {
+        if p.is_air(f.look(d, piece, x, 3, z)) { return }
+    }
+    let west = p.with(t.fence, piece.turn(WEST), "true")
+    let east = p.with(t.fence, piece.turn(EAST), "true")
+    f.fill(mut d, piece, t, 0, 0, z, 0, 1, z, west)
+    f.fill(mut d, piece, t, 2, 0, z, 2, 1, z, east)
+    if d.rand.bounded(4) == 0 {
+        f.put(mut d, piece, t, 0, 2, z, t.planks)
+        f.put(mut d, piece, t, 2, 2, z, t.planks)
+        return
+    }
+    f.fill(mut d, piece, t, 0, 2, z, 2, 2, z, t.planks)
+    let torch = p.state("wall_torch") ?? p.air
+    if d.rand.float() < 0.05 { f.put(mut d, piece, t, 1, 2, z - 1, p.with(torch, "facing", piece.turn(SOUTH))) }
+    if d.rand.float() < 0.05 { f.put(mut d, piece, t, 1, 2, z + 1, p.with(torch, "facing", piece.turn(NORTH))) }
+}
+
+// A web needs two firm faces beside it.
+fn Features.cobweb(f: Features, mut d: Deco, piece: Piece, t: Timber, chance: f32, x: i32, y: i32, z: i32, web: u16) {
+    if !f.indoors(d, piece, x, y, z) || d.rand.float() >= chance { return }
+    let p = f.palette
+    let (bx, by, bz) = (piece.wx(x, z), piece.wy(y), piece.wz(x, z))
+    let firm: u64 = 0
+    for side in 0..6u64 {
+        let (nx, ny, nz) = (bx + SIDES[side].0, by + SIDES[side].1, bz + SIDES[side].2)
+        if d.inside_chunk(nx, nz) && p.sturdy(d.area.get(p, nx, ny, nz), (side ^ 1).to_u8()) { firm += 1 }
+    }
+    if firm >= 2 { f.put(mut d, piece, t, x, y, z, web) }
+}
+
+// shortcut: a chest in place of vanilla's chest minecart, until there are minecarts.
+fn Features.mine_chest(f: Features, mut d: Deco, piece: Piece, x: i32, y: i32, z: i32) {
+    let (bx, by, bz) = (piece.wx(x, z), piece.wy(y), piece.wz(x, z))
+    let p = f.palette
+    if !d.inside_chunk(bx, bz) || !p.is_air(d.area.get(p, bx, by, bz)) || p.is_air(d.area.get(p, bx, by - 1, bz)) { return }
+    let chest = p.state("chest") ?? p.air
+    let seed = d.rand.long()
+    d.area.set(p, bx, by, bz, chest)
+    d.area.hold(bx, by, bz, chest, HOLDS_MINE_CHEST, seed)
+}
+
+// Vanilla's `isReplaceableByStructures`.
+fn Features.open_to_build(f: Features, state: u16) -> bool {
+    let p = f.palette
+    p.is_air(state) || p.has(state, FLAG_LIQUID) || p.is(state, "glow_lichen") || p.is(state, "seagrass") || p.is(state, "tall_seagrass")
+}
+
+// Under the floor, log pillars down to firm ground or a chain up to a ceiling.
+fn Features.stilts(f: Features, mut d: Deco, piece: Piece, t: Timber, z: i32) {
+    for x in [0i32, 2] {
+        let (bx, by, bz) = (piece.wx(x, z), piece.wy(-1), piece.wz(x, z))
+        let p = f.palette
+        if !d.inside_chunk(bx, bz) || p.block[d.area.get(p, bx, by, bz).to_u64()] != p.block[t.planks.to_u64()] { continue }
+        let (below, above) = (true, true)
+        let far: i32 = 1
+        while below || above {
+            if below {
+                let state = d.area.get(p, bx, by - far, bz)
+                let empty = f.open_to_build(state) && !p.is(state, "lava")
+                if !empty && p.sturdy(state, 1) {
+                    for y in by - far + 1..by { d.area.set(p, bx, y, bz, t.wood) }
+                    break
+                }
+                below = far <= 20 && empty && by - far > MIN_Y + 1
+            }
+            if above {
+                let state = d.area.get(p, bx, by + far, bz)
+                let empty = f.open_to_build(state)
+                if !empty && p.sturdy(state, 0) && !p.is(state, "sand") && !p.is(state, "red_sand") && !p.is(state, "gravel") {
+                    d.area.set(p, bx, by + 1, bz, t.fence)
+                    for y in by + 2..by + far { d.area.set(p, bx, y, bz, t.chain) }
+                    break
+                }
+                above = far <= 50 && empty && by + far < MIN_Y + HEIGHT - 1
+            }
+            far += 1
+        }
+    }
+}
