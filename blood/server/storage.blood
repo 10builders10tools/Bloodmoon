@@ -161,10 +161,11 @@ pub struct Store {
     /// What could not be written yet. It is tried again with every save.
     chunks: Map<str, SavedChunk>,
     players: Map<str, SavedPlayer>,
+    portals: Option<std.bytes.Bytes>,
 }
 
 pub fn Store.new(dir: str) -> Store {
-    Store { dir: dir.clone(), regions: Map.new(), chunks: Map.new(), players: Map.new() }
+    Store { dir: dir.clone(), regions: Map.new(), chunks: Map.new(), players: Map.new(), portals: .None }
 }
 
 fn region_of(at: (i64, i64)) -> (i64, i64) { (at.0 >> REGION_SHIFT, at.1 >> REGION_SHIFT) }
@@ -227,7 +228,14 @@ fn Store.write_region(mut s: Store, dim: u8, r: (i64, i64), writes: Vec<marrow.C
 pub fn Store.save(mut s: Store, move batch: Batch, names: StateNames) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let Batch { chunks, players, time, day, portals } = move batch
     // Before the chunks: a portal listed too many is dropped when looked for, a missing one is not found.
-    if portals is .Some(list) { std.sys.Fs.write_durable("${s.dir}/$PORTALS", list, .Stable) catch { _ => std.sys.Stdio.eprintln("could not save where the portals are") } }
+    if portals.is_some() { s.portals = move portals }
+    if s.portals is .Some(list) {
+        let kept = try {
+            std.sys.Fs.write_durable("${s.dir}/$PORTALS", list, .Stable)?
+            true
+        } catch { _ => false }
+        if kept { s.portals = .None } else { std.sys.Stdio.eprintln("could not save where the portals are, trying again with the next save") }
+    }
     // Nothing else depends on it, so it stays out of the journal.
     try { write_time(s.dir, time, day)? } catch { _ => std.sys.Stdio.eprintln("could not save the time, trying again with the next save") }
     for c in move chunks { s.chunks.insert(region_key(c.dim, c.at), move c) }

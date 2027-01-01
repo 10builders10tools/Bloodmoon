@@ -28,6 +28,10 @@ fn World.set_charges(mut w: World, at: (i32, i32, i32), charges: u16) {
 fn use_anchor(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32)) -> bool {
     let .Some(charges) = w.charges(clicked) else { return false }
     let held = c.bag.held(hand).item
+    let other = c.bag.held(1).item
+    // glowstone in the other hand gets its turn first
+    if hand == 0 && charges < ANCHOR_CHARGES && !(held < w.data.items.len() && w.data.items[held].name == "glowstone")
+        && other < w.data.items.len() && w.data.items[other].name == "glowstone" { return false }
     if held < w.data.items.len() && w.data.items[held].name == "glowstone" && charges < ANCHOR_CHARGES {
         w.set_charges(clicked, charges + 1)
         use_up(mut c, mut w, hand)

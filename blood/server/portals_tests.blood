@@ -104,7 +104,9 @@ test "what was saved in a portal does not go back when its chunk is loaded again
         frame(mut w)
         assert w.light_portal((1, 0, 2))
         w.drop(item(w, "diamond", 5), (2.0, 0.0, 2.5), (0.0, 0.0, 0.0), 0)
-        let tag = w.item_tag(w.ground.items[0])
+        // it came out of this portal, one that still waits to go in has no cooldown
+        w.cooling.insert(w.ground.items[0].entity.to_u64(), w.pulse.time + 300)
+        let tag = w.cooled(w.ground.items[0].entity, w.item_tag(w.ground.items[0]))
         w.ground.items.clear()
         let tags: Vec<marrow.Tag> = [tag]
         w.load_things((0, 0), tags)
@@ -140,5 +142,39 @@ test "a chest cart takes its items through" {
         cross_things(mut w, mut nether)
         assert w.ground.carts.is_empty() && diamonds_in(nether) == 5
         assert w.boxes.items.is_empty()
+    }
+}
+
+test "a thing saved while it waits to cross still goes after its chunk is loaded again" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let nether = meadow()?
+        nether.dim = NETHER
+        frame(mut w)
+        assert w.light_portal((1, 0, 2))
+        w.drop(item(w, "diamond", 5), (2.0, 0.0, 2.5), (0.0, 0.0, 0.0), 0)
+        cross_things(mut w, mut nether)
+        assert w.ground.items.len() == 1
+        let tags: Vec<marrow.Tag> = [w.cooled(w.ground.items[0].entity, w.item_tag(w.ground.items[0]))]
+        w.ground.items.clear()
+        w.load_things((0, 0), tags)
+        widen(mut nether)
+        cross_things(mut w, mut nether)
+        assert w.ground.items.is_empty() && nether.ground.items.len() == 1
+    }
+}
+
+test "a portal whose frame broke while a part was away goes once that is back" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        frame(mut w)
+        assert w.light_portal((1, 0, 2)) && !w.portals.is_empty()
+        w.find_portals((0, 0), [])
+        assert !w.portals.is_empty()
+        let .Some(corner) = w.nearest_portal((1, 0, 2), 16) else { fail Bad { why: "no portal" } }
+        // one frame block goes without the portal hearing of it
+        let _ = w.light.set_blocks([solar.Change { x: corner.0, y: corner.1 - 1, z: corner.2, state: 0 }])
+        w.find_portals((0, 0), [])
+        assert w.portals.is_empty()
     }
 }

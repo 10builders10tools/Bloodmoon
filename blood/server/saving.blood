@@ -375,7 +375,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(w.item_tag(w.ground.items[i]))
+        list.push(w.cooled(w.ground.items[i].entity, w.item_tag(w.ground.items[i])))
         ground.insert(chunk, move list)
         w.ground.items[i].kept = true
     }
@@ -384,7 +384,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(w.falling_tag(w.ground.falling[i]))
+        list.push(w.cooled(w.ground.falling[i].entity, w.falling_tag(w.ground.falling[i])))
         ground.insert(chunk, move list)
         w.ground.falling[i].kept = true
     }
@@ -393,7 +393,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(orb_tag(w.ground.orbs[i]))
+        list.push(w.cooled(w.ground.orbs[i].entity, orb_tag(w.ground.orbs[i])))
         ground.insert(chunk, move list)
         w.ground.orbs[i].kept = true
     }
@@ -402,7 +402,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(w.tnt_tag(w.ground.tnt[i]))
+        list.push(w.cooled(w.ground.tnt[i].entity, w.tnt_tag(w.ground.tnt[i])))
         ground.insert(chunk, move list)
         w.ground.tnt[i].kept = true
     }
@@ -411,7 +411,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(w.cart_tag(w.ground.carts[i]))
+        list.push(w.cooled(w.ground.carts[i].entity, w.cart_tag(w.ground.carts[i])))
         ground.insert(chunk, move list)
     }
     w.save_arrows(mut ground)

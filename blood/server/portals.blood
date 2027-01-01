@@ -5,7 +5,9 @@ namespace server
 const PORTAL_MAX: i32 = 21
 const PORTAL_WAIT: i32 = 80
 const PLAYER_COOLDOWN: i32 = 10
-const THING_COOLDOWN: i32 = 300
+const THING_COOLDOWN: u64 = 300
+/// How often entities that are no longer there are forgotten.
+const FORGET_EVERY: u64 = 600
 /// Vanilla's clamp of a target to the world border.
 const BORDER: f64 = 29999984.0
 const NO_BLOCK: u16 = 65535
@@ -119,6 +121,40 @@ fn World.cut_off(w: World, at: (i32, i32, i32), axis: u8, step: i32) -> bool {
     w.portal_state_at(along(axis, at, n * step)) == NO_BLOCK
 }
 
+/// Whether the portal block at `at` may stay. A frame that reaches into land that is not here
+/// cannot be judged, `find_portals` looks again once it is.
+fn World.frame_holds(w: World, at: (i32, i32, i32), axis: u8) -> bool {
+    if w.cut_off(at, axis, -1) || w.cut_off(at, axis, 1) { return true }
+    if w.portal_shape(at, axis) is .Some(shape) { shape.filled == shape.width * shape.height } else { false }
+}
+
+/// Lists the portal blocks of a chunk off the disk, and takes those in it and beside it whose
+/// frame broke while a part of it was not here.
+fn World.find_portals(mut w: World, at: (i64, i64), blocks: Vec<u16>) {
+    let (x0, z0) = (at.0.to_i32() * 16, at.1.to_i32() * 16)
+    let first = w.data.blocks[w.portal_block.to_u64()].first_state
+    for i in 0..blocks.len() {
+        // along x and along z
+        if blocks[i] != first && blocks[i] != first + 1 { continue }
+        let n = i.to_i64().to_i32()
+        let key = box_key((x0 + n % 16, MIN_Y + n / 256, z0 + n / 16 % 16))
+        if !w.portals.contains(key) {
+            w.portals.insert(key, 1)
+            w.portals_changed = true
+        }
+    }
+    let gone: Vec<solar.Change> = []
+    for key in w.portals.keys_view() {
+        let n = unpack_position(key.to_i64())
+        if n.0 < x0 - 1 || n.0 > x0 + 16 || n.2 < z0 - 1 || n.2 > z0 + 16 { continue }
+        let state = w.portal_state_at(n)
+        if !w.is_block(state, w.portal_block) { continue }
+        let axis: u8 = if property(w.data, state, "axis") == "x" { 0 } else { 1 }
+        if !w.frame_holds(n, axis) { gone.push(solar.Change { x: n.0, y: n.1, z: n.2, state: 0 }) }
+    }
+    if !gone.is_empty() { w.set(gone) }
+}
+
 /// Vanilla's `updateShape`: a portal block next to a change goes if its frame is no longer whole.
 fn World.break_portals(mut w: World, changed: Vec<(i32, i32, i32)>) {
     let gone: Vec<solar.Change> = []
@@ -131,9 +167,7 @@ fn World.break_portals(mut w: World, changed: Vec<(i32, i32, i32)>) {
             // the change is across the portal's plane
             if (axis == 0 && n.2 != at.2) || (axis == 1 && n.0 != at.0) { continue }
             if w.is_block(w.portal_state_at(at), w.portal_block) { continue }
-            // a frame that reaches into land that is not here cannot be judged
-            if w.cut_off(n, axis, -1) || w.cut_off(n, axis, 1) { continue }
-            if w.portal_shape(n, axis) is .Some(shape) && shape.filled == shape.width * shape.height { continue }
+            if w.frame_holds(n, axis) { continue }
             gone.push(solar.Change { x: n.0, y: n.1, z: n.2, state: 0 })
         }
     }
@@ -296,7 +330,7 @@ fn World.build_portal(mut w: World, origin: (i32, i32, i32), axis: u8) -> Option
 /// Whether every chunk `ring` around the block is here. Asks to have them held and made if not.
 fn World.hold_chunks(mut w: World, at: (i32, i32, i32), ring: i64) -> bool {
     let centre = chunk_at(at.0, at.2)
-    w.held.push(centre)
+    if !w.held.contains(centre) { w.held.push(centre) }
     for dx in -ring..ring + 1 {
         for dz in -ring..ring + 1 {
             if !w.columns.contains(chunk_key((centre.0 + dx, centre.1 + dz))) { return false }
@@ -377,17 +411,18 @@ fn find_exit(from: World, mut to: World, entry: (i32, i32, i32), x: f64, y: f64,
 fn World.takes(mut w: World, entity: i64, x: f64, y: f64, z: f64, width: f64, height: f64) -> Option<(i32, i32, i32)> {
     let cell = w.portal_cell(x, y, z, width, height)
     let key = entity.to_u64()
-    if w.cooling.lookup(key) is .Some(left) {
-        if cell is .Some(_) { w.cooling.insert(key, THING_COOLDOWN) }
-        else if left <= 1 { let _ = w.cooling.remove(key) }
-        else { w.cooling.insert(key, left - 1) }
-        return .None
+    let now = w.pulse.time
+    if w.cooling.lookup(key) is .Some(end) {
+        if cell is .Some(_) { w.cooling.insert(key, now + THING_COOLDOWN) }
+        if cell is .Some(_) || now < end { return .None }
+        let _ = w.cooling.remove(key)
     }
     if cell is .Some(at) {
-        w.entering.insert(key, box_key(at))
+        w.entering.insert(key, (box_key(at), now))
         return cell
     }
-    let .Some(entry) = w.entering.lookup(key) else { return .None }
+    let .Some((entry, _)) = w.entering.lookup(key) else { return .None }
+    w.entering.insert(key, (entry, now))
     if w.portals.contains(entry) { return .Some(unpack_position(entry.to_i64())) }
     let _ = w.entering.remove(key)
     .None
@@ -422,22 +457,45 @@ fn arrive(mut to: World, move tag: marrow.Tag, out: Exit, speed: (f64, f64, f64)
     let one: Vec<marrow.Tag> = [.Compound(move fields)]
     to.fill_ground(chunk, one)
     if to.thing_count() <= before { return false }
-    for id in first..to.ground.next { to.cooling.insert(id.to_u64(), THING_COOLDOWN) }
+    for id in first..to.ground.next { to.cooling.insert(id.to_u64(), to.pulse.time + THING_COOLDOWN) }
     to.touch(chunk)
     true
 }
 
-/// A chunk's entities off the disk. One saved in a portal came through it, and one that has just
-/// come through must not go straight back.
-// shortcut: by where it stands, as the cooldown vanilla saves is not written.
+/// What is saved of an entity, with the ticks before a portal takes it again.
+fn World.cooled(w: World, entity: i64, move tag: marrow.Tag) -> marrow.Tag {
+    let .Some(end) = w.cooling.lookup(entity.to_u64()) else { return tag }
+    if end <= w.pulse.time { return tag }
+    let .Compound(fields) = move tag else { return .Byte(0) }
+    set_field(mut fields, "PortalCooldown", .Int((end - w.pulse.time).to_i64().to_i32()))
+    .Compound(fields)
+}
+
+/// Entities that went away leave nothing behind.
+fn World.forget_crossings(mut w: World) {
+    let now = w.pulse.time
+    if now % FORGET_EVERY != 0 { return }
+    let cooling: Map<u64, u64> = Map.new()
+    for key in w.cooling.keys_view() {
+        if w.cooling.lookup(key) is .Some(end) && end > now { cooling.insert(key, end) }
+    }
+    w.cooling = move cooling
+    let entering: Map<u64, (u64, u64)> = Map.new()
+    for key in w.entering.keys_view() {
+        if w.entering.lookup(key) is .Some(one) && one.1 + 20 > now { entering.insert(key, one) }
+    }
+    w.entering = move entering
+}
+
+/// A chunk's entities off the disk. One that had just come through a portal must not go straight back.
 fn World.load_things(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
     for tag in tags {
-        let inside = if tag is .Compound(fields) && doubles(fields, "Pos") is .Some(p) { w.portal_cell(p.0, p.1, p.2, 0.6, 1.0) is .Some(_) } else { false }
+        let left = if tag is .Compound(fields) { std.num.clamp(marrow.int_field(fields, "PortalCooldown") ?? 0, 0, THING_COOLDOWN.to_i64().to_i32()) } else { 0 }
         let first = w.ground.next
         let one: Vec<marrow.Tag> = [tag.clone()]
         w.fill_ground(at, one)
-        if inside {
-            for id in first..w.ground.next { w.cooling.insert(id.to_u64(), THING_COOLDOWN) }
+        if left > 0 {
+            for id in first..w.ground.next { w.cooling.insert(id.to_u64(), w.pulse.time + left.to_i64().to_u64()) }
         }
     }
 }
@@ -445,6 +503,7 @@ fn World.load_things(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
 /// Items, orbs, falling blocks, tnt, carts, arrows and mobs standing in a portal of `from`.
 // shortcut: thrown eggs and potions, lingering clouds and ridden carts stay behind.
 fn cross_things(mut from: World, mut to: World) {
+    from.forget_crossings()
     if from.portals.is_empty() { return }
     let i = from.ground.items.len()
     while i > 0 {
