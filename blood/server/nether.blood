@@ -1,0 +1,108 @@
+/// The second dimension. Each is a `World` of its own, and a player is in the one `Conn.dim` says.
+/// Both are saved in one batch, so what crosses over is never on disk twice or not at all.
+namespace server
+
+const OVERWORLD: u8 = 0
+const NETHER: u8 = 1
+/// Worlds are kept 24 sections high from -64. The nether shows and saves the 16 from 0.
+const NETHER_FIRST_SECTION: u64 = 4
+const NETHER_SECTIONS: u64 = 16
+const NETHER_TOP: i32 = 255
+
+fn dimension_name(dim: u8) -> str { if dim == NETHER { "minecraft:the_nether" } else { "minecraft:overworld" } }
+
+/// Moves what the whole server has one of to the world that is about to be ticked.
+fn share(mut from: World, mut to: World) {
+    to.saved = std.mem.replace(mut from.saved, Map.new())
+    to.leaving = std.mem.replace(mut from.leaving, Batch.new())
+    to.ops = std.mem.replace(mut from.ops, Ops.none())
+    let talk = std.mem.replace(mut from.talk, [])
+    to.talk = move talk
+    to.stopping = from.stopping
+    to.save_soon = from.save_soon || to.save_soon
+    from.save_soon = false
+    to.online = from.online
+    to.pulse.day_offset = from.pulse.day_offset
+}
+
+/// The nether's world, over the overworld's settings.
+pub fn World.become_nether(mut w: World, over: World) {
+    w.dim = NETHER
+    w.survival.mode = over.survival.mode
+    w.survival.spawn = over.spawn_point
+    w.survival.dimension_type = over.survival.dimension_type
+    w.spawn_point = over.spawn_point
+    w.seed = worldgen.Seed { value: over.seed.value, secret: over.seed.secret }
+    w.pulse.start_at(over.pulse.time)
+}
+
+/// The clients in `dim`, taken out of the rest while their world ticks.
+fn clients_in(mut clients: Map<i32, Client>, dim: u8) -> Map<i32, Client> {
+    let out: Map<i32, Client> = Map.new()
+    for fd in fds(clients) {
+        let .Some(client) = clients.remove(fd) else { continue }
+        if client.conn.dim == dim { out.insert(fd, move client) } else { clients.insert(fd, move client) }
+    }
+    out
+}
+
+fn put_back_clients(mut clients: Map<i32, Client>, mut some: Map<i32, Client>) {
+    for fd in fds(some) {
+        if some.remove(fd) is .Some(client) { clients.insert(fd, move client) }
+    }
+}
+
+/// The dimension a player left in, the overworld for someone new or whose data cannot be read,
+/// which `welcome` then says.
+fn World.saved_dimension(mut w: World, uuid: [u8; 16]) -> u8 needs { std.sys.Fs } {
+    let id = uuid_text(uuid)
+    try {
+        if !w.saved.contains(id) {
+            if read_player(w.dir, id)? is .Some(data) { w.saved.insert(id.clone(), move data) }
+        }
+        let .Some(data) = w.saved.get_view(id) else { return OVERWORLD }
+        let doc = marrow.decode(data.view_of())?
+        if text_field(doc.root, "Dimension") == dimension_name(NETHER) { NETHER } else { OVERWORLD }
+    } catch {
+        _ => OVERWORLD,
+    }
+}
+
+/// Stand-in land until the real generator is there: bedrock, netherrack, air and a roof.
+// swap this for the generator's nether chunk, blocks in y, z, x order from y -64.
+fn nether_blocks(g: Generator, at: (i64, i64)) -> Vec<u16> {
+    let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
+    for y in 0i32..128 {
+        let state = if y == 0 || y == 127 { g.bedrock } else if y < 32 || y >= 123 { g.netherrack } else { 0 }
+        if state == 0 { continue }
+        let from = (y - MIN_Y).to_u64() * 256
+        for column in 0..256u64 { blocks[from + column] = state }
+    }
+    blocks
+}
+
+fn Generator.nether(g: Generator, at: (i64, i64), saved: Option<SavedChunk>) -> Made {
+    let fresh = saved.is_none()
+    let boxes: Vec<marrow.Tag> = []
+    let ground: Vec<marrow.Tag> = []
+    let ticks: Vec<marrow.Tag> = []
+    let blocks = if saved is .Some(s) {
+        boxes = s.boxes.clone()
+        ticks = s.ticks.clone()
+        ground = s.ground.clone()
+        s.blocks.clone()
+    } else {
+        nether_blocks(g, at)
+    }
+    let biomes: Vec<u16> = Vec.filled(COLUMN_CELLS, g.nether_biome)
+    let parts: Vec<std.bytes.Bytes> = []
+    let climate: Vec<std.bytes.Bytes> = []
+    for section in 0..SECTIONS {
+        let from = section * 4096
+        parts.push(section_part(blocks.view_of()[from..from + 4096], g.kinds))
+        let part = std.bytes.Bytes.new()
+        put_values(mut part, biomes.view_of()[from..from + 4096], 1, 8)
+        climate.push(move part)
+    }
+    Made { at, dim: NETHER, blocks, parts, climate, boxes, ticks, ground, fresh, biomes: biome_cells(biomes) }
+}

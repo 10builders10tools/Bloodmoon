@@ -129,7 +129,7 @@ fn test_assets() -> Assets {
         player_position: 74, game_event: 40, chunk_cache_center: 97, chunk_batch_start: 13, chunk_batch_finished: 12,
         forget_chunk: 39, play_keep_alive: 46, player_abilities: 68,
     }
-    Assets { ids, protocol: 779, version: "26.4.1", config: std.bytes.Bytes.new(), dimension_type: 0, biomes: Map.new(), spawn: (0.5, 64.0, 0.5) }
+    Assets { ids, protocol: 779, version: "26.4.1", config: std.bytes.Bytes.new(), dimension_type: 0, nether_type: 1, biomes: Map.new(), spawn: (0.5, 64.0, 0.5) }
 }
 
 /// Stands in for the generator: every requested chunk is ready at once.

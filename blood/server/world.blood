@@ -40,6 +40,8 @@ pub struct News {
 }
 
 pub struct World {
+    /// `OVERWORLD` or `NETHER`.
+    dim: u8,
     // The only copy of the blocks is in here.
     light: solar.Solar,
     kinds: Vec<u8>,
@@ -151,7 +153,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
+        dim: OVERWORLD, path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -166,6 +168,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
     let real: Vec<solar.Change> = []
     for c in changes {
         let .Some(old) = w.light.block(c.x, c.y, c.z) else { continue }
+        if w.dim == NETHER && (c.y < 0 || c.y > NETHER_TOP) { continue }
         if old == c.state || c.state.to_u64() >= w.kinds.len() { continue }
         let key = chunk_key(chunk_at(c.x, c.z))
         let .Some(column) = w.columns.remove(key) else { continue }
@@ -300,7 +303,7 @@ pub fn World.move_pistons(mut w: World) {
 
 /// Takes in a generated chunk.
 pub fn World.insert(mut w: World, move one: Made) {
-    let Made { at, blocks, parts, climate, boxes, ticks, ground, fresh, biomes } = move one
+    let Made { at, dim: _, blocks, parts, climate, boxes, ticks, ground, fresh, biomes } = move one
     let key = chunk_key(at)
     let _ = w.asked.remove(key)
     if w.columns.contains(key) { return }
@@ -311,23 +314,26 @@ pub fn World.insert(mut w: World, move one: Made) {
         w.fill_ground(at, ground)
         w.fill_ticks(at, ticks)
         // Saved with the chunk as soon as there is one, so it is never settled twice.
-        if fresh { w.settle_animals(at) }
+        if fresh && w.dim == OVERWORLD { w.settle_animals(at) }
     }
 }
 
 /// Takes in what the generator finished, for a limited time, so a tick stays short.
-pub fn World.load(mut w: World, made: std.sync.Channel<Made>, now: u64) {
+pub fn World.load(mut w: World, mut nether: World, made: std.sync.Channel<Made>, now: u64) {
     let any = false
     while std.perf.now_ns() - now < LOAD_TIME {
         if made.try_recv() is .Ok(one) {
-            w.insert(move one)
+            if one.dim == NETHER { nether.insert(move one) } else { w.insert(move one) }
             any = true
         } else {
             break
         }
     }
     // No player has a chunk that near to a new one, so nobody needs to hear of its light.
-    if any { let _ = w.light.take_changed() }
+    if any {
+        let _ = w.light.take_changed()
+        let _ = nether.light.take_changed()
+    }
 }
 
 fn World.ready(w: World, at: (i64, i64)) -> bool {
@@ -362,10 +368,22 @@ fn World.frame(w: World, at: (i64, i64)) -> Ready {
     put_i32(mut packet, at.1)
     if w.columns.get_view(chunk_key(at)) is .Some(column) {
         if w.light.blocks(at.0.to_i32(), at.1.to_i32()) is .Some(blocks) {
-            put_column(mut packet, blocks.view_of(), column.parts, column.climate, w.kinds, w.moving_entities(at))
+            if w.dim == NETHER {
+                let parts: Vec<std.bytes.Bytes> = []
+                let climate: Vec<std.bytes.Bytes> = []
+                for i in NETHER_FIRST_SECTION..NETHER_FIRST_SECTION + NETHER_SECTIONS {
+                    parts.push(column.parts[i].clone())
+                    climate.push(column.climate[i].clone())
+                }
+                let cells = blocks.view_of()[NETHER_FIRST_SECTION * 4096..(NETHER_FIRST_SECTION + NETHER_SECTIONS) * 4096]
+                put_column(mut packet, cells, parts, climate, w.kinds, w.moving_entities(at))
+            } else {
+                put_column(mut packet, blocks.view_of(), column.parts, column.climate, w.kinds, w.moving_entities(at))
+            }
         }
     }
-    let _ = w.light.encode_light(at.0.to_i32(), at.1.to_i32(), mut packet)
+    let (from, count) = if w.dim == NETHER { (NETHER_FIRST_SECTION, NETHER_SECTIONS) } else { (0u64, SECTIONS) }
+    let _ = w.light.encode_light_of(at.0.to_i32(), at.1.to_i32(), from, count, mut packet)
     let frame = std.bytes.Bytes.new()
     put_frame(mut frame, packet.view_of(), true)
     Ready { at, frame }
@@ -381,7 +399,7 @@ pub fn World.serve(mut w: World, mut v: View, requests: std.sync.Channel<Job>) n
         if ready.len() < FRAMES_PER_TICK && w.ready(at) { ready.push(at) } else { later.push(at) }
     }
     for near in missing_near(later, RING, keys(w.columns)) {
-        if w.asked.insert(chunk_key(near)) { let _ = requests.try_send(Job.Make { at: near }) }
+        if w.asked.insert(chunk_key(near)) { let _ = requests.try_send(Job.Make { dim: w.dim, at: near }) }
     }
     w.waiting = move later
     if ready.is_empty() { return }

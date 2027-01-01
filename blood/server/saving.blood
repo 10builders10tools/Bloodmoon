@@ -117,6 +117,7 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
         field("Pos", .List(place)),
         field("Rotation", .List(turned)),
         field("abilities", .Compound(abilities)),
+        field("Dimension", .Str(dimension_name(w.dim))),
         field("SelectedItemSlot", .Int(c.bag.selected().to_i32())),
         field("Inventory", w.items.item_list(stacks[0..FIRST_ARMOR])),
         field("equipment", .Compound(worn)),
@@ -421,7 +422,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
     for key in edited {
         let .Some(column) = w.columns.remove(key) else { continue }
         if w.light.blocks(column.at.0.to_i32(), column.at.1.to_i32()) is .Some(blocks) {
-            out.chunks.push(SavedChunk { at: column.at, blocks: blocks.to_owned(), boxes: boxes.remove(key) ?? [], ticks: ticks.get_cloned(key) ?? [], ground: ground.remove(key) ?? [] })
+            out.chunks.push(SavedChunk { at: column.at, dim: w.dim, blocks: blocks.to_owned(), boxes: boxes.remove(key) ?? [], ticks: ticks.get_cloned(key) ?? [], ground: ground.remove(key) ?? [] })
             column.edited = false
         }
         w.columns.insert(key, move column)

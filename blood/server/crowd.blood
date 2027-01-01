@@ -41,6 +41,7 @@ const WHACK_TICKS: i32 = 6
 /// One player at the end of a tick.
 pub struct Look {
     entity: i64,
+    dim: u8,
     uuid: vascular.Uuid,
     name: str,
     skin: Option<Skin>,
@@ -139,7 +140,7 @@ pub fn look_of(mut c: Conn, before: Option<view Look>, rules: ItemRules) -> Look
     for i in 0..4u64 { gear.push(c.bag.menus[top].stacks[FIRST_ARMOR + i].dup()) }
     let using: Option<i32> = .None
     if c.vitals.using is .Some(u) { using = .Some(u.hand) }
-    let l = Look { mode: c.vitals.mode, flags: c.vitals.flags(), sleeping: c.vitals.sleeping, using, dead: c.vitals.dead(), gone: c.vitals.dead() && c.vitals.dead_ticks >= DEATH_TICKS, entity: c.entity, uuid: uuid_of(c.uuid), name: c.name.clone(), skin: c.skin.clone(), pose: c.pose.clone(), flying: c.flying, gear, news: [] }
+    let l = Look { dim: c.dim, mode: c.vitals.mode, flags: c.vitals.flags(), sleeping: c.vitals.sleeping, using, dead: c.vitals.dead(), gone: c.vitals.dead() && c.vitals.dead_ticks >= DEATH_TICKS, entity: c.entity, uuid: uuid_of(c.uuid), name: c.name.clone(), skin: c.skin.clone(), pose: c.pose.clone(), flying: c.flying, gear, news: [] }
     let swung = std.mem.replace(mut c.swung, .None)
     let .Some(old) = before else { return l }
     let p = old.pose
@@ -194,7 +195,7 @@ pub fn show_crowd(mut c: Conn, crowd: Vec<Look>, rules: ItemRules) {
             send(mut c, body)
         }
         let at = (chunk_of(l.pose.x), chunk_of(l.pose.z))
-        if l.entity == c.entity || l.gone || !near(at, c.center ?? (chunk_of(c.pose.x), chunk_of(c.pose.z))) { continue }
+        if l.entity == c.entity || l.gone || l.dim != c.dim || !near(at, c.center ?? (chunk_of(c.pose.x), chunk_of(c.pose.z))) { continue }
         let _ = near_by.insert(l.entity)
         if c.shown.insert(l.entity) {
             send(mut c, l.appear())

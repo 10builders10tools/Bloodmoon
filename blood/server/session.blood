@@ -119,6 +119,9 @@ pub struct Conn {
     /// The entity the player sits on, 0 for none, and the keys they hold.
     riding: i64,
     input: i8,
+    /// The dimension the player is in, and the one to move them to after this tick.
+    dim: u8,
+    travel: Option<u8>,
     /// Grows with every item thrown out of the creative menu.
     throws: u64,
     /// Grows with every chat message.
@@ -180,6 +183,8 @@ pub fn Conn.new(now: u64) -> Conn {
         items_shown: Set.new(),
         riding: 0,
         input: 0,
+        dim: 0,
+        travel: .None,
         throws: 0,
         chatter: 0,
         actions: [],
@@ -463,11 +468,12 @@ fn join(mut c: Conn, assets: Assets, now: u64) {
     c.state = .Play
     c.keep_alive_sent = now
     let login = packet(assets.ids.play_login)
-    // Entity id, not hardcore, one dimension.
+    // Entity id, not hardcore, the dimensions there are.
     put_i32(mut login, c.entity)
     login.push_byte(0)
-    put_varint(mut login, 1)
-    put_string(mut login, "minecraft:overworld")
+    put_varint(mut login, 2)
+    put_string(mut login, dimension_name(OVERWORLD))
+    put_string(mut login, dimension_name(NETHER))
     put_varint(mut login, MAX_PLAYERS)
     put_varint(mut login, VIEW_DISTANCE)
     put_varint(mut login, VIEW_DISTANCE)
@@ -475,8 +481,8 @@ fn join(mut c: Conn, assets: Assets, now: u64) {
     login.push_byte(0)
     login.push_byte(1)
     login.push_byte(0)
-    put_varint(mut login, assets.dimension_type)
-    put_string(mut login, "minecraft:overworld")
+    put_varint(mut login, if c.dim == NETHER { assets.nether_type } else { assets.dimension_type })
+    put_string(mut login, dimension_name(c.dim))
     // Game mode, no previous one, not flat, no death location.
     put_varint(mut login, c.vitals.mode.id().to_i64().to_u64())
     put_varint(mut login, 0)
@@ -484,7 +490,7 @@ fn join(mut c: Conn, assets: Assets, now: u64) {
     login.push_byte(0)
     // Portal cooldown, sea level, offline, no secure chat.
     put_varint(mut login, 0)
-    put_varint(mut login, 63)
+    put_varint(mut login, if c.dim == NETHER { 32 } else { 63 })
     login.push_byte(0)
     login.push_byte(0)
     send(mut c, login)

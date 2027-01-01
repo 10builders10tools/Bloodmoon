@@ -59,6 +59,13 @@ fn Masks.section(mut m: Masks, bit: u64, s: Section) {
 
 // Appends the light data of a chunk. False when it is not loaded.
 pub fn Solar.encode_light(w: Solar, cx: i32, cz: i32, mut out: std.bytes.Bytes) -> bool {
+    w.encode_light_of(cx, cz, 0, w.sections, mut out)
+}
+
+// The same for `count` sections from `from`, for a dimension shown lower than it is kept.
+// shortcut: the sky of such a part is not sent, only a dimension without sky uses it.
+pub fn Solar.encode_light_of(w: Solar, cx: i32, cz: i32, from: u64, count: u64, mut out: std.bytes.Bytes) -> bool {
+    if from + count > w.sections { return false }
     let .Some(slot) = w.slot(cx, cz) else {
         return false
     }
@@ -83,10 +90,10 @@ pub fn Solar.encode_light(w: Solar, cx: i32, cz: i32, mut out: std.bytes.Bytes) 
     }
     let block = Masks.new()
     mark(mut block.empty, 0)
-    for k in 0..w.sections {
-        block.section(k + 1, w.chunks[slot].block[k])
+    for k in 0..count {
+        block.section(k + 1, w.chunks[slot].block[from + k])
     }
-    mark(mut block.empty, w.sections + 1)
+    mark(mut block.empty, count + 1)
     push_bits(mut out, sky.data)
     push_bits(mut out, block.data)
     push_bits(mut out, sky.empty)
