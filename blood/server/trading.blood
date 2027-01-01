@@ -467,8 +467,9 @@ fn World.restock(mut w: World, mut m: Mob) {
     }
     let used = false
     for o in m.folk.offers { used = used || o.uses > 0 }
-    // it restocks working at its block
-    let working = if m.folk.site is .Some(at) { apart_from(m, at) <= WORK_REACH } else { false }
+    // it restocks working at its block, in the hours vanilla works
+    let hour = w.day_time() % DAY_TICKS
+    let working = hour >= WORK_FROM && hour < MEET_FROM && if m.folk.site is .Some(at) { apart_from(m, at) <= WORK_REACH } else { false }
     if !used || !working || m.folk.restocks >= RESTOCKS_A_DAY || (m.folk.restocks > 0 && w.pulse.time < m.folk.last_restock + RESTOCK_GAP) { return }
     for i in 0..m.folk.offers.len() {
         let o = m.folk.offers[i].demand + 2 * m.folk.offers[i].uses - m.folk.offers[i].max_uses

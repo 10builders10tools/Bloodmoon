@@ -208,9 +208,12 @@ pub struct Herd {
     arrows: Vec<Arrow>,
     eggs: Vec<Egg>,
     random: u64,
+    /// Where the zombies and the villagers stood as this tick began, so that none looks through all mobs.
+    zombies: Vec<(f64, f64, f64)>,
+    villagers: Vec<(i64, f64, f64, f64)>,
 }
 
-pub fn Herd.new() -> Herd { Herd { mobs: Map.new(), arrows: [], eggs: [], random: 2463534242 } }
+pub fn Herd.new() -> Herd { Herd { mobs: Map.new(), arrows: [], eggs: [], random: 2463534242, zombies: [], villagers: [] } }
 
 /// From 0 up to 1.
 fn Herd.chance(mut h: Herd) -> f64 {
@@ -757,6 +760,7 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
 pub fn World.tick_mobs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey>) {
     let ids: Vec<i64> = []
     for id in w.herd.mobs.keys_view() { ids.push(id) }
+    w.count_folk()
     for id in ids {
         let .Some(m) = w.herd.mobs.remove(id) else { continue }
         let here = (chunk_of(m.x), chunk_of(m.z))
@@ -1036,7 +1040,7 @@ fn World.save_mobs(mut w: World, mut ground: Map<u64, Vec<marrow.Tag>>) {
         // The dying are gone: what they had lies on the ground.
         if edited && m.alive() {
             let list = ground.remove(chunk) ?? []
-            list.push(w.cooled(m.entity, w.trade_tag(m, m.tag(w.names))))
+            list.push(w.cooled(m.entity, w.mob_tag(m)))
             ground.insert(chunk, move list)
             m.kept = true
         }
@@ -1054,6 +1058,9 @@ fn World.unload_mobs(mut w: World) {
     }
     for id in gone { let _ = w.herd.mobs.remove(id) }
 }
+
+/// All that is saved of a mob, for the disk and for a portal alike.
+fn World.mob_tag(w: World, m: Mob) -> marrow.Tag { w.trade_tag(m, m.tag(w.names)) }
 
 fn Mob.tag(m: Mob, names: StateNames) -> marrow.Tag {
     let place: Vec<marrow.Tag> = [.Double(m.x), .Double(m.y), .Double(m.z)]

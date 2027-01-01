@@ -176,6 +176,8 @@ fn World.ridden(mut w: World, r: Ride) {
     let y = r.low[1]
     let z = (r.low[2] + r.high[2]) / 2.0
     let flung = r.flung[0] != 0.0 || r.flung[1] != 0.0 || r.flung[2] != 0.0
+    // the land it left changes with the land it reaches, or a save has it in both or neither
+    w.touch(chunk_at((x - r.moved[0]).floor().to_i32(), (z - r.moved[2]).floor().to_i32()))
     w.touch(chunk_at(x.floor().to_i32(), z.floor().to_i32()))
     let i = r.at.to_u64()
     match r.what {

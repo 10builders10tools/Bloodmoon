@@ -711,7 +711,7 @@ fn cross_things(mut from: World, mut to: World) {
         if m.alive() {
             if from.takes(m.entity, m.x, m.y, m.z, m.width, m.height) is .Some(cell) {
                 if find_exit(from, mut to, cell, m.x, m.y, m.z, m.width, m.height) is .Some(out) {
-                    moved = arrive(mut to, m.tag(from.names), out, (m.vx, m.vy, m.vz))
+                    moved = arrive(mut to, from.mob_tag(m), out, (m.vx, m.vy, m.vz))
                 }
             }
         }

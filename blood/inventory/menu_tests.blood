@@ -226,3 +226,19 @@ test "a merchant's result is paid from either slot and only once per take" {
     m.click(.Pickup, 0, 2, rules)
     assert m.cursor.count == 3 && m.sold.len() == 1
 }
+
+test "a picked deal past the first is that one or nothing, the first one searches them all" {
+    let rules = test_rules()?
+    let two: Vec<Deal> = [
+        Deal { a: Stack.of(1, 5), b: Stack.empty(), out: Stack.of(2, 1), left: 2 },
+        Deal { a: Stack.of(3, 5), b: Stack.empty(), out: Stack.of(4, 1), left: 2 },
+    ]
+    let m = Menu.merchant(two)
+    m.choose(1, rules)
+    put(mut m, rules, 1, 1, 10)
+    m.refresh(rules)
+    assert m.result.is_empty()
+    m.choose(0, rules)
+    m.refresh(rules)
+    assert m.result.item == 2
+}

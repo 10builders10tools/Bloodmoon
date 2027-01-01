@@ -61,6 +61,8 @@ fn World.fit(w: World, mut m: Mob) {
 
 /// One tick of the age, the breeding cooldown and love.
 fn World.grow(w: World, mut m: Mob) {
+    // what counts has to reach the disk, though the animal stands still
+    if m.age != 0 || m.love > 0 { m.kept = false }
     if m.age < 0 {
         m.age += 1
         if m.age == 0 { w.grown(mut m) }

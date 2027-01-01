@@ -203,13 +203,16 @@ fn Menu.payment(m: Menu, deal: u64) -> Option<u64> {
     .None
 }
 
-/// Vanilla's `MerchantContainer.updateSellItem`: the picked deal, else the first that is paid.
+/// Vanilla's `getRecipeFor`: a picked deal past the first is that one or none, else the first paid.
 fn Menu.offer(mut m: Menu) {
     m.result = Stack.empty()
     let found: Option<u64> = .None
-    if m.pick < m.deals.len() && m.payment(m.pick) is .Some(_) { found = .Some(m.pick) }
-    for i in 0..m.deals.len() {
-        if found.is_none() && m.payment(i) is .Some(_) { found = .Some(i) }
+    if m.pick > 0 && m.pick < m.deals.len() {
+        if m.payment(m.pick) is .Some(_) { found = .Some(m.pick) }
+    } else {
+        for i in 0..m.deals.len() {
+            if found.is_none() && m.payment(i) is .Some(_) { found = .Some(i) }
+        }
     }
     if found is .Some(i) {
         m.matched = i

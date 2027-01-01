@@ -6,6 +6,7 @@ namespace server
 const PLACE_REACH: i32 = 16
 const PLACE_HEIGHT: i32 = 4
 const PLACE_CHECK: i64 = 100
+const CLAIM_CHECK: f64 = 16.0
 /// The wait before looking again when the last look found nothing.
 const PLACE_WAIT: i32 = 600
 /// Vanilla's villager schedule.
@@ -38,14 +39,22 @@ const CURED_LITTLE_GOSSIP: i32 = 25
 
 /// The profession whose job block this is, of vanilla's `PoiTypes`.
 fn job_of(block: str) -> u8 {
-    let blocks: [str; 13] = [
-        "blast_furnace", "smoker", "cartography_table", "brewing_stand", "composter", "barrel", "fletching_table", "cauldron", "lectern",
-        "stonecutter", "loom", "smithing_table", "grindstone",
-    ]
-    let jobs: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14]
-    let name = if block.ends_with("_cauldron") { "cauldron" } else { block }
-    for i in 0..13u64 { if blocks[i] == name { return jobs[i] } }
-    JOB_NONE
+    match block {
+        "blast_furnace" => 1,
+        "smoker" => 2,
+        "cartography_table" => 3,
+        "brewing_stand" => 4,
+        "composter" => 5,
+        "barrel" => 6,
+        "fletching_table" => 7,
+        "cauldron" | "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => 8,
+        "lectern" => 9,
+        "stonecutter" => 10,
+        "loom" => 12,
+        "smithing_table" => 13,
+        "grindstone" => 14,
+        _ => JOB_NONE,
+    }
 }
 
 /// Whether the land still has what a claim points at. Land that is not loaded says nothing.
@@ -60,27 +69,29 @@ fn World.still(w: World, at: (i32, i32, i32), what: str, job: u8) -> bool {
 fn World.mind_places(mut w: World, mut m: Mob) {
     if m.folk.wait > 0 { m.folk.wait -= 1 }
     if m.folk.customer >= 0 || (w.pulse.time.to_i64() + m.entity) % PLACE_CHECK != 0 { return }
-    if m.folk.site is .Some(at) && !w.still(at, "job", m.folk.job) {
+    // vanilla checks a claim only from close by, so one left across a portal is kept
+    // shortcut: claims carry no dimension, add it if villagers near the origin lose theirs
+    if m.folk.site is .Some(at) && apart_from(m, at) <= CLAIM_CHECK && !w.still(at, "job", m.folk.job) {
         m.folk.site = .None
         m.kept = false
     }
-    if m.folk.bed is .Some(at) && !w.still(at, "bed", 0) {
+    if m.folk.bed is .Some(at) && apart_from(m, at) <= CLAIM_CHECK && !w.still(at, "bed", 0) {
         m.folk.bed = .None
         m.kept = false
     }
-    if m.folk.bell is .Some(at) && !w.still(at, "bell", 0) { m.folk.bell = .None }
+    if m.folk.bell is .Some(at) && apart_from(m, at) <= CLAIM_CHECK && !w.still(at, "bell", 0) { m.folk.bell = .None }
     let works = m.age >= 0 && m.folk.job != JOB_NITWIT
     // Someone who has traded keeps the profession and looks for another block of it.
     let sworn = m.folk.job != JOB_NONE && (m.folk.xp > 0 || m.folk.level > 1)
     if m.folk.site is .None && m.folk.job != JOB_NONE && m.folk.job != JOB_NITWIT && !sworn { w.employ(mut m, JOB_NONE) }
     let seek_job = works && m.folk.site is .None
     if m.folk.wait > 0 || (!seek_job && m.folk.bed is .Some(_) && m.folk.bell is .Some(_)) { return }
-    let sites: Vec<(i32, i32, i32)> = []
-    let beds: Vec<(i32, i32, i32)> = []
+    let sites: Set<u64> = Set.new()
+    let beds: Set<u64> = Set.new()
     for id in w.herd.mobs.keys_view() {
         if w.herd.mobs.get_view(id) is .Some(o) {
-            if o.folk.site is .Some(at) { sites.push(at) }
-            if o.folk.bed is .Some(at) { beds.push(at) }
+            if o.folk.site is .Some(at) { let _ = sites.insert(box_key(at)) }
+            if o.folk.bed is .Some(at) { let _ = beds.insert(box_key(at)) }
             // the bell is shared, so one who knows it tells the rest
             if m.folk.bell is .None && o.folk.bell is .Some(at) && distance_to(o, m.x, m.y, m.z) <= BELL_HEARD { m.folk.bell = .Some(at) }
         }
@@ -98,7 +109,7 @@ fn World.mind_places(mut w: World, mut m: Mob) {
                     if state == 0 { continue }
                     let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
                     if name.ends_with("_bed") {
-                        if m.folk.bed is .None && property(w.data, state, "part") == "head" && !beds.contains(at) {
+                        if m.folk.bed is .None && property(w.data, state, "part") == "head" && !beds.contains(box_key(at)) {
                             m.folk.bed = .Some(at)
                             found = true
                         }
@@ -109,7 +120,7 @@ fn World.mind_places(mut w: World, mut m: Mob) {
                         }
                     } else if works && m.folk.site is .None {
                         let job = job_of(name)
-                        if job == JOB_NONE || (sworn && job != m.folk.job) || sites.contains(at) { continue }
+                        if job == JOB_NONE || (sworn && job != m.folk.job) || sites.contains(box_key(at)) { continue }
                         m.folk.site = .Some(at)
                         found = true
                         if job != m.folk.job { w.employ(mut m, job) }
@@ -131,17 +142,41 @@ fn World.employ(mut w: World, mut m: Mob, job: u8) {
 
 fn apart_from(m: Mob, at: (i32, i32, i32)) -> f64 { distance_to(m, at.0.to_f64() + 0.5, at.1.to_f64(), at.2.to_f64() + 0.5) }
 
-/// The nearest mob of one of the two kinds within `range`, its id and place.
-fn World.nearest_mob(w: World, m: Mob, first: Kind, second: Kind, range: f64) -> Option<(i64, f64, f64, f64)> {
-    let best: Option<(i64, f64, f64, f64)> = .None
-    let near = range
+fn World.count_folk(mut w: World) {
+    let zombies: Vec<(f64, f64, f64)> = []
+    let villagers: Vec<(i64, f64, f64, f64)> = []
     for id in w.herd.mobs.keys_view() {
-        let .Some(o) = w.herd.mobs.get_view(id) else { continue }
-        if (o.kind != first && o.kind != second) || !o.alive() { continue }
-        let d = distance_to(m, o.x, o.y, o.z)
+        let .Some(m) = w.herd.mobs.get_view(id) else { continue }
+        if !m.alive() { continue }
+        if m.kind == .Zombie || m.kind == .ZombieVillager { zombies.push((m.x, m.y, m.z)) }
+        if m.kind == .Villager { villagers.push((m.entity, m.x, m.y, m.z)) }
+    }
+    w.herd.zombies = move zombies
+    w.herd.villagers = move villagers
+}
+
+/// The nearest zombie within `range`.
+fn World.zombie_near(w: World, m: Mob, range: f64) -> Option<(f64, f64, f64)> {
+    let best: Option<(f64, f64, f64)> = .None
+    let near = range
+    for z in w.herd.zombies {
+        let d = distance_to(m, z.0, z.1, z.2)
         if d <= near {
             near = d
-            best = .Some((o.entity, o.x, o.y, o.z))
+            best = .Some(z)
+        }
+    }
+    best
+}
+
+fn World.villager_near(w: World, m: Mob, range: f64) -> Option<(i64, f64, f64, f64)> {
+    let best: Option<(i64, f64, f64, f64)> = .None
+    let near = range
+    for v in w.herd.villagers {
+        let d = distance_to(m, v.1, v.2, v.3)
+        if d <= near {
+            near = d
+            best = .Some(v)
         }
     }
     best
@@ -159,8 +194,8 @@ fn World.head_for(w: World, mut m: Mob, to: Option<(i32, i32, i32)>, pace: f64) 
 /// where the time of day puts it.
 fn World.plan(mut w: World, mut m: Mob) {
     if (w.pulse.time.to_i64() + m.entity) % PREY_CHECK != 0 { return }
-    if w.nearest_mob(m, .Zombie, .ZombieVillager, FLEE_RANGE) is .Some(z) {
-        let (dx, dz) = (m.x - z.1, m.z - z.3)
+    if w.zombie_near(m, FLEE_RANGE) is .Some(z) {
+        let (dx, dz) = (m.x - z.0, m.z - z.2)
         let d = std.num.max(std.f64.sqrt(dx * dx + dz * dz), 0.1)
         return w.head_for(mut m, .Some(feet_cell(m.x + dx / d * FLEE_RANGE, m.y, m.z + dz / d * FLEE_RANGE)), FLEE_PACE)
     }
@@ -177,8 +212,8 @@ fn World.plan(mut w: World, mut m: Mob) {
 /// Whoever this one could have a child with.
 fn World.partner(w: World, m: Mob) -> Option<(i64, f64, f64, f64)> {
     if m.age != 0 || m.folk.food < FOOD_TO_BREED { return .None }
-    for id in w.herd.mobs.keys_view() {
-        let .Some(o) = w.herd.mobs.get_view(id) else { continue }
+    for v in w.herd.villagers {
+        let .Some(o) = w.herd.mobs.get_view(v.0) else { continue }
         if o.kind == .Villager && o.entity != m.entity && o.alive() && o.age == 0 && o.folk.food >= FOOD_TO_BREED && !o.folk.asleep
             && distance_to(m, o.x, o.y, o.z) <= BREED_RANGE { return .Some((o.entity, o.x, o.y, o.z)) }
     }
@@ -217,7 +252,7 @@ fn World.rest(mut w: World, mut m: Mob) -> bool {
         return false
     }
     let .Some(at) = m.folk.bed else { return false }
-    if !night || apart_from(m, at) > 2.2 || w.sleepers.contains(box_key(at)) || w.nearest_mob(m, .Zombie, .ZombieVillager, FLEE_RANGE) is .Some(_) { return false }
+    if !night || apart_from(m, at) > 2.2 || w.sleepers.contains(box_key(at)) || w.zombie_near(m, FLEE_RANGE) is .Some(_) { return false }
     if w.bed_at(at) is .None { return false }
     m.folk.asleep = true
     m.folk.health = m.health
@@ -299,18 +334,18 @@ fn World.forage(mut w: World, mut m: Mob) {
 
 /// A free bed near the villager, for a child.
 fn World.spare_bed(w: World, m: Mob) -> Option<(i32, i32, i32)> {
-    let taken: Vec<(i32, i32, i32)> = []
+    let taken: Set<u64> = Set.new()
     for id in w.herd.mobs.keys_view() {
-        if w.herd.mobs.get_view(id) is .Some(o) && o.folk.bed is .Some(at) { taken.push(at) }
+        if w.herd.mobs.get_view(id) is .Some(o) && o.folk.bed is .Some(at) { let _ = taken.insert(box_key(at)) }
     }
-    if m.folk.bed is .Some(at) { taken.push(at) }
+    if m.folk.bed is .Some(at) { let _ = taken.insert(box_key(at)) }
     let (x, y, z) = feet_cell(m.x, m.y, m.z)
     for dx in -PLACE_REACH..PLACE_REACH + 1 {
         for dz in -PLACE_REACH..PLACE_REACH + 1 {
             for dy in -PLACE_HEIGHT..PLACE_HEIGHT + 1 {
                 let at = (x + dx, y + dy, z + dz)
                 let .Some(state) = w.block(at.0, at.1, at.2) else { continue }
-                if state != 0 && w.name_at(at.0, at.1, at.2).ends_with("_bed") && property(w.data, state, "part") == "head" && !taken.contains(at) { return .Some(at) }
+                if state != 0 && w.name_at(at.0, at.1, at.2).ends_with("_bed") && property(w.data, state, "part") == "head" && !taken.contains(box_key(at)) { return .Some(at) }
             }
         }
     }
@@ -383,7 +418,7 @@ fn World.turn_folk(mut w: World, mut m: Mob, into: Kind) {
 fn World.hunt_folk(mut w: World, mut m: Mob) {
     if m.folk.wait > 0 { m.folk.wait -= 1 }
     if (w.pulse.time.to_i64() + m.entity) % PREY_CHECK != 0 { return }
-    let found: Option<(i64, f64, f64, f64)> = if m.brain.target >= 0 { .None } else { w.nearest_mob(m, .Villager, .Villager, PREY_RANGE) }
+    let found: Option<(i64, f64, f64, f64)> = if m.brain.target >= 0 { .None } else { w.villager_near(m, PREY_RANGE) }
     let .Some(prey) = found else { return w.head_for(mut m, .None, 1.0) }
     w.head_for(mut m, .Some(feet_cell(prey.1, prey.2, prey.3)), 1.0)
     if m.folk.wait > 0 || distance_to(m, prey.1, prey.2, prey.3) > PREY_REACH { return }

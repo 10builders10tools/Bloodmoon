@@ -102,7 +102,7 @@ test "two fed villagers have a child when there is a bed for it, and only then" 
         a.folk.food = 12
         b.folk.food = 12
         w.herd.mobs.insert(b.entity, move b)
-        a.entity = a.entity
+        w.count_folk()
         w.pulse.time = (BREED_CHECK - a.entity % BREED_CHECK).to_u64()
         w.breed_folk(mut a)
         assert w.herd.mobs.len() == 1 && a.folk.food == 12
@@ -158,5 +158,78 @@ test "a villager eats only as much food from the ground as makes it willing" {
         w.drop(inventory.Stack.of(w.items.menus.items.find("bread") ?? 0, 5), (m.x, m.y, m.z), (0.0, 0.0, 0.0), 0)
         live(mut w, mut m, PREY_CHECK.to_u64())
         assert m.folk.food == 12 && w.ground.items.len() == 1 && w.ground.items[0].stack.count == 2
+    }
+}
+
+test "a villager restocks at work and not at midnight" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = trader(mut w)?
+        m.folk.job = 7
+        w.learn_trades(mut m)
+        m.folk.site = .Some((1, 0, 0))
+        m.folk.offers[0].uses = 2
+        w.pulse.time = (RESTOCK_CHECK - m.entity % RESTOCK_CHECK).to_u64()
+        clock(mut w, 18000)
+        w.restock(mut m)
+        assert m.folk.offers[0].uses == 2
+        clock(mut w, 3000)
+        w.restock(mut m)
+        assert m.folk.offers[0].uses == 0
+    }
+}
+
+test "a villager keeps its offers, reputation and claims through a portal" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let nether = meadow()?
+        nether.dim = NETHER
+        widen(mut nether)
+        frame(mut w)
+        assert w.light_portal((1, 0, 2))
+        let _ = w.spawn_mob(.Villager, 2.0, 0.0, 2.5)
+        let m = only_mob(mut w)?
+        m.folk.job = 5
+        w.learn_trades(mut m)
+        m.folk.offers[0].uses = 3
+        m.remember([7; 16], 4, 2)
+        m.folk.site = .Some((40, 0, 40))
+        w.herd.mobs.insert(m.entity, move m)
+        cross_things(mut w, mut nether)
+        let back = only_mob(mut nether)?
+        assert back.folk.offers.len() == 2 && back.folk.offers[0].uses == 3 && back.reputation([7; 16]) == 2
+        // the claim is across the portal: too far off to be judged, so the job stays
+        back.entity = PLACE_CHECK - nether.pulse.time.to_i64() % PLACE_CHECK
+        nether.mind_places(mut back)
+        assert back.folk.job == 5 && back.folk.site == .Some((40, 0, 40))
+    }
+}
+
+test "an animal that stands still is saved as it ages" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = trader(mut w)?
+        m.age = BREED_COOLDOWN
+        m.kept = true
+        w.grow(mut m)
+        assert !m.kept
+        m.age = 0
+        m.kept = true
+        w.grow(mut m)
+        assert m.kept
+    }
+}
+
+test "a mob shoved over a chunk border leaves neither land unsaved" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let _ = w.spawn_mob(.Villager, 15.9, 0.0, 0.5)
+        let m = only_mob(mut w)?
+        let r = ride(.Mob, m.entity, m.x, m.y, m.z, m.width, m.height, true)
+        w.herd.mobs.insert(m.entity, move m)
+        w.shift(mut r, 0, 0.5)
+        let _ = w.take_changes()
+        w.ridden(r)
+        assert edited(w) && (if w.columns.get_view(chunk_key((1, 0))) is .Some(c) { c.edited } else { false })
     }
 }
