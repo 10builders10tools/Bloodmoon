@@ -214,3 +214,32 @@ test "fire that comes to stand in a frame by itself opens it, and a bad bed's bl
         assert burning
     }
 }
+
+test "a ridden cart takes its rider through, and what is thrown at a portal comes out the other side" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let nether = meadow()?
+        nether.dim = NETHER
+        widen(mut nether)
+        frame(mut w)
+        assert w.light_portal((1, 0, 2))
+        w.add_cart((2.0, 0.0, 2.5))
+        let here: Map<i32, Client> = Map.new()
+        here.insert(1, joined(w, 1, "Ann", 10))
+        let there: Map<i32, Client> = Map.new()
+        let cart = w.ground.carts[0].entity
+        w.ground.carts[0].rider = 10
+        if here.remove(1) is .Some(client) {
+            client.conn.riding = cart
+            here.insert(1, move client)
+        }
+        // it flew through the portal this tick and is past it now
+        w.herd.eggs.push(Egg { entity: 5, type_id: 0, owner: 10, x: 2.0, y: 1.0, z: 3.4, vx: 0.0, vy: 0.0, vz: 1.5, time: 0, done: false, potion: inventory.Stack.empty() })
+        cross_riders(mut here, mut there, mut w, mut nether)
+        cross_thrown(mut w, mut nether)
+        assert w.ground.carts.is_empty() && nether.ground.carts.len() == 1
+        assert nether.ground.carts[0].rider == 10
+        assert there.get_view(1) is .Some(ann) && ann.conn.dim == NETHER && ann.conn.riding == nether.ground.carts[0].entity
+        assert w.herd.eggs.is_empty() && nether.herd.eggs.len() == 1 && nether.herd.eggs[0].owner == -1
+    }
+}
