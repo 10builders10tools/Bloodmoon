@@ -446,10 +446,10 @@ fn missing_near(around: Vec<(i64, i64)>, ring: i64, have: Set<u64>) -> Vec<(i64,
 }
 
 /// The chunks whose terrain is missing to decorate `undecorated` and finish `fresh`. The decorations
-/// of a chunk may still be known when its own terrain is not.
+/// of a chunk may still be known when the terrain is not that its fences and walls join at the edge.
 fn terrain_needed(fresh: Vec<(i64, i64)>, undecorated: Vec<(i64, i64)>, have: Set<u64>) -> Vec<(i64, i64)> {
     let out = missing_near(undecorated, 1, have)
-    for at in missing_near(fresh, 0, have) {
+    for at in missing_near(fresh, 1, have) {
         if !out.contains(at) { out.push(at) }
     }
     out

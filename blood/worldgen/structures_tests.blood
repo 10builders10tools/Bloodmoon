@@ -412,6 +412,16 @@ test "pillager outposts stand away from villages, with their tower and its chest
         while s.sets[villages].choices.len() != 5 { villages += 1 }
         let at = villages + 1
         assert s.sets[at].away_from == villages && s.sets[at].away == 10
+        // The search by spacing cells finds what looking at every chunk does.
+        for set in 0..s.sets.len() {
+            for (x, z) in [(0i32, 0i32), (-37, 90), (513, -700)] {
+                let slow: Vec<(i32, i32)> = []
+                for sx in x - 12..=x + 12 {
+                    for sz in z - 12..=z + 12 { if s.starts_at(set, sx, sz) { slow.push((sx, sz)) } }
+                }
+                assert s.starts_within(set, x, z, 12) == slow
+            }
+        }
         let built = false
         for (x, z) in starts_of(s, at, 400) {
             for ox in x - 10..=x + 10 {

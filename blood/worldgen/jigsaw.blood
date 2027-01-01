@@ -11,7 +11,7 @@ const P_JIGSAW: u64 = 36
 const J_EMPTY: u64 = 0xFFFFFFFFFFFFFFFF
 const NO_TAG: u64 = 0xFFFFFFFFFFFFFFFF
 // Only the bastion's age processor rises from here.
-const BASTION_Y: i32 = 33
+const BASTION_Y: i32 = 32
 
 const SIDE_UP: u64 = 4
 const SIDE_DOWN: u64 = 5
