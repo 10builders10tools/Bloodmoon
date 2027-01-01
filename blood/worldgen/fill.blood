@@ -84,6 +84,9 @@ fn Aquifer.index(a: Aquifer, x: i32, y: i32, z: i32) -> Option<u64> {
 }
 
 fn Router.aquifer(r: Router, mut t: Terrain, chunk_x: i32, chunk_z: i32, random: Splitter) -> Aquifer {
+    if !r.aquifers {
+        return Aquifer { start_x: 0, start_y: 0, start_z: 0, size_x: 0, size_y: 0, size_z: 0, positions: [], levels: [], known: [], skip_above: 0 }
+    }
     let start_x = floor_div(chunk_x * 16, 16) - 1
     let end_x = floor_div(chunk_x * 16 + 15, 16) + 1
     let start_y = floor_div(MIN_Y, 12) - 1
@@ -276,6 +279,9 @@ fn Router.aquifer_block(r: Router, mut t: Terrain, mut a: Aquifer, x: i32, y: i3
     if density > 0.0 {
         return .None
     }
+    if !r.aquifers {
+        return .Some(if y < r.realm.sea { LAVA } else { AIR })
+    }
     let level = sea(y)
     if y > a.skip_above {
         return .Some(level.at(y))
@@ -371,11 +377,14 @@ fn Router.solid_column(r: Router, x: i32, z: i32) -> Vec<bool> {
 pub fn Router.fill_chunk(r: Router, chunk_x: i32, chunk_z: i32) -> Vec<u16> {
     let t = Terrain { noise: r.noise.state(), surface: r.surface.state() }
     let a = r.aquifer(mut t, chunk_x, chunk_z, r.aquifer_random)
-    let volume = Volume { sx: 16, sy: HEIGHT.to_u64(), sz: 16, mx: chunk_x * 16, my: MIN_Y, mz: chunk_z * 16, px: 1, py: 1, pz: 1 }
+    let tall = (r.realm.top - r.realm.low + 1).to_i64().to_u64()
+    let volume = Volume { sx: 16, sy: tall, sz: 16, mx: chunk_x * 16, my: r.realm.low, mz: chunk_z * 16, px: 1, py: 1, pz: 1 }
     let densities = zeros(volume.len())
     r.noise.fill_vec(mut t.noise, r.final_density, volume, mut densities)
 
-    let blocks = Vec.filled<u16>(volume.len(), AIR)
+    // A chunk's columns are `HEIGHT` long; what lies outside the generated world stays air.
+    let blocks = Vec.filled<u16>(256 * HEIGHT.to_u64(), AIR)
+    let base = (r.realm.low - MIN_Y).to_u64()
     for z in 0..16u64 {
         for x in 0..16u64 {
             let index = volume.index(x, 0, z) + volume.sy
@@ -383,7 +392,8 @@ pub fn Router.fill_chunk(r: Router, chunk_x: i32, chunk_z: i32) -> Vec<u16> {
                 index -= 1
                 let y = volume.block_y(index - volume.index(x, 0, z))
                 let found = r.aquifer_block(mut t, mut a, volume.block_x(x), y, volume.block_z(z), densities[index])
-                blocks[index] = found ?? STONE
+                let column = (z * 16 + x) * HEIGHT.to_u64()
+                blocks[column + base + index - volume.index(x, 0, z)] = found ?? STONE
             }
         }
     }

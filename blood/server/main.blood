@@ -593,7 +593,7 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
     world.spawn_point = read_spawn(args.world) ?? assets.spawn
     world.survival.spawn = world.spawn_point
     world.survival.dimension_type = assets.dimension_type.to_i64().to_i32()
-    let nether = load_nether_world(args.assets, args.data, args.world)?
+    let (under, nether) = load_nether_world(args.assets, args.data, seed, assets.biomes, args.world)?
     nether.become_nether(world)
     read_portals(args.world, mut world, mut nether)
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
@@ -637,7 +637,7 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
         }
         defer std.tasks.Task.join_ok(move askers)
         defer std.sync.Channel.close(tickets)
-        let builder = fork { generate(generator, args.world, names, requests, made) }
+        let builder = fork { generate(generator, under, args.world, names, requests, made) }
         let served = try serve(assets, listener, mut poll, signals, requests, made, mut world, mut nether, gate, tickets, verdicts)
         std.sync.Channel.close(requests)
         let saved = std.tasks.Task.join_ok(move builder)

@@ -7,8 +7,8 @@ const TEMPLATE_AIR: u8 = 1
 // A structure block: never placed, it may mark where loot goes.
 const TEMPLATE_MARKER: u8 = 2
 
-// As far as the chunks searched around a start reach. No template of the jar is longer.
-const MAX_TEMPLATE_SIDE: i32 = 32
+// No template of the jar is longer, the longest are in the bastion's treasure room.
+const MAX_TEMPLATE_SIDE: i32 = 48
 
 @derive(Copy)
 struct TemplateBlock {
@@ -32,6 +32,9 @@ pub struct Template {
     size_z: i32
     palettes: Vec<TemplatePalette>
     blocks: Vec<TemplateBlock>
+    jigsaws: Vec<Jigsaw> = []
+    // Its pool element's processors.
+    swaps: Vec<Swap> = []
 }
 
 fn tag_of(fields: Vec<marrow.Field>, name: str) -> marrow.Tag fails { DataError } {
@@ -52,6 +55,11 @@ fn fields_of(tag: marrow.Tag) -> Vec<marrow.Field> fails { DataError } {
 fn string_of(fields: Vec<marrow.Field>, name: str) -> str {
     if marrow.find_field(fields, name) is .Some(i) && fields[i].tag is .Str(v) { return v.clone() }
     ""
+}
+
+fn int_field(fields: Vec<marrow.Field>, name: str) -> i32 {
+    if marrow.find_field(fields, name) is .Some(i) && fields[i].tag is .Int(v) { return v }
+    0
 }
 
 fn triple(fields: Vec<marrow.Field>, name: str) -> (i32, i32, i32) fails { DataError } {
@@ -110,6 +118,7 @@ fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys
         if palettes[i].states.len() != palettes[0].states.len() { fail bad("$name.nbt has uneven palettes") }
     }
     let blocks: Vec<TemplateBlock> = []
+    let jigsaws: Vec<Jigsaw> = []
     for entry in list_of(doc.root, "blocks")? {
         let fields = fields_of(entry.clone())?
         let (x, y, z) = triple(fields, "pos")?
@@ -119,7 +128,25 @@ fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys
         let holds: u8 = 0
         if marrow.find_field(fields, "nbt") is .Some(i) {
             let nbt = fields_of(fields[i].tag.clone())?
-            if string_of(nbt, "LootTable") == "minecraft:chests/ruined_portal" { holds = HOLDS_PORTAL }
+            let table = string_of(nbt, "LootTable")
+            if table == "minecraft:chests/ruined_portal" { holds = HOLDS_PORTAL }
+            else if table == "minecraft:chests/bastion_bridge" { holds = HOLDS_BASTION_BRIDGE }
+            else if table == "minecraft:chests/bastion_hoglin_stable" { holds = HOLDS_BASTION_STABLE }
+            else if table == "minecraft:chests/bastion_other" { holds = HOLDS_BASTION_OTHER }
+            else if table == "minecraft:chests/bastion_treasure" { holds = HOLDS_BASTION_TREASURE }
+            let pool = string_of(nbt, "pool")
+            if pool != "" {
+                // The block says how it lies as "front_top".
+                let way = p.value(palettes[0].states[state], "orientation").split("_")
+                if way.len() == 2 {
+                    jigsaws.push(Jigsaw {
+                        x, y, z, front: side_named(way[0]), top: side_named(way[1]), name: string_of(nbt, "name").replace("minecraft:", ""),
+                        target: string_of(nbt, "target").replace("minecraft:", ""), pool_name: pool.replace("minecraft:", ""),
+                        rollable: string_of(nbt, "joint") != "aligned", selection: int_field(nbt, "selection_priority"),
+                        placement: int_field(nbt, "placement_priority"),
+                    })
+                }
+            }
             if string_of(nbt, "mode") == "DATA" { holds = marker_holds(string_of(nbt, "metadata")) }
             // A jigsaw turns into its final state.
             let last = string_of(nbt, "final_state")
@@ -134,7 +161,7 @@ fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys
         }
         blocks.push(TemplateBlock { x, y, z, state, holds })
     }
-    Template { size_x: size.0, size_y: size.1, size_z: size.2, palettes, blocks }
+    Template { size_x: size.0, size_y: size.1, size_z: size.2, palettes, blocks, jigsaws }
 }
 
 // Vanilla's `StructureTemplate.transform`: mirrored, then turned about the pivot.

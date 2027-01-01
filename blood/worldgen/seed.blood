@@ -23,6 +23,13 @@ fn Seed.hash(s: Seed, label: str, numbers: [i64]) -> Option<SeedPair> {
     .Some(SeedPair { lo: be_u64(digest[0..8]), hi: be_u64(digest[8..16]) })
 }
 
+/// The Nether's own seed: with a secret of its own, nothing it draws lines up with the overworld.
+pub fn Seed.nether(s: Seed) -> Seed {
+    let secret = s.secret
+    let own: Option<[u8; 32]> = if secret is .Some(key) { .Some(std.hash.blake3_keyed(key, std.bytes.of_str("the_nether"))) } else { .None }
+    Seed { value: s.value, secret: own }
+}
+
 /// A number for what `label` names in one chunk.
 pub fn Seed.in_chunk(s: Seed, label: str, x: i64, z: i64) -> u64 {
     if s.hash("chunk $label", [x, z]) is .Some(p) { return p.lo }

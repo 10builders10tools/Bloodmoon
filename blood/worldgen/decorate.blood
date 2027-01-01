@@ -236,6 +236,24 @@ fn Features.modify(f: Features, mut d: Deco, placed: u64, top: u64, index: u64, 
         out.push((nx, y, nz))
         return
     }
+    if kind == M_LAYERS {
+        // Floor by floor from the top, until a floor takes none.
+        for layer in 0..256u64 {
+            let any = false
+            let count = f.int_get(f.placed[placed].modifiers[index].x, mut d.rand)
+            for _ in 0..count {
+                let px = d.rand.bounded(16) + x
+                let pz = d.rand.bounded(16) + z
+                if out.len() >= MAX_POSITIONS { return }
+                if f.floor_of_layer(d, px, pz, layer) is .Some(py) {
+                    out.push((px, py, pz))
+                    any = true
+                }
+            }
+            if !any { return }
+        }
+        return
+    }
     if kind == M_HEIGHT_RANGE {
         let ny = height_get(f.placed[placed].modifiers[index].height, mut d.rand)
         out.push((x, ny, z))
@@ -392,6 +410,24 @@ fn Features.run_feature(f: Features, mut d: Deco, at: u64, top: u64, depth: u64,
         f.monster_room(mut d, x, y, z)
     } else if kind == F_TREE {
         f.tree(mut d, config, x, y, z)
+    } else if kind == F_OVERLAY && depth < MAX_FEATURE_DEPTH {
+        for i in 0..f.selectors[config].options.len() { f.run_placed(mut d, f.selectors[config].options[i], top, depth + 1, x, y, z) }
+    } else if kind == F_SPREAD {
+        f.glow_spread(mut d, config, x, y, z)
+    } else if kind == F_PILLAR {
+        f.pillar(mut d, config, top, depth, x, y, z)
+    } else if kind == F_PROJECTED {
+        f.projected(mut d, config, x, y, z)
+    } else if kind == F_STEPPED {
+        f.stepped(mut d, config, x, y, z)
+    } else if kind == F_DELTA {
+        f.delta(mut d, config, x, y, z)
+    } else if kind == F_REPLACE {
+        f.replace_blobs(mut d, config, x, y, z)
+    } else if kind == F_SCATTERED {
+        f.scattered(mut d, config, x, y, z)
+    } else if kind == F_FUNGUS {
+        f.fungus(mut d, config, x, y, z)
     } else if kind == F_SEQUENCE && depth < MAX_FEATURE_DEPTH {
         // Stops at the first part that places nothing.
         for i in 0..f.selectors[config].options.len() {

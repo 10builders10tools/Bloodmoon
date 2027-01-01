@@ -21,11 +21,18 @@ const HOLDS_BURIED: u8 = 15
 const HOLDS_CORRIDOR: u8 = 16
 const HOLDS_CROSSING: u8 = 17
 const HOLDS_LIBRARY: u8 = 18
+const HOLDS_FORTRESS: u8 = 19
+const HOLDS_BASTION_BRIDGE: u8 = 20
+const HOLDS_BASTION_STABLE: u8 = 21
+const HOLDS_BASTION_OTHER: u8 = 22
+const HOLDS_BASTION_TREASURE: u8 = 23
 
 /// The loot table of each `holds` from `HOLDS_SHIP_MAP` on.
-pub const HELD_TABLES: [str; 12] = ["chests/shipwreck_map", "chests/shipwreck_treasure", "chests/shipwreck_supply",
+pub const HELD_TABLES: [str; 17] = ["chests/shipwreck_map", "chests/shipwreck_treasure", "chests/shipwreck_supply",
     "chests/ruined_portal", "chests/igloo_chest", "chests/desert_pyramid", "chests/jungle_temple", "chests/jungle_temple_dispenser", "chests/buried_treasure",
-    "chests/stronghold_corridor", "chests/stronghold_crossing", "chests/stronghold_library"]
+    "chests/stronghold_corridor", "chests/stronghold_crossing", "chests/stronghold_library",
+    "chests/nether_bridge",
+    "chests/bastion_bridge", "chests/bastion_hoglin_stable", "chests/bastion_other", "chests/bastion_treasure"]
 
 const FOUR_WAYS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]
 const FACING_BACK: [str; 4] = ["south", "west", "north", "east"]

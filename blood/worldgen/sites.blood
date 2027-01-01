@@ -172,8 +172,10 @@ fn Structures.portal_start(s: Structures, r: Router, tree: BiomeTree, at: u64, c
     let wet = placement == V_OCEAN_FLOOR
     let center = r.floor_at(b.x0 + xs / 2, b.z0 + zs / 2)
     let surface = (if wet { center } else { surface_of(center) }) - 1
-    let lowest = MIN_Y + 15
-    let y = if placement == V_MOUNTAIN { within(mut random, 70, surface - ys) }
+    let lowest = r.realm.low + 15
+    let y = if placement == V_NETHER {
+            if air_pocket { random.between(32, 100) } else if random.float() < 0.5 { random.between(27, 29) } else { random.between(29, 100) }
+        } else if placement == V_MOUNTAIN { within(mut random, 70, surface - ys) }
         else if placement == V_UNDERGROUND { within(mut random, lowest, surface - ys) }
         else if placement == V_BURIED { surface - ys + random.between(2, 8) }
         else { surface }
@@ -184,7 +186,7 @@ fn Structures.portal_start(s: Structures, r: Router, tree: BiomeTree, at: u64, c
         let standing = 0i32
         for i in 0..columns.len() {
             let at_y = std.num.clamp(y - MIN_Y, 0, HEIGHT - 1).to_i64().to_u64()
-            if columns[i][at_y] || !wet && y < SEA_LEVEL { standing += 1 }
+            if columns[i][at_y] || !wet && y < r.realm.sea { standing += 1 }
         }
         if standing >= 3 { break }
         y -= 1

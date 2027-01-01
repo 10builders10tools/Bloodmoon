@@ -58,6 +58,7 @@ const M_NOISE_COUNT: u64 = 10
 const M_NOISE_THRESHOLD: u64 = 11
 const M_CHANCE: u64 = 12
 const M_SURFACE_THRESHOLD: u64 = 13
+const M_LAYERS: u64 = 14
 
 const F_NONE: u64 = 0
 const F_ORE: u64 = 1
@@ -97,6 +98,7 @@ const BIOME_ORDER: [str; 57] = [
     "eroded_badlands", "windswept_savanna", "cherry_grove", "frozen_peaks", "dripstone_caves", "lush_caves",
     "sulfur_caves", "deep_dark", "ice_caves",
 ]
+const NETHER_ORDER: [str; 5] = ["nether_wastes", "soul_sand_valley", "crimson_forest", "warped_forest", "basalt_deltas"]
 
 struct IntRange {
     kind: u64 = 0
@@ -195,6 +197,7 @@ pub struct Features {
     dir: str
     seed: Seed
     mixer: i64
+    realm: Realm
     palette: Palette
     sin: Vec<f32> = []
     foliage: Vec<Simplex> = []
@@ -239,6 +242,7 @@ pub struct Features {
     // Per biome id and step, the placed features of that biome.
     biome_steps: Vec<Vec<Vec<u64>>> = []
     skipped: Vec<str> = []
+    extras: Vec<Extra> = []
 }
 
 /// The features that could not be loaded, with what was missing.
@@ -380,12 +384,12 @@ fn Features.int(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 fails { 
     f.ints.len() - 1
 }
 
-fn y_range(c: std.json.Cursor) -> YRange fails { std.json.Bad, DataError } {
+fn y_range(c: std.json.Cursor, realm: Realm) -> YRange fails { std.json.Bad, DataError } {
     if field(c, ["type"])? is .None {
-        return YRange { kind: HEIGHT_CONSTANT, low: anchor(c)? }
+        return YRange { kind: HEIGHT_CONSTANT, low: anchor(c, realm)? }
     }
     let kind = type_of(c)?
-    let out = YRange { low: anchor(need(c, ["min_inclusive"])?)?, high: anchor(need(c, ["max_inclusive"])?)? }
+    let out = YRange { low: anchor(need(c, ["min_inclusive"])?, realm)?, high: anchor(need(c, ["max_inclusive"])?, realm)? }
     if kind == "uniform" {
         out.kind = HEIGHT_UNIFORM
     } else if kind == "trapezoid" {
@@ -508,8 +512,8 @@ fn Features.predicate(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 ne
         out.kind = Q_INSIDE
     } else if kind == "height_range" {
         out.kind = Q_Y_RANGE
-        out.low = anchor(need(c, ["min_inclusive"])?)?
-        out.high = anchor(need(c, ["max_inclusive"])?)?
+        out.low = anchor(need(c, ["min_inclusive"])?, f.realm)?
+        out.high = anchor(need(c, ["max_inclusive"])?, f.realm)?
     } else if kind == "height_match" {
         out.kind = Q_Y_RANGE
         out.low = small(c, "min_inclusive", 100000)?
@@ -589,14 +593,14 @@ fn Features.provider(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 nee
 fn Features.modifier(mut f: Features, c: std.json.Cursor) -> Modifier needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let kind = type_of(c)?
     let out = Modifier {}
-    if kind == "count" {
-        out.kind = M_COUNT
+    if kind == "count" || kind == "count_on_every_layer" {
+        out.kind = if kind == "count" { M_COUNT } else { M_LAYERS }
         out.x = f.int(need(c, ["count"])?, 0)?
     } else if kind == "in_square" {
         out.kind = M_SQUARE
     } else if kind == "height_range" {
         out.kind = M_HEIGHT_RANGE
-        out.height = y_range(need(c, ["height"])?)?
+        out.height = y_range(need(c, ["height"])?, f.realm)?
     } else if kind == "biome" {
         out.kind = M_BIOME
     } else if kind == "rarity_filter" {
@@ -837,6 +841,11 @@ fn Features.configured(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 n
         out = Feature { kind: F_SIMPLE_BLOCK, at: f.provider(need(c, ["to_place"])?, 0)? }
     } else if kind == "block_column" {
         out = Feature { kind: F_COLUMN, at: f.column_config(c)? }
+    } else if kind == "overlay" || kind == "scattered_ore" || kind == "random_neighbor_spread" || kind == "single_block_pillar"
+        || kind == "projected_random_patchy_square" || kind == "stepped_column_cluster" || kind == "delta_feature"
+        || kind == "netherrack_replace_blobs" || kind == "huge_fungus" {
+        let (made, at) = f.nether_config(kind, c, depth + 1)?
+        out = Feature { kind: made, at }
     } else {
         fail bad("feature type $kind")
     }
@@ -933,7 +942,14 @@ fn Features.order(mut f: Features, biomes: Vec<str>) needs { std.sys.Fs } fails 
     for _ in 0..biomes.len() {
         f.biome_steps.push([])
     }
-    for name in BIOME_ORDER {
+    // The tree names the biomes of every dimension, so the list picks those of this one.
+    let listed: Vec<str> = []
+    if f.realm.nether {
+        for name in NETHER_ORDER { listed.push(name.clone()) }
+    } else {
+        for name in BIOME_ORDER { listed.push(name.clone()) }
+    }
+    for name in listed {
         let id: u64 = 0
         while id < biomes.len() && biomes[id] != name {
             id += 1
@@ -1001,10 +1017,15 @@ fn Features.order(mut f: Features, biomes: Vec<str>) needs { std.sys.Fs } fails 
 /// Reads the features of every overworld biome from the data pack `worldgen` directory `dir`.
 /// `assets` is the `assets/` directory, and `tree` the biome tree chunks were filled with.
 pub fn Features.load(dir: str, assets: str, tree: BiomeTree, seed: Seed) -> Features needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    Features.load_in(Realm.overworld(), dir, assets, tree, seed)?
+}
+
+pub fn Features.load_in(realm: Realm, dir: str, assets: str, tree: BiomeTree, seed: Seed) -> Features needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let f = Features {
         dir: dir.clone(),
         seed: Seed { value: seed.value, secret: seed.secret },
         mixer: biome_mixer_seed(seed),
+        realm,
         palette: Palette.load(assets)?,
         sin: sine_table(),
         foliage: simplex_octaves(2345, 1),

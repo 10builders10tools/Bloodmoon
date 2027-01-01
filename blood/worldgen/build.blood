@@ -9,9 +9,11 @@ const NETHERRACK_BY_DISTANCE: [f64; 14] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.
 const SIDE_OF_TURN: [u8; 4] = [2, 5, 3, 4]
 
 fn Features.build_piece(f: Features, mut d: Deco, templates: Vec<Template>, piece: Piece) {
-    if piece.kind >= P_SH_STRAIGHT {
+    if piece.kind >= NF_BRIDGE && piece.kind <= NF_END_FILLER {
+        f.fortress_piece(mut d, piece)
+    } else if piece.kind >= P_SH_STRAIGHT && piece.kind <= P_SH_FILLER {
         f.stronghold_piece(mut d, piece)
-    } else if piece.kind == P_SHIPWRECK || piece.kind == P_IGLOO || piece.kind == P_PORTAL {
+    } else if piece.kind == P_SHIPWRECK || piece.kind == P_IGLOO || piece.kind == P_PORTAL || piece.kind == P_BASTION {
         f.template_piece(mut d, templates, piece)
     } else if piece.kind == P_DESERT {
         f.desert_pyramid(mut d, piece)
@@ -35,7 +37,7 @@ fn Features.template_piece(f: Features, mut d: Deco, templates: Vec<Template>, p
     let palette = piece.palette
     let p = f.palette
     // Vanilla takes air out of a wreck, and out of a portal without an air pocket.
-    let keeps_air = piece.kind == P_IGLOO || piece.kind == P_PORTAL && piece.air_pocket
+    let keeps_air = piece.kind == P_IGLOO || piece.kind == P_BASTION || piece.kind == P_PORTAL && piece.air_pocket
     let cold = piece.kind == P_PORTAL && piece.can_be_cold && f.temperature(piece.biome, piece.ox, piece.oy, piece.oz) < 0.15
     for i in 0..templates[at].blocks.len() {
         let block = templates[at].blocks[i]
@@ -43,17 +45,21 @@ fn Features.template_piece(f: Features, mut d: Deco, templates: Vec<Template>, p
         if kind == TEMPLATE_MARKER || kind == TEMPLATE_AIR && !keeps_air { continue }
         let (x, y, z) = piece.spot(block.x, block.y, block.z)
         if !d.inside_chunk(x, z) || !inside(y) { continue }
-        let state = p.turned(templates[at].palettes[palette].states[block.state], piece.mirror, piece.turn)
+        let raw = templates[at].palettes[palette].states[block.state]
+        if !templates[at].swaps.is_empty() { raw = f.swapped(mut d, templates[at], raw, y) }
+        let state = p.turned(raw, piece.mirror, piece.turn)
         let there = d.area.get(p, x, y, z)
         if piece.kind == P_PORTAL {
             state = f.weathered(mut d, piece, cold, state)
             if p.in_tag(there, f.kept_tag) { continue }
             if p.is(there, "lava") && !p.has(state, FLAG_FULL_CUBE) { state = there }
+            // Only the Nether's portals are of blackstone.
+            if piece.placement == V_NETHER { state = f.blackened(state) }
         }
         // An igloo keeps dry.
         if piece.kind != P_IGLOO && p.fluid[there.to_u64()] == FLUID_WATER { state = p.with(state, "waterlogged", "true") }
         d.area.set(p, x, y, z, state)
-        if block.holds == HOLDS_PORTAL { d.area.hold(x, y, z, state, block.holds, d.rand.long()) }
+        if block.holds == HOLDS_PORTAL || piece.kind == P_BASTION && block.holds != 0 { d.area.hold(x, y, z, state, block.holds, d.rand.long()) }
     }
     // The markers speak of the chest under them, once it stands.
     for i in 0..templates[at].blocks.len() {
@@ -74,6 +80,19 @@ fn Features.template_piece(f: Features, mut d: Deco, templates: Vec<Template>, p
         }
     }
     if piece.kind == P_PORTAL { f.portal_ground(mut d, piece, cold) }
+}
+
+// Vanilla's `RuleProcessor`: the first rule that takes the block says what it becomes.
+fn Features.swapped(f: Features, mut d: Deco, template: Template, state: u16, y: i32) -> u16 {
+    let p = f.palette
+    for i in 0..template.swaps.len() {
+        let rule = template.swaps[i]
+        if !rule.any && (if rule.exact { state != rule.from } else { p.block[state.to_u64()] != p.block[rule.from.to_u64()] }) { continue }
+        if rule.chance < 1.0 && d.rand.float() >= rule.chance { continue }
+        if rule.rising > 0.0 && d.rand.float() > rule.rising * std.num.min(span_of(y - BASTION_Y), 100).to_f32() / 100.0 { continue }
+        return rule.to
+    }
+    state
 }
 
 // Vanilla's rule and age processors.
@@ -108,6 +127,33 @@ fn Features.weathered(f: Features, mut d: Deco, piece: Piece, cold: bool, state:
     out
 }
 
+// Vanilla's `BlackstoneReplaceProcessor`.
+fn Features.blackened(f: Features, state: u16) -> u16 {
+    let p = f.palette
+    let name = p.names[p.block[state.to_u64()].to_u64()].replace("minecraft:", "")
+    let stone = if name == "cobblestone" || name == "mossy_cobblestone" { "blackstone" }
+        else if name == "stone" { "polished_blackstone" }
+        else if name == "stone_bricks" || name == "mossy_stone_bricks" { "polished_blackstone_bricks" }
+        else if name == "cobblestone_stairs" || name == "mossy_cobblestone_stairs" { "blackstone_stairs" }
+        else if name == "stone_stairs" { "polished_blackstone_stairs" }
+        else if name == "stone_brick_stairs" || name == "mossy_stone_brick_stairs" { "polished_blackstone_brick_stairs" }
+        else if name == "cobblestone_slab" || name == "mossy_cobblestone_slab" { "blackstone_slab" }
+        else if name == "smooth_stone_slab" || name == "stone_slab" { "polished_blackstone_slab" }
+        else if name == "stone_brick_slab" || name == "mossy_stone_brick_slab" { "polished_blackstone_brick_slab" }
+        else if name == "stone_brick_wall" || name == "mossy_stone_brick_wall" { "polished_blackstone_brick_wall" }
+        else if name == "cobblestone_wall" || name == "mossy_cobblestone_wall" { "blackstone_wall" }
+        else if name == "chiseled_stone_bricks" { "chiseled_polished_blackstone" }
+        else if name == "cracked_stone_bricks" { "cracked_polished_blackstone_bricks" }
+        else if name == "iron_bars" { "iron_chain" }
+        else { return state }
+    let out = p.state(stone) ?? state
+    for property in ["facing", "half", "type"] {
+        let value = p.value(state, property)
+        if value != "" { out = p.with(out, property, value) }
+    }
+    out
+}
+
 /// Vanilla's `withPropertiesOf`.
 fn Palette.like(p: Palette, name: str, old: u16) -> u16 {
     let state = p.parse(name)
@@ -122,7 +168,7 @@ fn Features.netherrack_here(f: Features, mut d: Deco, cold: bool, x: i32, y: i32
     if !d.inside_chunk(x, z) { return }
     let p = f.palette
     let there = d.area.get(p, x, y, z)
-    if p.is(there, "air") || p.is(there, "obsidian") || p.is(there, "lava") || p.in_tag(there, f.kept_tag) { return }
+    if p.is(there, "air") || p.is(there, "obsidian") || p.is(there, "lava") && !f.realm.nether || p.in_tag(there, f.kept_tag) { return }
     d.area.set(p, x, y, z, p.parse(if !cold && d.rand.float() < 0.07 { "magma_block" } else { "netherrack" }))
 }
 

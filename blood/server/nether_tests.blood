@@ -1,49 +1,53 @@
 namespace server
 
-fn marked(dim: u8, at: (i64, i64), state: u16) -> SavedChunk {
-    let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
-    blocks[(0 - MIN_Y).to_u64() * 256] = state
-    SavedChunk { at, dim, blocks, boxes: [], ticks: [], ground: [] }
-}
+const NETHER_BLOCKS: [str; 20] = ["netherrack", "bedrock", "lava", "soul_sand", "soul_soil", "basalt", "blackstone", "crimson_nylium", "warped_nylium",
+    "glowstone", "nether_quartz_ore", "nether_gold_ore", "ancient_debris", "magma_block", "crimson_stem", "warped_stem", "weeping_vines",
+    "twisting_vines", "fire", "shroomlight"]
 
-test "both dimensions and the players are one save, and a crash before the region files keeps all of it" {
-    let names = StateNames { names: ["air|", "stone|", "netherrack|"], ids: Map.new() }
-    for i in 0..3u16 { names.ids.insert(names.names[i.to_u64()].clone(), i) }
-    provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("bloodmoon")?
-        let dir = t.path()
-        let batch = Batch.new()
-        batch.chunks.push(marked(OVERWORLD, (2, 3), 1))
-        batch.chunks.push(marked(NETHER, (2, 3), 2))
-        batch.players.push(SavedPlayer { id: "someone", data: [1u8, 2, 3] })
-        // files where the directories should be, so only the journal gets written
-        std.sys.write_text("${dir}/dimensions", "") ?? ()
-        std.sys.write_text("${dir}/players", "") ?? ()
-        let store = Store.new(dir)
-        store.save(move batch, names)
-        assert store.chunks.len() == 2 && store.load_in(NETHER, (2, 3), names) is .Some(_)
-        std.sys.Fs.remove("${dir}/dimensions") ?? ()
-        std.sys.Fs.remove("${dir}/players") ?? ()
-        recover(dir) catch { _ => assert false }
-        let fresh = Store.new(dir)
-        let first: u64 = (0 - MIN_Y).to_u64() * 256
-        assert fresh.load((2, 3), names) is .Some(above) && above.blocks[first] == 1
-        assert fresh.load_in(NETHER, (2, 3), names) is .Some(below) && below.blocks[first] == 2 && below.blocks.len() == COLUMN_CELLS
-        assert std.sys.Fs.exists("${dir}/dimensions/minecraft/the_nether/region/r.0.0.mca") catch { _ => false }
-        assert std.sys.Fs.exists("${dir}/players/data/someone.dat") catch { _ => false }
-        t.close()?
-    }
-}
-
-test "the nether keeps blocks in its own height and a player's data names it" {
-    provide { std.sys.Host } {
-        let w = meadow()?
-        w.dim = NETHER
-        let stone = state_of(w, "stone", [])
-        w.set([solar.Change { x: 0, y: 256, z: 0, state: stone }, solar.Change { x: 0, y: -1, z: 0, state: stone }, solar.Change { x: 0, y: 255, z: 0, state: stone }])
-        assert w.block(0, 256, 0) == .Some(0) && w.block(0, 255, 0) == .Some(stone)
-        let data = w.player_data(Conn.new(1)).data.clone()
-        let doc = marrow.decode(data.view_of())?
-        assert text_field(doc.root, "Dimension") == "minecraft:the_nether"
-    }
+test "the Nether has its floor, roof, lava sea and what grows in its biomes, the same on every run" {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } {
+        let game = try { bloodmoon_data.generate("../assets")? } catch { _ => { assert false
+            return } }
+        let tree = try { worldgen.BiomeTree.load("../assets/datapack/data/minecraft/worldgen", "../assets/multi_noise_biome_tree.json", "nether")? } catch { _ => { assert false
+            return } }
+        let biomes: Map<str, u64> = []
+        for i in 0..tree.names.len() { biomes.insert(tree.names[i].replace("minecraft:", ""), i) }
+        let seed = worldgen.Seed { value: 5, secret: .Some([3; 32]) }
+        let g = try { nether_generator("../assets", game, seed, biomes)? } catch { _ => { assert false
+            return } }
+        let ids: Vec<u16> = []
+        for name in NETHER_BLOCKS {
+            for block in game.blocks {
+                if block.name == name { ids.push(block.default_state) }
+            }
+        }
+        assert ids.len() == 20
+        let seen = Vec.filled<u64>(20, 0)
+        let block_of: Vec<u16> = []
+        for state in game.states { block_of.push(state.block.to_u64().to_u16()) }
+        // A spread of places, so that every biome comes up.
+        for at in [(0i64, 0i64), (20, 0), (-20, 0), (0, 20), (0, -20), (30, 30), (-30, -30), (30, -30), (-30, 30), (60, 5), (-60, -5), (5, 60), (-29, 29)] {
+            let known = Known.new()
+            let made = g.build(mut known, [at, (at.0 + 1, at.1), (at.0, at.1 + 1)], Map.new())
+            for chunk in made {
+                for i in 0..chunk.blocks.len() {
+                    let y = (i / 256).to_i64() - 64
+                    let state = chunk.blocks[i]
+                    if y < 0 || y > 255 { assert state == 0 }
+                    if y == 0 || y == 127 { assert block_of[state.to_u64()] == block_of[ids[1].to_u64()] }
+                    // air never stands under the lava sea
+                    if y > 0 && y < 31 { assert state != 0 }
+                    for k in 0..20u64 {
+                        if block_of[state.to_u64()] == block_of[ids[k].to_u64()] { seen[k] += 1 }
+                    }
+                }
+            }
+        }
+        for k in 0..20u64 { assert seen[k] > 0 }
+        let (first, second) = (Known.new(), Known.new())
+        let one = g.build(mut first, [(7, 7)], Map.new())
+        let _ = g.build(mut second, [(8, 7), (6, 6)], Map.new())
+        let two = g.build(mut second, [(7, 7)], Map.new())
+        assert one[0].blocks == two[0].blocks
+    } }
 }

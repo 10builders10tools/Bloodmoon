@@ -201,3 +201,136 @@ test "strongholds lie in rings the secret picks, each with one portal room and i
         assert frames == 12 && cages == 1 && chests > 0
     }
 }
+
+test "the Nether has fortresses and ruined portals of blackstone, the overworld neither" {
+    provide { std.sys.Host } {
+        let tree = BiomeTree.load(data_dir(), "${assets_dir()}/multi_noise_biome_tree.json", "nether")?
+        let seed = Seed { value: 1, secret: .Some([7; 32]) }
+        let realm = Realm.load(data_dir(), "nether")?
+        let f = Features.load_in(realm, data_dir(), assets_dir(), tree, seed)?
+        let s = Structures.load(data_dir(), tree.names, f, seed)?
+        assert s.sets.len() == 2
+        let over = Structures.load(data_dir(), tree.names, load_features(overworld_tree()?, 1)?, seed)?
+        for i in 0..over.sets.len() {
+            for k in 0..over.sets[i].choices.len() { assert over.sets[i].choices[k].kind != S_FORTRESS }
+        }
+        // Every kind of piece turns up over a few fortresses, and none overlaps another.
+        let kinds: Set<u64> = Set.new()
+        for n in 0i32..20 {
+            let r = s.source("layout", n, 0, 1)
+            let pieces = fortress(mut r, n * 500, 0)
+            assert pieces[0].kind == NF_BRIDGE_CROSSING && bottom(pieces) >= 48 && (top(pieces) <= 70 || top(pieces) - bottom(pieces) > 22)
+            for i in 0..pieces.len() {
+                let _ = kinds.insert(pieces[i].kind)
+                for j in i + 1..pieces.len() { assert !pieces[i].area.hits(pieces[j].area) }
+            }
+        }
+        assert kinds.len() == 14
+        let router = Router.load(data_dir(), "nether", seed)?
+        let p = f.palette
+        let rack = p.state("netherrack")?
+        let around: Vec<Vec<u16>> = []
+        let biomes: Vec<Vec<u8>> = []
+        for _ in 0..9 {
+            around.push(Vec.filled<u16>(98304, p.air))
+            biomes.push(Vec.filled<u8>(1536, 0))
+        }
+        // A whole fortress, chunk by chunk.
+        let r = s.source("layout", 3, 0, 1)
+        let pieces = fortress(mut r, 0, 0)
+        let (bricks, chests, spawners) = (0u64, 0u64, 0u64)
+        for cx in -8i32..9 {
+            for cz in -8i32..9 {
+                let here: Vec<Piece> = []
+                for i in 0..pieces.len() {
+                    if pieces[i].area.x1 >= cx * 16 && pieces[i].area.x0 < cx * 16 + 16 && pieces[i].area.z1 >= cz * 16 && pieces[i].area.z0 < cz * 16 + 16 {
+                        here.push(pieces[i].dup())
+                    }
+                }
+                if here.is_empty() { continue }
+                let d = Deco { area: Area.new(p, cx, cz, around.clone())?, rand: Rand.new(1), biomes: biomes.clone(), chunk_x: cx, chunk_z: cz }
+                for i in 0..here.len() { f.build_piece(mut d, s.templates, here[i]) }
+                for write in d.area.writes {
+                    if p.is(write.state, "nether_bricks") { bricks += 1 }
+                    if p.is(write.state, "spawner") { spawners += 1 }
+                    if write.holds == HOLDS_FORTRESS { chests += 1 }
+                }
+            }
+        }
+        assert bricks > 2000 && chests > 0 && spawners <= 2
+        // A portal of the Nether: blackstone, never stone.
+        let black = 0u64
+        let seen = 0u64
+        let at = 0u64
+        while at < s.sets.len() && s.sets[at].choices[0].kind != S_RUINED_PORTAL { at += 1 }
+        for x in -40i32..40 {
+            for z in -40i32..40 {
+                if seen >= 3 || !s.starts_at(at, x, z) { continue }
+                let portal = s.start(router, tree, at, x, z)
+                if portal.is_empty() { continue }
+                seen += 1
+                assert portal[0].oy >= 15 && portal[0].oy <= 100
+                let ground: Vec<Vec<u16>> = []
+                for _ in 0..9 { ground.push(Vec.filled<u16>(98304, rack)) }
+                let (cx, cz) = ((portal[0].area.x0 + portal[0].area.x1) / 2 >> 4, (portal[0].area.z0 + portal[0].area.z1) / 2 >> 4)
+                let d = Deco { area: Area.new(p, cx, cz, ground)?, rand: Rand.new(1), biomes: biomes.clone(), chunk_x: cx, chunk_z: cz }
+                f.build_piece(mut d, s.templates, portal[0])
+                for write in d.area.writes {
+                    let name = p.names[p.block[write.state.to_u64()].to_u64()].clone()
+                    assert !name.ends_with("stone_bricks") || name.ends_with("blackstone_bricks") || name.ends_with("polished_blackstone_bricks")
+                    if name.ends_with("blackstone") || name.ends_with("blackstone_bricks") { black += 1 }
+                }
+            }
+        }
+        assert seen == 3 && black > 0
+    }
+}
+
+test "bastions grow from their jigsaws, with loot and degraded walls" {
+    provide { std.sys.Host } {
+        let tree = BiomeTree.load(data_dir(), "${assets_dir()}/multi_noise_biome_tree.json", "nether")?
+        let seed = Seed { value: 1, secret: .Some([7; 32]) }
+        let f = Features.load_in(Realm.load(data_dir(), "nether")?, data_dir(), assets_dir(), tree, seed)?
+        let s = Structures.load(data_dir(), tree.names, f, seed)?
+        let router = Router.load(data_dir(), "nether", seed)?
+        let p = f.palette
+        let at = 0u64
+        while at < s.sets.len() && s.sets[at].choices.len() != 2 { at += 1 }
+        let choice = 0u64
+        while s.sets[at].choices[choice].kind != S_BASTION { choice += 1 }
+        let around: Vec<Vec<u16>> = []
+        let biomes: Vec<Vec<u8>> = []
+        for _ in 0..9 {
+            around.push(Vec.filled<u16>(98304, p.air))
+            biomes.push(Vec.filled<u8>(1536, 0))
+        }
+        let (seen, most, chests, cracked) = (0u64, 0u64, 0u64, 0u64)
+        for x in 0i32..40 {
+            if seen >= 8 { break }
+            let pieces = s.bastion_start(router, tree, at, choice, x * 40, 7)
+            if pieces.is_empty() { continue }
+            seen += 1
+            most = std.num.max(most, pieces.len())
+            assert pieces[0].area.y0 == 32
+            assert s.bastion_start(router, tree, at, choice, x * 40, 7).len() == pieces.len()
+            let here: Vec<Bx> = []
+            for i in 0..pieces.len() { here.push(pieces[i].area.dup()) }
+            for cx in (pieces[0].area.x0 >> 4) - 6..(pieces[0].area.x0 >> 4) + 7 {
+                for cz in (pieces[0].area.z0 >> 4) - 6..(pieces[0].area.z0 >> 4) + 7 {
+                    let d = Deco { area: Area.new(p, cx, cz, around.clone())?, rand: Rand.new(1), biomes: biomes.clone(), chunk_x: cx, chunk_z: cz }
+                    for i in 0..pieces.len() {
+                        if pieces[i].area.x1 >= cx * 16 && pieces[i].area.x0 < cx * 16 + 16 && pieces[i].area.z1 >= cz * 16 && pieces[i].area.z0 < cz * 16 + 16 {
+                            f.build_piece(mut d, s.templates, pieces[i])
+                        }
+                    }
+                    for write in d.area.writes {
+                        if write.holds >= HOLDS_BASTION_BRIDGE { chests += 1 }
+                        if p.is(write.state, "cracked_polished_blackstone_bricks") { cracked += 1 }
+                        assert !p.is(write.state, "jigsaw") && !p.is(write.state, "structure_block")
+                    }
+                }
+            }
+        }
+        assert seen >= 4 && most > 20 && chests > 0 && cracked > 0
+    }
+}

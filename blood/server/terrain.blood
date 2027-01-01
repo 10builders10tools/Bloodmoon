@@ -26,15 +26,13 @@ pub struct Generator {
     structures: worldgen.Structures,
     /// Registry id of each biome in the tree.
     biome_ids: Vec<u16>,
-    /// For the stand-in nether.
-    bedrock: u16,
-    netherrack: u16,
-    nether_biome: u16,
     /// `KIND_*` bits per block state.
     kinds: Vec<u8>,
     rules: placing.Rules,
     /// Fences, panes and walls, which join what stands beside them.
     joins: Vec<bool>,
+    // The Nether cuts its caves first, so the surface rules cover their floors.
+    nether: bool,
 }
 
 /// The blocks around the ones being joined.
@@ -272,8 +270,9 @@ fn cells<V: Clone>(m: Map<u64, Vec<V>>, at: (i64, i64)) -> Vec<Vec<V>> {
 fn Generator.carve(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
     let (x, z) = (at.0.to_i32(), at.1.to_i32())
     let columns = g.router.fill_chunk(x, z)
+    if g.nether { g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns) }
     g.router.build_surface_around(g.surface, cells(known.climates, at), x, z, mut columns)
-    g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns)
+    if !g.nether { g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns) }
     columns
 }
 
@@ -425,7 +424,7 @@ fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view
         put_values(mut part, biomes.view_of()[from..from + 4096], 1, 8)
         climate.push(move part)
     }
-    Made { at, dim: OVERWORLD, blocks, parts, climate, boxes, ticks, ground, fresh: saved.is_none(), biomes: biome_cells(biomes) }
+    Made { at, dim: if g.nether { NETHER } else { OVERWORLD }, blocks, parts, climate, boxes, ticks, ground, fresh: saved.is_none(), biomes: biome_cells(biomes) }
 }
 
 /// Every chunk within `ring` of one in `around` that `have` lacks, each once.
@@ -495,8 +494,9 @@ fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, save
 
 /// Loads, generates and saves chunks until `jobs` closes and all of them are done. `false` when
 /// something could not be saved.
-pub fn generate(g: Generator, dir: str, names: StateNames, jobs: std.sync.Channel<Job>, made: std.sync.Channel<Made>) -> bool needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn generate(g: Generator, under: Generator, dir: str, names: StateNames, jobs: std.sync.Channel<Job>, made: std.sync.Channel<Made>) -> bool needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let known = Known.new()
+    let known_below = Known.new()
     let store = Store.new(dir)
     let open = true
     while open {
@@ -513,25 +513,28 @@ pub fn generate(g: Generator, dir: str, names: StateNames, jobs: std.sync.Channe
                 .Make { dim, at } => if dim == NETHER { below.push(at) } else { wanted.push(at) },
                 .Save { batch: b } => { batch = .Some(b) },
             }
-            if batch.is_none() && wanted.len() < BATCH {
+            if batch.is_none() && wanted.len() + below.len() < BATCH {
                 if jobs.try_recv() is .Ok(more) { next = .Some(more) }
             }
         }
-        if !wanted.is_empty() {
-            let saved: Map<u64, SavedChunk> = Map.new()
-            for at in wanted {
-                if store.load(at, names) is .Some(c) { saved.insert(chunk_key(at), move c) }
-            }
-            let built = g.build(mut known, wanted, saved)
-            while !built.is_empty() {
-                let one = try { built.pop()? } catch { NotFound { .. } => break }
-                let _ = made.try_send(move one)
-            }
-        }
-        for at in below { let _ = made.try_send(g.nether(at, store.load_in(NETHER, at, names))) }
+        if !wanted.is_empty() { g.answer(mut known, mut store, OVERWORLD, wanted, names, made) }
+        if !below.is_empty() { under.answer(mut known_below, mut store, NETHER, below, names, made) }
         if move batch is .Some(b) { store.save(move b, names) }
     }
     store.finish(names)
+}
+
+/// Loads or generates these chunks of one dimension and sends them to the world.
+fn Generator.answer(g: Generator, mut known: Known, mut store: Store, dim: u8, wanted: Vec<(i64, i64)>, names: StateNames, made: std.sync.Channel<Made>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    let saved: Map<u64, SavedChunk> = Map.new()
+    for at in wanted {
+        if store.load_in(dim, at, names) is .Some(c) { saved.insert(chunk_key(at), move c) }
+    }
+    let built = g.build(mut known, wanted, saved)
+    while !built.is_empty() {
+        let one = try { built.pop()? } catch { NotFound { .. } => break }
+        let _ = made.try_send(move one)
+    }
 }
 
 /// Feet position on dry land near the origin, or on the sea without any nearby.
@@ -564,7 +567,7 @@ fn Generator.dry(g: Generator, block: |u64| -> u16) -> Option<u64> {
     .Some(y)
 }
 
-/// `biomes` are the registry ids by name.
+// The state kinds of `KIND_*`.
 fn state_kinds(data: bloodmoon_data.Data) -> Vec<u8> {
     let kinds: Vec<u8> = Vec.with_capacity(data.states.len())
     for s in data.states {
@@ -579,6 +582,83 @@ fn state_kinds(data: bloodmoon_data.Data) -> Vec<u8> {
     kinds
 }
 
+fn joining(data: bloodmoon_data.Data) -> Vec<bool> {
+    let joins: Vec<bool> = []
+    for state in data.states {
+        let name = data.blocks[state.block.to_u64()].name
+        joins.push(name.ends_with("_fence") || name.ends_with("_wall") || name.ends_with("_pane") || name.ends_with("_bars"))
+    }
+    joins
+}
+
+fn biome_ids(tree: worldgen.BiomeTree, biomes: Map<str, u64>) -> Vec<u16> fails { Bad } {
+    let ids: Vec<u16> = []
+    for name in tree.names {
+        let short = if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() }
+        let .Some(id) = biomes.lookup(short) else { fail Bad { why: "no biome $name" } }
+        ids.push(id.to_u16())
+    }
+    ids
+}
+
+fn load_generator(assets: str, data: bloodmoon_data.Data, seed: worldgen.Seed, biomes: Map<str, u64>) -> Generator needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let dir = "$assets/datapack/data/minecraft/worldgen"
+    let blocks = "$assets/blocks.json"
+    try {
+        let router = worldgen.Router.load(dir, "overworld", seed)?
+        let tree = worldgen.BiomeTree.load(dir, "$assets/multi_noise_biome_tree.json", "overworld")?
+        let surface = worldgen.Surface.load(dir, "overworld", blocks, tree.names, seed)?
+        let carvers = worldgen.Carvers.load(dir, blocks, tree, seed)?
+        let features = worldgen.Features.load(dir, assets, tree, seed)?
+        let structures = worldgen.Structures.load(dir, tree.names, features, seed)?
+        let ids = biome_ids(tree, biomes)?
+        Generator { router, surface, tree, carvers, features, structures, biome_ids: ids, kinds: state_kinds(data), rules: placing.Rules.new(data), joins: joining(data), nether: false }
+    } catch {
+        worldgen.DataError { what } => fail Bad { why: "terrain data: $what" }
+        std.json.Bad { .. } => fail Bad { why: "terrain data is not valid JSON" }
+        std.Malformed { .. } => fail Bad { why: "terrain data is not valid text" }
+        _ => ?
+    }
+}
+
+/// The generator of the Nether of the world with `seed`. `Made` keeps the overworld's layout, from
+/// y -64 in 24 sections; the Nether fills y 0 to 255 of it, sections 4 to 19, and air is around that.
+pub fn load_nether(assets: str, data_file: str, seed: worldgen.Seed, biomes: Map<str, u64>) -> Generator needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let game = try {
+        bloodmoon_data.load(data_file)?
+    } catch {
+        bloodmoon_data.Bad { what } => fail Bad { why: "$data_file: $what" }
+        _ => ?
+    }
+    nether_generator(assets, game.data, seed, biomes)?
+}
+
+fn nether_generator(assets: str, data: bloodmoon_data.Data, seed: worldgen.Seed, biomes: Map<str, u64>) -> Generator needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let dir = "$assets/datapack/data/minecraft/worldgen"
+    let blocks = "$assets/blocks.json"
+    let own = seed.nether()
+    try {
+        let realm = worldgen.Realm.load(dir, "nether")?
+        let router = worldgen.Router.load(dir, "nether", own)?
+        let tree = worldgen.BiomeTree.load(dir, "$assets/multi_noise_biome_tree.json", "nether")?
+        let surface = worldgen.Surface.load(dir, "nether", blocks, tree.names, own)?
+        let carvers = worldgen.Carvers.load_in(realm, dir, blocks, tree, own)?
+        let features = worldgen.Features.load_in(realm, dir, assets, tree, own)?
+        let structures = worldgen.Structures.load(dir, tree.names, features, own)?
+        let ids = biome_ids(tree, biomes)?
+        Generator {
+            router, surface, tree, carvers, features, structures, biome_ids: ids,
+            kinds: state_kinds(data), rules: placing.Rules.new(data), joins: joining(data), nether: true,
+        }
+    } catch {
+        worldgen.DataError { what } => fail Bad { why: "terrain data: $what" }
+        std.json.Bad { .. } => fail Bad { why: "terrain data is not valid JSON" }
+        std.Malformed { .. } => fail Bad { why: "terrain data is not valid text" }
+        _ => ?
+    }
+}
+
+/// `biomes` are the registry ids by name.
 pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Map<str, u64>, dir_world: str) -> (Generator, World) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
     let game = try {
         bloodmoon_data.load(data_file)?
@@ -590,32 +670,12 @@ pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Ma
     let .Some(light) = solar.Solar.new(light_states(game.data), -64, SECTIONS, true) else {
         fail Bad { why: "the light tables are invalid" }
     }
-    let dir = "$assets/datapack/data/minecraft/worldgen"
-    let blocks = "$assets/blocks.json"
+    let g = load_generator(assets, game.data, seed, biomes)?
     try {
-        let router = worldgen.Router.load(dir, "overworld", seed)?
-        let tree = worldgen.BiomeTree.load(dir, "$assets/multi_noise_biome_tree.json", "overworld")?
-        let surface = worldgen.Surface.load(dir, "overworld", blocks, tree.names, seed)?
-        let carvers = worldgen.Carvers.load(dir, blocks, tree, seed)?
-        let features = worldgen.Features.load(dir, assets, tree, seed)?
-        let structures = worldgen.Structures.load(dir, tree.names, features, seed)?
         // the world grows its own trees, so it has a second set away from the generator's workers
+        let dir = "$assets/datapack/data/minecraft/worldgen"
+        let tree = worldgen.BiomeTree.load(dir, "$assets/multi_noise_biome_tree.json", "overworld")?
         let saplings = load_saplings(worldgen.Features.load(dir, assets, tree, seed)?)?
-        let ids: Vec<u16> = []
-        for name in tree.names {
-            let short = if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() }
-            let .Some(id) = biomes.lookup(short) else { fail Bad { why: "no biome $name" } }
-            ids.push(id.to_u16())
-        }
-        let joins: Vec<bool> = []
-        for state in game.data.states {
-            let name = game.data.blocks[state.block.to_u64()].name
-            joins.push(name.ends_with("_fence") || name.ends_with("_wall") || name.ends_with("_pane") || name.ends_with("_bars"))
-        }
-        let .Some(nether_biome) = biomes.lookup("nether_wastes") else { fail Bad { why: "no biome nether_wastes" } }
-        let bedrock = block_named(game.data, "bedrock")
-        let netherrack = block_named(game.data, "netherrack")
-        let g = Generator { bedrock, netherrack, nether_biome: nether_biome.to_u16(), router, surface, tree, carvers, features, structures, biome_ids: ids, kinds: kinds.clone(), rules: placing.Rules.new(game.data), joins }
         let items = load_items(assets)?
         let survival = load_survival(assets, game.data, items)?
         let world = World.new(move light, move kinds, move game.data, move items, dir_world.clone())
@@ -630,26 +690,20 @@ pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Ma
     }
 }
 
-fn block_named(data: bloodmoon_data.Data, name: str) -> u16 {
-    for b in data.blocks {
-        if b.name == name { return b.default_state }
-    }
-    0
-}
-
-/// A second world with its own tables, without sky light.
-pub fn load_nether_world(assets: str, data_file: str, dir_world: str) -> World needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+/// A second world with its own tables, without sky light, and what makes its land.
+pub fn load_nether_world(assets: str, data_file: str, seed: worldgen.Seed, biomes: Map<str, u64>, dir_world: str) -> (Generator, World) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
     let game = try {
         bloodmoon_data.load(data_file)?
     } catch {
         bloodmoon_data.Bad { what } => fail Bad { why: "$data_file: $what" }
         _ => ?
     }
+    let g = nether_generator(assets, game.data, seed, biomes)?
     let kinds = state_kinds(game.data)
     let .Some(light) = solar.Solar.new(light_states(game.data), MIN_Y, SECTIONS, false) else { fail Bad { why: "the light tables are invalid" } }
     let items = load_items(assets)?
     let survival = load_survival(assets, game.data, items)?
     let world = World.new(move light, move kinds, move game.data, move items, dir_world.clone())
     world.survival = move survival
-    world
+    (g, move world)
 }
