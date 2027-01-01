@@ -620,6 +620,36 @@ test "hoppers feed a furnace from the top and side and empty it below, over a sa
     }
 }
 
+test "a shulker box that burns or blows up as an item leaves what was in it" {
+    provide { std.sys.Host } {
+        for burns in [true, false] {
+            let w = survival_world()?
+            let stacks = Vec.filled(27, inventory.Stack.empty())
+            stacks[3] = item(w, "netherite_ingot", 40)
+            stacks[26] = item(w, "netherite_sword", 1)
+            let filled = item(w, "shulker_box", 1)
+            filled.patch.push(inventory.Component { name: CONTAINER.clone(), removed: false, data: w.items.pack(stacks) })
+            w.drop(filled, (4.5, 0.0, 4.5), (0.0, 0.0, 0.0), 0)
+            if burns {
+                put(mut w, (4, 0, 4), state_of(w, "fire", []))
+                pass_ticks(mut w, 20)
+            } else {
+                let nobody: Map<i32, Client> = Map.new()
+                w.add_tnt(5.5, 0.0, 4.5, (0.0, 0.0, 0.0), 1)
+                for _ in 0..2 { tick_tnt(mut nobody, mut w, [(0, 0)]) }
+            }
+            let (ingots, swords, boxes): (u64, u64, u64) = (0, 0, 0)
+            for one in w.ground.items {
+                let name = if one.stack.is_empty() { "" } else { w.items.menus.items.list[one.stack.item].name.clone() }
+                if name == "netherite_ingot" { ingots += one.stack.count }
+                if name == "netherite_sword" { swords += one.stack.count }
+                if name == "shulker_box" { boxes += 1 }
+            }
+            assert ingots == 40 && swords == 1 && boxes == 0
+        }
+    }
+}
+
 test "a shulker box carries its contents through breaking, pistons and a dispenser" {
     provide { std.sys.Host } {
         let w = survival_world()?

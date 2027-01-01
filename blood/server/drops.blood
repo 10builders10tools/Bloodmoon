@@ -440,6 +440,7 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
         let harm = w.burns(one)
         one.burning = if harm == 0 { 0 } else { std.num.min(one.burning + harm, ITEM_HEALTH) }
         let burnt = one.burning >= ITEM_HEALTH
+        if burnt { w.spill_destroyed(one.stack, (one.x, one.y, one.z)) }
         if one.age >= LIFETIME || one.y < (MIN_Y - 64).to_f64() || burnt { one.stack = inventory.Stack.empty() }
         let (mx, my, mz) = (one.x - one.told.0, one.y - one.told.1, one.z - one.told.2)
         let still = mx * mx + my * my + mz * mz < LEAST_MOVE

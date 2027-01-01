@@ -341,7 +341,8 @@ fn World.scatter(mut w: World, blast: Blast, mut around: Nearby, first_new: i64)
         w.ground.items[i].kept = false
         w.ground.items[i].burning = std.num.min(w.ground.items[i].burning.to_u32().to_f32() + hit.0.ceil(), ITEM_HEALTH.to_u32().to_f32()).to_u32().to_u8()
         if w.ground.items[i].burning >= ITEM_HEALTH {
-            w.ground.items[i].stack = inventory.Stack.empty()
+            let gone = std.mem.replace(mut w.ground.items[i].stack, inventory.Stack.empty())
+            w.spill_destroyed(gone, (x, y, z))
             continue
         }
         w.ground.items[i].vx += hit.1.0
