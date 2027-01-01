@@ -4,18 +4,28 @@ namespace worldgen
 // A start is worked out from the world's secret and its own chunk alone, so that any load order
 // finds the same one.
 
-// Vanilla's reach of structure references, in chunks.
-const REFERENCE_REACH: i32 = 8
 const SEA_LEVEL: i32 = 63
 
 const S_MINESHAFT: u64 = 0
 const S_MESA_MINESHAFT: u64 = 1
+const S_SHIPWRECK: u64 = 2
+const S_BEACHED_SHIPWRECK: u64 = 3
+const S_RUINED_PORTAL: u64 = 4
+const S_IGLOO: u64 = 5
+const S_DESERT_PYRAMID: u64 = 6
+const S_JUNGLE_TEMPLE: u64 = 7
+const S_BURIED_TREASURE: u64 = 8
+
+// Vanilla's structure sets that are ported, with how many chunks a piece of one can reach.
+const SETS: [(str, i32); 7] = [("buried_treasures", 0), ("mineshafts", 8), ("shipwrecks", 2), ("ruined_portals", 2), ("igloos", 2),
+    ("desert_pyramids", 2), ("jungle_temples", 2)]
 
 struct Choice {
     weight: i32
     kind: u64
     // By biome index.
     biomes: Vec<bool>
+    setups: Vec<PortalSetup> = []
 }
 
 struct StructureSet {
@@ -24,12 +34,15 @@ struct StructureSet {
     salt: i64
     frequency: f64
     triangular: bool
+    reach: i32
     choices: Vec<Choice>
 }
 
 pub struct Structures {
     seed: Seed
     sets: Vec<StructureSet> = []
+    pub templates: Vec<Template> = []
+    template_names: Vec<str> = []
 }
 
 /// A box of blocks, both ends included.
@@ -66,18 +79,35 @@ fn biome_tag(dir: str, names: Vec<str>, tag: str, mut out: Vec<bool>, depth: u64
 fn Structures.choice(dir: str, names: Vec<str>, name: str, weight: i32) -> Option<Choice> needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let text = std.sys.Fs.read_text("$dir/structure/${name.replace("minecraft:", "")}.json")?
     let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
-    let kind = type_of(c)?
-    if kind != "mineshaft" { return .None }
-    let mesa = need(c, ["mineshaft_type"])?.as_str()? == "mesa"
+    let type_name = type_of(c)?
+    let setups: Vec<PortalSetup> = []
+    let kind = if type_name == "mineshaft" {
+        if need(c, ["mineshaft_type"])?.as_str()? == "mesa" { S_MESA_MINESHAFT } else { S_MINESHAFT }
+    } else if type_name == "shipwreck" {
+        if need(c, ["is_beached"])?.as_bool()? { S_BEACHED_SHIPWRECK } else { S_SHIPWRECK }
+    } else if type_name == "ruined_portal" {
+        let list = need(c, ["setups"])?
+        while list.next_elem()? is .Some(entry) { setups.push(portal_setup(entry)?) }
+        if setups.is_empty() { return .None }
+        S_RUINED_PORTAL
+    } else if type_name == "igloo" { S_IGLOO }
+    else if type_name == "desert_pyramid" { S_DESERT_PYRAMID }
+    else if type_name == "jungle_temple" { S_JUNGLE_TEMPLE }
+    else if type_name == "buried_treasure" { S_BURIED_TREASURE }
+    else { return .None }
+    // The nether's portal has no place here.
+    for i in 0..setups.len() {
+        if setups[i].placement == V_NETHER { return .None }
+    }
     let biomes = Vec.filled<bool>(names.len(), false)
     biome_tag(dir, names, need(c, ["biomes"])?.as_str()?, mut biomes, 0)?
-    .Some(Choice { weight, kind: if mesa { S_MESA_MINESHAFT } else { S_MINESHAFT }, biomes })
+    .Some(Choice { weight, kind, biomes, setups })
 }
 
-/// Reads the structure sets that are ported. `names` are the biome tree's.
-pub fn Structures.load(dir: str, names: Vec<str>, seed: Seed) -> Structures needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+/// Reads the structure sets that are ported and their templates. `names` are the biome tree's.
+pub fn Structures.load(dir: str, names: Vec<str>, f: Features, seed: Seed) -> Structures needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let out = Structures { seed: Seed { value: seed.value, secret: seed.secret } }
-    for file in ["mineshafts"] {
+    for (file, reach) in SETS {
         let text = std.sys.Fs.read_text("$dir/structure_set/$file.json")?
         let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
         let placement = need(c, ["placement"])?
@@ -93,11 +123,16 @@ pub fn Structures.load(dir: str, names: Vec<str>, seed: Seed) -> Structures need
         out.sets.push(StructureSet {
             spacing,
             separation,
-            salt: int_of(need(placement, ["salt"])?)?.to_i64(),
+            salt: need(placement, ["salt"])?.as_i64()?,
             frequency: if field(placement, ["frequency"])? is .Some(_) { decimal(placement, "frequency")? } else { 1.0 },
             triangular: field(placement, ["spread_type"])? is .Some(v) && v.as_str()? == "triangular",
+            reach,
             choices,
         })
+    }
+    for name in template_names() {
+        out.templates.push(f.palette.template("$dir/../structure", name)?)
+        out.template_names.push(name.clone())
     }
     out
 }
@@ -141,6 +176,36 @@ fn Router.biome_point(r: Router, tree: BiomeTree, x: i32, y: i32, z: i32) -> u8 
     tree.find(mut last, move point)
 }
 
+fn Structures.allows(s: Structures, r: Router, tree: BiomeTree, at: u64, choice: u64, x: i32, y: i32, z: i32) -> bool {
+    let biome = r.biome_point(tree, x, y, z)
+    s.sets[at].choices[choice].biomes[biome.to_u64()]
+}
+
+fn Structures.mineshaft_start(s: Structures, r: Router, tree: BiomeTree, at: u64, choice: u64, x: i32, z: i32) -> Vec<Piece> {
+    let mesa = s.sets[at].choices[choice].kind == S_MESA_MINESHAFT
+    let random = s.source("layout", x, z, s.sets[at].salt)
+    let pieces = mineshaft(mut random, x, z, mesa)
+    let (low, high) = (bottom(pieces), top(pieces))
+    let dy = if mesa {
+        // The surface the terrain starts from, at the middle of the whole thing.
+        let (cx, cz) = middle(pieces)
+        let state = r.surface.state()
+        let known: Map<u64, i32> = []
+        let surface = r.estimate(mut state, mut known, cx, cz)
+        let wanted = if surface <= SEA_LEVEL { SEA_LEVEL } else { random.between(SEA_LEVEL, surface) }
+        wanted - (low + (high - low + 1) / 2)
+    } else {
+        // Vanilla's `moveBelowSeaLevel`.
+        let most = SEA_LEVEL - 10
+        let put = high - low + 1 + MIN_Y + 1
+        if put < most { put += random.bounded(most - put) }
+        put - high
+    }
+    if !s.allows(r, tree, at, choice, x * 16 + 7, 50 + dy, z * 16) { return [] }
+    for i in 0..pieces.len() { pieces[i].raise(dy) }
+    pieces
+}
+
 // The pieces of the structure starting here, none when the biome will not have one.
 fn Structures.start(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, z: i32) -> Vec<Piece> {
     let left: Vec<u64> = []
@@ -156,30 +221,14 @@ fn Structures.start(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, 
             n += 1
         }
         let choice = left[n]
-        let mesa = s.sets[at].choices[choice].kind == S_MESA_MINESHAFT
-        let random = s.source("layout", x, z, s.sets[at].salt)
-        let pieces = mineshaft(mut random, x, z, mesa)
-        let (low, high) = (bottom(pieces), top(pieces))
-        let dy = if mesa {
-            // The surface the terrain starts from, at the middle of the whole thing.
-            let (cx, cz) = middle(pieces)
-            let state = r.surface.state()
-            let known: Map<u64, i32> = []
-            let surface = r.estimate(mut state, mut known, cx, cz)
-            let wanted = if surface <= SEA_LEVEL { SEA_LEVEL } else { random.between(SEA_LEVEL, surface) }
-            wanted - (low + (high - low + 1) / 2)
-        } else {
-            // Vanilla's `moveBelowSeaLevel`.
-            let most = SEA_LEVEL - 10
-            let put = high - low + 1 + MIN_Y + 1
-            if put < most { put += random.bounded(most - put) }
-            put - high
-        }
-        let biome = r.biome_point(tree, x * 16 + 7, 50 + dy, z * 16)
-        if s.sets[at].choices[choice].biomes[biome.to_u64()] {
-            for i in 0..pieces.len() { pieces[i].raise(dy) }
-            return pieces
-        }
+        let kind = s.sets[at].choices[choice].kind
+        let pieces = if kind == S_MINESHAFT || kind == S_MESA_MINESHAFT { s.mineshaft_start(r, tree, at, choice, x, z) }
+            else if kind == S_SHIPWRECK || kind == S_BEACHED_SHIPWRECK { s.shipwreck_start(r, tree, at, choice, x, z) }
+            else if kind == S_RUINED_PORTAL { s.portal_start(r, tree, at, choice, x, z) }
+            else if kind == S_IGLOO { s.igloo_start(r, tree, at, choice, x, z) }
+            else if kind == S_BURIED_TREASURE { s.treasure_start(r, tree, at, choice, x, z) }
+            else { s.temple_start(r, tree, at, choice, x, z) }
+        if !pieces.is_empty() { return pieces }
         let _ = left.remove(n) catch { NotFound { .. } => return [] }
     }
     []
@@ -189,12 +238,14 @@ fn Structures.start(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, 
 pub fn Structures.pieces_in(s: Structures, r: Router, tree: BiomeTree, chunk_x: i32, chunk_z: i32) -> Vec<Piece> {
     let out: Vec<Piece> = []
     let (bx, bz) = (chunk_x * 16, chunk_z * 16)
-    let chunk = Bx { x0: bx, y0: MIN_Y, z0: bz, x1: bx + 15, y1: MIN_Y + HEIGHT - 1, z1: bz + 15 }
     for at in 0..s.sets.len() {
-        for x in chunk_x - REFERENCE_REACH..=chunk_x + REFERENCE_REACH {
-            for z in chunk_z - REFERENCE_REACH..=chunk_z + REFERENCE_REACH {
+        let reach = s.sets[at].reach
+        for x in chunk_x - reach..=chunk_x + reach {
+            for z in chunk_z - reach..=chunk_z + reach {
                 if !s.starts_at(at, x, z) { continue }
                 for piece in s.start(r, tree, at, x, z) {
+                    let m = piece.margin
+                    let chunk = Bx { x0: bx - m, y0: MIN_Y, z0: bz - m, x1: bx + 15 + m, y1: MIN_Y + HEIGHT - 1, z1: bz + 15 + m }
                     if piece.area.hits(chunk) { out.push(piece.dup()) }
                 }
             }

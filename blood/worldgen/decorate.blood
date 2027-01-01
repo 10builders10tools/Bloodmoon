@@ -7,7 +7,6 @@ const MAX_POSITIONS: u64 = 4096
 
 // The chunk being decorated and everything it may touch.
 // Vanilla's `underground_structures`.
-const STRUCTURE_STEP: u64 = 3
 
 struct Deco {
     area: Area
@@ -444,7 +443,7 @@ fn Features.select(f: Features, mut d: Deco, kind: u64, config: u64) -> u64 {
 ///
 /// A neighbour is seen as carved; vanilla also sees what was decorated there before.
 /// Callers apply the lists of the nine chunks around a position by chunk x, then chunk z.
-pub fn Features.decorate(f: Features, chunk_x: i32, chunk_z: i32, around: Vec<Vec<u16>>, biomes: Vec<Vec<u8>>, pieces: Vec<Piece>) -> Vec<Write> fails { DataError } {
+pub fn Features.decorate(f: Features, chunk_x: i32, chunk_z: i32, around: Vec<Vec<u16>>, biomes: Vec<Vec<u8>>, pieces: Vec<Piece>, templates: Vec<Template>) -> Vec<Write> fails { DataError } {
     if biomes.len() != 9 {
         fail bad("decorating needs nine chunks of biomes")
     }
@@ -466,12 +465,16 @@ pub fn Features.decorate(f: Features, chunk_x: i32, chunk_z: i32, around: Vec<Ve
     let present = Vec.filled<bool>(f.placed.len(), false)
     for step in 0..f.steps.len() {
         // Structures go before the features of their step.
-        if step == STRUCTURE_STEP && !pieces.is_empty() {
+        let due = false
+        for i in 0..pieces.len() { due = due || pieces[i].step == step }
+        if due {
             let place: [i64; 2] = [chunk_x.to_i64(), chunk_z.to_i64()]
-            d.rand = if f.seed.hash("pieces", place) is .Some(p) { Rand { source: Xoroshiro.new(p.lo, p.hi) } }
+            d.rand = if f.seed.hash("pieces $step", place) is .Some(p) { Rand { source: Xoroshiro.new(p.lo, p.hi) } }
                 else { Rand.new(decorator_seed(population, 0, step)) }
             d.area.building = true
-            for i in 0..pieces.len() { f.mineshaft_piece(mut d, pieces[i]) }
+            for i in 0..pieces.len() {
+                if pieces[i].step == step { f.build_piece(mut d, templates, pieces[i]) }
+            }
             d.area.building = false
         }
         for i in 0..present.len() {

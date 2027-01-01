@@ -1,0 +1,144 @@
+namespace worldgen
+
+// The data pack's structure templates, and vanilla's `StructureTemplate` placing one chunk of them.
+
+const TEMPLATE_BLOCK: u8 = 0
+const TEMPLATE_AIR: u8 = 1
+// A structure block: never placed, it may mark where loot goes.
+const TEMPLATE_MARKER: u8 = 2
+
+// No template of the jar is near this.
+const MAX_TEMPLATE_SIDE: i32 = 64
+
+@derive(Copy)
+struct TemplateBlock {
+    x: i32
+    y: i32
+    z: i32
+    // Index into a palette.
+    state: u64
+    // The `HOLDS_*` of a chest, or of the chest under a marker.
+    holds: u8
+}
+
+struct TemplatePalette {
+    states: Vec<u16>
+    kinds: Vec<u8>
+}
+
+pub struct Template {
+    size_x: i32
+    size_y: i32
+    size_z: i32
+    palettes: Vec<TemplatePalette>
+    blocks: Vec<TemplateBlock>
+}
+
+fn tag_of(fields: Vec<marrow.Field>, name: str) -> marrow.Tag fails { DataError } {
+    let .Some(i) = marrow.find_field(fields, name) else { fail bad("template without $name") }
+    fields[i].tag.clone()
+}
+
+fn list_of(fields: Vec<marrow.Field>, name: str) -> Vec<marrow.Tag> fails { DataError } {
+    let .List(items) = tag_of(fields, name)? else { fail bad("template: $name is not a list") }
+    items
+}
+
+fn fields_of(tag: marrow.Tag) -> Vec<marrow.Field> fails { DataError } {
+    let .Compound(fields) = tag else { fail bad("template: not a compound") }
+    fields.clone()
+}
+
+fn string_of(fields: Vec<marrow.Field>, name: str) -> str {
+    if marrow.find_field(fields, name) is .Some(i) && fields[i].tag is .Str(v) { return v.clone() }
+    ""
+}
+
+fn triple(fields: Vec<marrow.Field>, name: str) -> (i32, i32, i32) fails { DataError } {
+    let list = list_of(fields, name)?
+    if list.len() != 3 { fail bad("template: $name has no three numbers") }
+    let out: [i32; 3] = [0, 0, 0]
+    for i in 0..3u64 {
+        let .Int(v) = list[i] else { fail bad("template: $name has no three numbers") }
+        if v < 0 || v > MAX_TEMPLATE_SIDE { fail bad("template too large") }
+        out[i] = v
+    }
+    (out[0], out[1], out[2])
+}
+
+fn Palette.template_palette(p: Palette, list: Vec<marrow.Tag>) -> TemplatePalette fails { DataError } {
+    let out = TemplatePalette { states: [], kinds: [] }
+    for entry in list {
+        let fields = fields_of(entry.clone())?
+        let name = string_of(fields, "id")
+        let state = p.state(name)?
+        if marrow.find_field(fields, "properties") is .Some(i) {
+            for property in fields_of(fields[i].tag.clone())? {
+                if property.tag is .Str(value) { state = p.with(state, property.name, value) }
+            }
+        }
+        let short_name = short(name)
+        out.states.push(state)
+        out.kinds.push(if short_name == "air" { TEMPLATE_AIR } else if short_name == "structure_block" { TEMPLATE_MARKER } else { TEMPLATE_BLOCK })
+    }
+    out
+}
+
+fn marker_holds(name: str) -> u8 {
+    if name == "map_chest" { HOLDS_SHIP_MAP } else if name == "treasure_chest" { HOLDS_SHIP_TREASURE }
+    else if name == "supply_chest" { HOLDS_SHIP_SUPPLY } else if name == "chest" { HOLDS_IGLOO } else { 0 }
+}
+
+/// Reads `structure/<name>.nbt` of the data pack.
+fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys.Fs } fails { DataError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read("$dir/$name.nbt")?
+    let doc = try {
+        marrow.decode(marrow.decompress(.Gzip, bytes)?)?
+    } catch { _ => fail bad("$name.nbt cannot be read") }
+    let size = triple(doc.root, "size")?
+    let palettes: Vec<TemplatePalette> = []
+    if marrow.find_field(doc.root, "palettes") is .Some(_) {
+        for list in list_of(doc.root, "palettes")? {
+            let .List(entries) = list else { fail bad("template: a palette is not a list") }
+            palettes.push(p.template_palette(entries)?)
+        }
+    } else {
+        palettes.push(p.template_palette(list_of(doc.root, "palette")?)?)
+    }
+    let blocks: Vec<TemplateBlock> = []
+    for entry in list_of(doc.root, "blocks")? {
+        let fields = fields_of(entry.clone())?
+        let (x, y, z) = triple(fields, "pos")?
+        let .Int(index) = tag_of(fields, "state")? else { fail bad("template: state is not a number") }
+        let state = index.to_i64().to_u64()
+        if palettes.is_empty() || state >= palettes[0].states.len() { fail bad("template: state out of range") }
+        let holds: u8 = 0
+        if marrow.find_field(fields, "nbt") is .Some(i) {
+            let nbt = fields_of(fields[i].tag.clone())?
+            if string_of(nbt, "LootTable") == "minecraft:chests/ruined_portal" { holds = HOLDS_PORTAL }
+            if string_of(nbt, "mode") == "DATA" { holds = marker_holds(string_of(nbt, "metadata")) }
+            // A jigsaw turns into its final state.
+            let last = string_of(nbt, "final_state")
+            if last != "" {
+                let became = p.parse(last.replace("minecraft:", ""))
+                for i in 0..palettes.len() {
+                    palettes[i].states.push(became)
+                    palettes[i].kinds.push(if p.is_air(became) { TEMPLATE_AIR } else { TEMPLATE_BLOCK })
+                }
+                state = palettes[0].states.len() - 1
+            }
+        }
+        blocks.push(TemplateBlock { x, y, z, state, holds })
+    }
+    Template { size_x: size.0, size_y: size.1, size_z: size.2, palettes, blocks }
+}
+
+// Vanilla's `StructureTemplate.transform`: mirrored, then turned about the pivot.
+fn transform(x: i32, z: i32, mirror: u64, quarters: u64, px: i32, pz: i32) -> (i32, i32) {
+    let x = if mirror == MIRROR_FRONT_BACK { -x } else { x }
+    let z = if mirror == MIRROR_LEFT_RIGHT { -z } else { z }
+    if quarters == 1 { (px + pz - z, pz - px + x) }
+    else if quarters == 2 { (px + px - x, pz + pz - z) }
+    else if quarters == 3 { (px - pz + z, px + pz - x) }
+    else { (x, z) }
+}

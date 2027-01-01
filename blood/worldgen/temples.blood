@@ -1,0 +1,453 @@
+namespace worldgen
+
+// Vanilla's `DesertPyramidPiece` and `JungleTemplePiece`, line for line, in the piece's own coordinates.
+
+// Mirrored and turned the way the piece faces.
+fn Features.lay(f: Features, mut d: Deco, piece: Piece, x: i32, y: i32, z: i32, block: str) {
+    let (bx, bz) = (piece.wx(x, z), piece.wz(x, z))
+    if !d.inside_chunk(bx, bz) { return }
+    let mirror = if piece.way == SOUTH || piece.way == WEST { MIRROR_LEFT_RIGHT } else { MIRROR_NONE }
+    let quarters: u64 = if piece.way == EAST || piece.way == WEST { 1 } else { 0 }
+    d.area.set(f.palette, bx, piece.wy(y), bz, f.palette.turned(f.palette.parse(block), mirror, quarters))
+}
+
+fn Features.boxed(f: Features, mut d: Deco, piece: Piece, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, edge: str, inner: str, skip_air: bool) {
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                if skip_air && f.palette.is_air(f.look(d, piece, x, y, z)) { continue }
+                let within = y != y0 && y != y1 && x != x0 && x != x1 && z != z0 && z != z1
+                f.lay(mut d, piece, x, y, z, if within { inner } else { edge })
+            }
+        }
+    }
+}
+
+// The jungle temple's mix of cobblestone.
+fn Features.mossy(f: Features, mut d: Deco, piece: Piece, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) {
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                let block = if d.rand.float() < 0.4 { "cobblestone" } else { "mossy_cobblestone" }
+                f.lay(mut d, piece, x, y, z, block)
+            }
+        }
+    }
+}
+
+// Down to the first block a structure may not replace.
+fn Features.column_down(f: Features, mut d: Deco, piece: Piece, x: i32, y: i32, z: i32, block: str) {
+    if !d.inside_chunk(piece.wx(x, z), piece.wz(x, z)) { return }
+    let below = y
+    while piece.wy(below) > MIN_Y + 1 && f.open_to_build(f.look(d, piece, x, below, z)) {
+        f.lay(mut d, piece, x, below, z, block)
+        below -= 1
+    }
+}
+
+fn Features.loot_chest(f: Features, mut d: Deco, piece: Piece, x: i32, y: i32, z: i32, holds: u8) {
+    let (bx, by, bz) = (piece.wx(x, z), piece.wy(y), piece.wz(x, z))
+    f.chest_at(mut d, bx, by, bz, holds)
+}
+
+// Vanilla's dispenser faces where it was told, whatever way the piece lies.
+fn Features.dispenser(f: Features, mut d: Deco, piece: Piece, x: i32, y: i32, z: i32, facing: str) {
+    let (bx, by, bz) = (piece.wx(x, z), piece.wy(y), piece.wz(x, z))
+    if !d.inside_chunk(bx, bz) { return }
+    let state = f.palette.parse("dispenser[facing=$facing]")
+    let seed = d.rand.long()
+    d.area.set(f.palette, bx, by, bz, state)
+    d.area.hold(bx, by, bz, state, HOLDS_DISPENSER, seed)
+}
+
+fn Features.desert_pyramid(f: Features, mut d: Deco, piece: Piece) {
+    f.boxed(mut d, piece, 0, -4, 0, 20, 0, 20, "sandstone", "sandstone", false)
+    for pos in 1i32..=9 {
+        f.boxed(mut d, piece, pos, pos, pos, 21 - 1 - pos, pos, 21 - 1 - pos, "sandstone", "sandstone", false)
+        f.boxed(mut d, piece, pos + 1, pos, pos + 1, 21 - 2 - pos, pos, 21 - 2 - pos, "air", "air", false)
+    }
+    for x in 0i32..21 {
+        for z in 0i32..21 {
+            f.column_down(mut d, piece, x, -5, z, "sandstone")
+        }
+    }
+    f.boxed(mut d, piece, 0, 0, 0, 4, 9, 4, "sandstone", "air", false)
+    f.boxed(mut d, piece, 1, 10, 1, 3, 10, 3, "sandstone", "sandstone", false)
+    f.lay(mut d, piece, 2, 10, 0, "sandstone_stairs[facing=north]")
+    f.lay(mut d, piece, 2, 10, 4, "sandstone_stairs[facing=south]")
+    f.lay(mut d, piece, 0, 10, 2, "sandstone_stairs[facing=east]")
+    f.lay(mut d, piece, 4, 10, 2, "sandstone_stairs[facing=west]")
+    f.boxed(mut d, piece, 16, 0, 0, 20, 9, 4, "sandstone", "air", false)
+    f.boxed(mut d, piece, 17, 10, 1, 19, 10, 3, "sandstone", "sandstone", false)
+    f.lay(mut d, piece, 18, 10, 0, "sandstone_stairs[facing=north]")
+    f.lay(mut d, piece, 18, 10, 4, "sandstone_stairs[facing=south]")
+    f.lay(mut d, piece, 16, 10, 2, "sandstone_stairs[facing=east]")
+    f.lay(mut d, piece, 20, 10, 2, "sandstone_stairs[facing=west]")
+    f.boxed(mut d, piece, 8, 0, 0, 12, 4, 4, "sandstone", "air", false)
+    f.boxed(mut d, piece, 9, 1, 0, 11, 3, 4, "air", "air", false)
+    f.lay(mut d, piece, 9, 1, 1, "cut_sandstone")
+    f.lay(mut d, piece, 9, 2, 1, "cut_sandstone")
+    f.lay(mut d, piece, 9, 3, 1, "cut_sandstone")
+    f.lay(mut d, piece, 10, 3, 1, "cut_sandstone")
+    f.lay(mut d, piece, 11, 3, 1, "cut_sandstone")
+    f.lay(mut d, piece, 11, 2, 1, "cut_sandstone")
+    f.lay(mut d, piece, 11, 1, 1, "cut_sandstone")
+    f.boxed(mut d, piece, 4, 1, 1, 8, 3, 3, "sandstone", "air", false)
+    f.boxed(mut d, piece, 4, 1, 2, 8, 2, 2, "air", "air", false)
+    f.boxed(mut d, piece, 12, 1, 1, 16, 3, 3, "sandstone", "air", false)
+    f.boxed(mut d, piece, 12, 1, 2, 16, 2, 2, "air", "air", false)
+    f.boxed(mut d, piece, 5, 4, 5, 15, 4, 15, "sandstone", "sandstone", false)
+    f.boxed(mut d, piece, 9, 4, 9, 11, 4, 11, "air", "air", false)
+    f.boxed(mut d, piece, 8, 1, 8, 8, 3, 8, "cut_sandstone", "cut_sandstone", false)
+    f.boxed(mut d, piece, 12, 1, 8, 12, 3, 8, "cut_sandstone", "cut_sandstone", false)
+    f.boxed(mut d, piece, 8, 1, 12, 8, 3, 12, "cut_sandstone", "cut_sandstone", false)
+    f.boxed(mut d, piece, 12, 1, 12, 12, 3, 12, "cut_sandstone", "cut_sandstone", false)
+    f.boxed(mut d, piece, 1, 1, 5, 4, 4, 11, "sandstone", "sandstone", false)
+    f.boxed(mut d, piece, 16, 1, 5, 19, 4, 11, "sandstone", "sandstone", false)
+    f.boxed(mut d, piece, 6, 7, 9, 6, 7, 11, "sandstone", "sandstone", false)
+    f.boxed(mut d, piece, 14, 7, 9, 14, 7, 11, "sandstone", "sandstone", false)
+    f.boxed(mut d, piece, 5, 5, 9, 5, 7, 11, "cut_sandstone", "cut_sandstone", false)
+    f.boxed(mut d, piece, 15, 5, 9, 15, 7, 11, "cut_sandstone", "cut_sandstone", false)
+    f.lay(mut d, piece, 5, 5, 10, "air")
+    f.lay(mut d, piece, 5, 6, 10, "air")
+    f.lay(mut d, piece, 6, 6, 10, "air")
+    f.lay(mut d, piece, 15, 5, 10, "air")
+    f.lay(mut d, piece, 15, 6, 10, "air")
+    f.lay(mut d, piece, 14, 6, 10, "air")
+    f.boxed(mut d, piece, 2, 4, 4, 2, 6, 4, "air", "air", false)
+    f.boxed(mut d, piece, 18, 4, 4, 18, 6, 4, "air", "air", false)
+    f.lay(mut d, piece, 2, 4, 5, "sandstone_stairs[facing=north]")
+    f.lay(mut d, piece, 2, 3, 4, "sandstone_stairs[facing=north]")
+    f.lay(mut d, piece, 18, 4, 5, "sandstone_stairs[facing=north]")
+    f.lay(mut d, piece, 18, 3, 4, "sandstone_stairs[facing=north]")
+    f.boxed(mut d, piece, 1, 1, 3, 2, 2, 3, "sandstone", "sandstone", false)
+    f.boxed(mut d, piece, 18, 1, 3, 19, 2, 3, "sandstone", "sandstone", false)
+    f.lay(mut d, piece, 1, 1, 2, "sandstone")
+    f.lay(mut d, piece, 19, 1, 2, "sandstone")
+    f.lay(mut d, piece, 1, 2, 2, "sandstone_slab")
+    f.lay(mut d, piece, 19, 2, 2, "sandstone_slab")
+    f.lay(mut d, piece, 2, 1, 2, "sandstone_stairs[facing=west]")
+    f.lay(mut d, piece, 18, 1, 2, "sandstone_stairs[facing=east]")
+    f.boxed(mut d, piece, 4, 3, 5, 4, 3, 17, "sandstone", "sandstone", false)
+    f.boxed(mut d, piece, 16, 3, 5, 16, 3, 17, "sandstone", "sandstone", false)
+    f.boxed(mut d, piece, 3, 1, 5, 4, 2, 16, "air", "air", false)
+    f.boxed(mut d, piece, 15, 1, 5, 16, 2, 16, "air", "air", false)
+    for z in [5i32, 7, 9, 11, 13, 15, 17] {
+        f.lay(mut d, piece, 4, 1, z, "cut_sandstone")
+        f.lay(mut d, piece, 4, 2, z, "chiseled_sandstone")
+        f.lay(mut d, piece, 16, 1, z, "cut_sandstone")
+        f.lay(mut d, piece, 16, 2, z, "chiseled_sandstone")
+    }
+    f.lay(mut d, piece, 10, 0, 7, "orange_terracotta")
+    f.lay(mut d, piece, 10, 0, 8, "orange_terracotta")
+    f.lay(mut d, piece, 9, 0, 9, "orange_terracotta")
+    f.lay(mut d, piece, 11, 0, 9, "orange_terracotta")
+    f.lay(mut d, piece, 8, 0, 10, "orange_terracotta")
+    f.lay(mut d, piece, 12, 0, 10, "orange_terracotta")
+    f.lay(mut d, piece, 7, 0, 10, "orange_terracotta")
+    f.lay(mut d, piece, 13, 0, 10, "orange_terracotta")
+    f.lay(mut d, piece, 9, 0, 11, "orange_terracotta")
+    f.lay(mut d, piece, 11, 0, 11, "orange_terracotta")
+    f.lay(mut d, piece, 10, 0, 12, "orange_terracotta")
+    f.lay(mut d, piece, 10, 0, 13, "orange_terracotta")
+    f.lay(mut d, piece, 10, 0, 10, "blue_terracotta")
+    for x in [0i32, 20] {
+        f.lay(mut d, piece, x, 2, 1, "cut_sandstone")
+        f.lay(mut d, piece, x, 2, 2, "orange_terracotta")
+        f.lay(mut d, piece, x, 2, 3, "cut_sandstone")
+        f.lay(mut d, piece, x, 3, 1, "cut_sandstone")
+        f.lay(mut d, piece, x, 3, 2, "orange_terracotta")
+        f.lay(mut d, piece, x, 3, 3, "cut_sandstone")
+        f.lay(mut d, piece, x, 4, 1, "orange_terracotta")
+        f.lay(mut d, piece, x, 4, 2, "chiseled_sandstone")
+        f.lay(mut d, piece, x, 4, 3, "orange_terracotta")
+        f.lay(mut d, piece, x, 5, 1, "cut_sandstone")
+        f.lay(mut d, piece, x, 5, 2, "orange_terracotta")
+        f.lay(mut d, piece, x, 5, 3, "cut_sandstone")
+        f.lay(mut d, piece, x, 6, 1, "orange_terracotta")
+        f.lay(mut d, piece, x, 6, 2, "chiseled_sandstone")
+        f.lay(mut d, piece, x, 6, 3, "orange_terracotta")
+        f.lay(mut d, piece, x, 7, 1, "orange_terracotta")
+        f.lay(mut d, piece, x, 7, 2, "orange_terracotta")
+        f.lay(mut d, piece, x, 7, 3, "orange_terracotta")
+        f.lay(mut d, piece, x, 8, 1, "cut_sandstone")
+        f.lay(mut d, piece, x, 8, 2, "cut_sandstone")
+        f.lay(mut d, piece, x, 8, 3, "cut_sandstone")
+    }
+    for x in [2i32, 18] {
+        f.lay(mut d, piece, x - 1, 2, 0, "cut_sandstone")
+        f.lay(mut d, piece, x, 2, 0, "orange_terracotta")
+        f.lay(mut d, piece, x + 1, 2, 0, "cut_sandstone")
+        f.lay(mut d, piece, x - 1, 3, 0, "cut_sandstone")
+        f.lay(mut d, piece, x, 3, 0, "orange_terracotta")
+        f.lay(mut d, piece, x + 1, 3, 0, "cut_sandstone")
+        f.lay(mut d, piece, x - 1, 4, 0, "orange_terracotta")
+        f.lay(mut d, piece, x, 4, 0, "chiseled_sandstone")
+        f.lay(mut d, piece, x + 1, 4, 0, "orange_terracotta")
+        f.lay(mut d, piece, x - 1, 5, 0, "cut_sandstone")
+        f.lay(mut d, piece, x, 5, 0, "orange_terracotta")
+        f.lay(mut d, piece, x + 1, 5, 0, "cut_sandstone")
+        f.lay(mut d, piece, x - 1, 6, 0, "orange_terracotta")
+        f.lay(mut d, piece, x, 6, 0, "chiseled_sandstone")
+        f.lay(mut d, piece, x + 1, 6, 0, "orange_terracotta")
+        f.lay(mut d, piece, x - 1, 7, 0, "orange_terracotta")
+        f.lay(mut d, piece, x, 7, 0, "orange_terracotta")
+        f.lay(mut d, piece, x + 1, 7, 0, "orange_terracotta")
+        f.lay(mut d, piece, x - 1, 8, 0, "cut_sandstone")
+        f.lay(mut d, piece, x, 8, 0, "cut_sandstone")
+        f.lay(mut d, piece, x + 1, 8, 0, "cut_sandstone")
+    }
+    f.boxed(mut d, piece, 8, 4, 0, 12, 6, 0, "cut_sandstone", "cut_sandstone", false)
+    f.lay(mut d, piece, 8, 6, 0, "air")
+    f.lay(mut d, piece, 12, 6, 0, "air")
+    f.lay(mut d, piece, 9, 5, 0, "orange_terracotta")
+    f.lay(mut d, piece, 10, 5, 0, "chiseled_sandstone")
+    f.lay(mut d, piece, 11, 5, 0, "orange_terracotta")
+    f.boxed(mut d, piece, 8, -14, 8, 12, -11, 12, "cut_sandstone", "cut_sandstone", false)
+    f.boxed(mut d, piece, 8, -10, 8, 12, -10, 12, "chiseled_sandstone", "chiseled_sandstone", false)
+    f.boxed(mut d, piece, 8, -9, 8, 12, -9, 12, "cut_sandstone", "cut_sandstone", false)
+    f.boxed(mut d, piece, 8, -8, 8, 12, -1, 12, "sandstone", "sandstone", false)
+    f.boxed(mut d, piece, 9, -11, 9, 11, -1, 11, "air", "air", false)
+    f.lay(mut d, piece, 10, -11, 10, "stone_pressure_plate")
+    f.boxed(mut d, piece, 9, -13, 9, 11, -13, 11, "tnt", "air", false)
+    f.lay(mut d, piece, 8, -11, 10, "air")
+    f.lay(mut d, piece, 8, -10, 10, "air")
+    f.lay(mut d, piece, 7, -10, 10, "chiseled_sandstone")
+    f.lay(mut d, piece, 7, -11, 10, "cut_sandstone")
+    f.lay(mut d, piece, 12, -11, 10, "air")
+    f.lay(mut d, piece, 12, -10, 10, "air")
+    f.lay(mut d, piece, 13, -10, 10, "chiseled_sandstone")
+    f.lay(mut d, piece, 13, -11, 10, "cut_sandstone")
+    f.lay(mut d, piece, 10, -11, 8, "air")
+    f.lay(mut d, piece, 10, -10, 8, "air")
+    f.lay(mut d, piece, 10, -10, 7, "chiseled_sandstone")
+    f.lay(mut d, piece, 10, -11, 7, "cut_sandstone")
+    f.lay(mut d, piece, 10, -11, 12, "air")
+    f.lay(mut d, piece, 10, -10, 12, "air")
+    f.lay(mut d, piece, 10, -10, 13, "chiseled_sandstone")
+    f.lay(mut d, piece, 10, -11, 13, "cut_sandstone")
+    // shortcut: plain sand where vanilla hides a few suspicious ones, until there is brushing.
+    for (dx, dz) in [(0i32, -2i32), (2, 0), (0, 2), (-2, 0)] { f.loot_chest(mut d, piece, 10 + dx, -11, 10 + dz, HOLDS_DESERT) }
+    f.cellar_stairs(mut d, piece)
+    f.cellar_room(mut d, piece)
+}
+
+fn Features.cellar_stairs(f: Features, mut d: Deco, piece: Piece) {
+    let x: i32 = 16
+    let y: i32 = -4
+    let z: i32 = 13
+    f.lay(mut d, piece, 13, -1, 17, "sandstone_stairs[facing=west]")
+    f.lay(mut d, piece, 14, -2, 17, "sandstone_stairs[facing=west]")
+    f.lay(mut d, piece, 15, -3, 17, "sandstone_stairs[facing=west]")
+    let variant = d.rand.bounded(2) == 0
+    f.lay(mut d, piece, x - 4, y + 4, z + 4, "sand")
+    f.lay(mut d, piece, x - 3, y + 4, z + 4, "sand")
+    f.lay(mut d, piece, x - 2, y + 4, z + 4, "sand")
+    f.lay(mut d, piece, x - 1, y + 4, z + 4, "sand")
+    f.lay(mut d, piece, x, y + 4, z + 4, "sand")
+    f.lay(mut d, piece, x - 2, y + 3, z + 4, "sand")
+    f.lay(mut d, piece, x - 1, y + 3, z + 4, if variant { "sand" } else { "sandstone" })
+    f.lay(mut d, piece, x, y + 3, z + 4, if !variant { "sand" } else { "sandstone" })
+    f.lay(mut d, piece, x - 1, y + 2, z + 4, "sand")
+    f.lay(mut d, piece, x, y + 2, z + 4, "sandstone")
+    f.lay(mut d, piece, x, y + 1, z + 4, "sand")
+}
+
+fn Features.cellar_room(f: Features, mut d: Deco, piece: Piece) {
+    let x: i32 = 16
+    let y: i32 = -4
+    let z: i32 = 13
+    f.boxed(mut d, piece, x - 3, y + 1, z - 3, x - 3, y + 1, z + 2, "cut_sandstone", "cut_sandstone", true)
+    f.boxed(mut d, piece, x + 3, y + 1, z - 3, x + 3, y + 1, z + 2, "cut_sandstone", "cut_sandstone", true)
+    f.boxed(mut d, piece, x - 3, y + 1, z - 3, x + 3, y + 1, z - 2, "cut_sandstone", "cut_sandstone", true)
+    f.boxed(mut d, piece, x - 3, y + 1, z + 3, x + 3, y + 1, z + 3, "cut_sandstone", "cut_sandstone", true)
+    f.boxed(mut d, piece, x - 3, y + 2, z - 3, x - 3, y + 2, z + 2, "chiseled_sandstone", "chiseled_sandstone", true)
+    f.boxed(mut d, piece, x + 3, y + 2, z - 3, x + 3, y + 2, z + 2, "chiseled_sandstone", "chiseled_sandstone", true)
+    f.boxed(mut d, piece, x - 3, y + 2, z - 3, x + 3, y + 2, z - 2, "chiseled_sandstone", "chiseled_sandstone", true)
+    f.boxed(mut d, piece, x - 3, y + 2, z + 3, x + 3, y + 2, z + 3, "chiseled_sandstone", "chiseled_sandstone", true)
+    f.boxed(mut d, piece, x - 3, -1, z - 3, x - 3, -1, z + 2, "cut_sandstone", "cut_sandstone", true)
+    f.boxed(mut d, piece, x + 3, -1, z - 3, x + 3, -1, z + 2, "cut_sandstone", "cut_sandstone", true)
+    f.boxed(mut d, piece, x - 3, -1, z - 3, x + 3, -1, z - 2, "cut_sandstone", "cut_sandstone", true)
+    f.boxed(mut d, piece, x - 3, -1, z + 3, x + 3, -1, z + 3, "cut_sandstone", "cut_sandstone", true)
+    f.boxed(mut d, piece, 14, -3, 11, 18, -1, 15, "sand", "sand", false)
+    for x in 14i32..=18 {
+        for z in 11i32..=15 {
+            let block = if d.rand.float() < 0.33 { "sandstone" } else { "sand" }
+            f.lay(mut d, piece, x, 0, z, block)
+        }
+    }
+    f.lay(mut d, piece, x, y, z, "blue_terracotta")
+    f.lay(mut d, piece, x + 1, y, z - 1, "orange_terracotta")
+    f.lay(mut d, piece, x + 1, y, z + 1, "orange_terracotta")
+    f.lay(mut d, piece, x - 1, y, z - 1, "orange_terracotta")
+    f.lay(mut d, piece, x - 1, y, z + 1, "orange_terracotta")
+    f.lay(mut d, piece, x + 2, y, z, "orange_terracotta")
+    f.lay(mut d, piece, x - 2, y, z, "orange_terracotta")
+    f.lay(mut d, piece, x, y, z + 2, "orange_terracotta")
+    f.lay(mut d, piece, x, y, z - 2, "orange_terracotta")
+    f.lay(mut d, piece, x + 3, y, z, "orange_terracotta")
+    f.lay(mut d, piece, x + 3, y + 1, z, "sand")
+    f.lay(mut d, piece, x + 3, y + 2, z, "sand")
+    f.lay(mut d, piece, x + 4, y + 1, z, "cut_sandstone")
+    f.lay(mut d, piece, x + 4, y + 2, z, "chiseled_sandstone")
+    f.lay(mut d, piece, x - 3, y, z, "orange_terracotta")
+    f.lay(mut d, piece, x - 3, y + 1, z, "sand")
+    f.lay(mut d, piece, x - 3, y + 2, z, "sand")
+    f.lay(mut d, piece, x - 4, y + 1, z, "cut_sandstone")
+    f.lay(mut d, piece, x - 4, y + 2, z, "chiseled_sandstone")
+    f.lay(mut d, piece, x, y, z + 3, "orange_terracotta")
+    f.lay(mut d, piece, x, y + 1, z + 3, "sand")
+    f.lay(mut d, piece, x, y + 2, z + 3, "sand")
+    f.lay(mut d, piece, x, y, z - 3, "orange_terracotta")
+    f.lay(mut d, piece, x, y + 1, z - 3, "sand")
+    f.lay(mut d, piece, x, y + 2, z - 3, "sand")
+    f.lay(mut d, piece, x, y + 1, z - 4, "cut_sandstone")
+    f.lay(mut d, piece, x, -2, z - 4, "chiseled_sandstone")
+}
+
+fn Features.jungle_temple(f: Features, mut d: Deco, piece: Piece) {
+    f.mossy(mut d, piece, 0, -4, 0, 11, 0, 14)
+    f.mossy(mut d, piece, 2, 1, 2, 9, 2, 2)
+    f.mossy(mut d, piece, 2, 1, 12, 9, 2, 12)
+    f.mossy(mut d, piece, 2, 1, 3, 2, 2, 11)
+    f.mossy(mut d, piece, 9, 1, 3, 9, 2, 11)
+    f.mossy(mut d, piece, 1, 3, 1, 10, 6, 1)
+    f.mossy(mut d, piece, 1, 3, 13, 10, 6, 13)
+    f.mossy(mut d, piece, 1, 3, 2, 1, 6, 12)
+    f.mossy(mut d, piece, 10, 3, 2, 10, 6, 12)
+    f.mossy(mut d, piece, 2, 3, 2, 9, 3, 12)
+    f.mossy(mut d, piece, 2, 6, 2, 9, 6, 12)
+    f.mossy(mut d, piece, 3, 7, 3, 8, 7, 11)
+    f.mossy(mut d, piece, 4, 8, 4, 7, 8, 10)
+    f.boxed(mut d, piece, 3, 1, 3, 8, 2, 11, "air", "air", false)
+    f.boxed(mut d, piece, 4, 3, 6, 7, 3, 9, "air", "air", false)
+    f.boxed(mut d, piece, 2, 4, 2, 9, 5, 12, "air", "air", false)
+    f.boxed(mut d, piece, 4, 6, 5, 7, 6, 9, "air", "air", false)
+    f.boxed(mut d, piece, 5, 7, 6, 6, 7, 8, "air", "air", false)
+    f.boxed(mut d, piece, 5, 1, 2, 6, 2, 2, "air", "air", false)
+    f.boxed(mut d, piece, 5, 2, 12, 6, 2, 12, "air", "air", false)
+    f.boxed(mut d, piece, 5, 5, 1, 6, 5, 1, "air", "air", false)
+    f.boxed(mut d, piece, 5, 5, 13, 6, 5, 13, "air", "air", false)
+    f.lay(mut d, piece, 1, 5, 5, "air")
+    f.lay(mut d, piece, 10, 5, 5, "air")
+    f.lay(mut d, piece, 1, 5, 9, "air")
+    f.lay(mut d, piece, 10, 5, 9, "air")
+    for z in [0i32, 14] {
+        f.mossy(mut d, piece, 2, 4, z, 2, 5, z)
+        f.mossy(mut d, piece, 4, 4, z, 4, 5, z)
+        f.mossy(mut d, piece, 7, 4, z, 7, 5, z)
+        f.mossy(mut d, piece, 9, 4, z, 9, 5, z)
+    }
+    f.mossy(mut d, piece, 5, 6, 0, 6, 6, 0)
+    for x in [0i32, 11] {
+        for z in [2i32, 4, 6, 8, 10, 12] {
+            f.mossy(mut d, piece, x, 4, z, x, 5, z)
+        }
+        f.mossy(mut d, piece, x, 6, 5, x, 6, 5)
+        f.mossy(mut d, piece, x, 6, 9, x, 6, 9)
+    }
+    f.mossy(mut d, piece, 2, 7, 2, 2, 9, 2)
+    f.mossy(mut d, piece, 9, 7, 2, 9, 9, 2)
+    f.mossy(mut d, piece, 2, 7, 12, 2, 9, 12)
+    f.mossy(mut d, piece, 9, 7, 12, 9, 9, 12)
+    f.mossy(mut d, piece, 4, 9, 4, 4, 9, 4)
+    f.mossy(mut d, piece, 7, 9, 4, 7, 9, 4)
+    f.mossy(mut d, piece, 4, 9, 10, 4, 9, 10)
+    f.mossy(mut d, piece, 7, 9, 10, 7, 9, 10)
+    f.mossy(mut d, piece, 5, 9, 7, 6, 9, 7)
+    f.lay(mut d, piece, 5, 9, 6, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 6, 9, 6, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 5, 9, 8, "cobblestone_stairs[facing=south]")
+    f.lay(mut d, piece, 6, 9, 8, "cobblestone_stairs[facing=south]")
+    f.lay(mut d, piece, 4, 0, 0, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 5, 0, 0, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 6, 0, 0, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 7, 0, 0, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 4, 1, 8, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 4, 2, 9, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 4, 3, 10, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 7, 1, 8, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 7, 2, 9, "cobblestone_stairs[facing=north]")
+    f.lay(mut d, piece, 7, 3, 10, "cobblestone_stairs[facing=north]")
+    f.mossy(mut d, piece, 4, 1, 9, 4, 1, 9)
+    f.mossy(mut d, piece, 7, 1, 9, 7, 1, 9)
+    f.mossy(mut d, piece, 4, 1, 10, 7, 2, 10)
+    f.mossy(mut d, piece, 5, 4, 5, 6, 4, 5)
+    f.lay(mut d, piece, 4, 4, 5, "cobblestone_stairs[facing=east]")
+    f.lay(mut d, piece, 7, 4, 5, "cobblestone_stairs[facing=west]")
+    for i in 0i32..4 {
+        f.lay(mut d, piece, 5, 0 - i, 6 + i, "cobblestone_stairs[facing=south]")
+        f.lay(mut d, piece, 6, 0 - i, 6 + i, "cobblestone_stairs[facing=south]")
+        f.boxed(mut d, piece, 5, 0 - i, 7 + i, 6, 0 - i, 9 + i, "air", "air", false)
+    }
+    f.boxed(mut d, piece, 1, -3, 12, 10, -1, 13, "air", "air", false)
+    f.boxed(mut d, piece, 1, -3, 1, 3, -1, 13, "air", "air", false)
+    f.boxed(mut d, piece, 1, -3, 1, 9, -1, 5, "air", "air", false)
+    for z in [1i32, 3, 5, 7, 9, 11, 13] {
+        f.mossy(mut d, piece, 1, -3, z, 1, -2, z)
+    }
+    for z in [2i32, 4, 6, 8, 10, 12] {
+        f.mossy(mut d, piece, 1, -1, z, 3, -1, z)
+    }
+    f.mossy(mut d, piece, 2, -2, 1, 5, -2, 1)
+    f.mossy(mut d, piece, 7, -2, 1, 9, -2, 1)
+    f.mossy(mut d, piece, 6, -3, 1, 6, -3, 1)
+    f.mossy(mut d, piece, 6, -1, 1, 6, -1, 1)
+    f.lay(mut d, piece, 1, -3, 8, "tripwire_hook[facing=east,attached=true]")
+    f.lay(mut d, piece, 4, -3, 8, "tripwire_hook[facing=west,attached=true]")
+    f.lay(mut d, piece, 2, -3, 8, "tripwire[east=true,west=true,attached=true]")
+    f.lay(mut d, piece, 3, -3, 8, "tripwire[east=true,west=true,attached=true]")
+    f.lay(mut d, piece, 5, -3, 7, "redstone_wire[north=side,south=side]")
+    f.lay(mut d, piece, 5, -3, 6, "redstone_wire[north=side,south=side]")
+    f.lay(mut d, piece, 5, -3, 5, "redstone_wire[north=side,south=side]")
+    f.lay(mut d, piece, 5, -3, 4, "redstone_wire[north=side,south=side]")
+    f.lay(mut d, piece, 5, -3, 3, "redstone_wire[north=side,south=side]")
+    f.lay(mut d, piece, 5, -3, 2, "redstone_wire[north=side,south=side]")
+    f.lay(mut d, piece, 5, -3, 1, "redstone_wire[north=side,west=side]")
+    f.lay(mut d, piece, 4, -3, 1, "redstone_wire[east=side,west=side]")
+    f.lay(mut d, piece, 3, -3, 1, "mossy_cobblestone")
+    f.dispenser(mut d, piece, 3, -2, 1, "north")
+    f.lay(mut d, piece, 3, -2, 2, "vine[south=true]")
+    f.lay(mut d, piece, 7, -3, 1, "tripwire_hook[facing=north,attached=true]")
+    f.lay(mut d, piece, 7, -3, 5, "tripwire_hook[facing=south,attached=true]")
+    f.lay(mut d, piece, 7, -3, 2, "tripwire[north=true,south=true,attached=true]")
+    f.lay(mut d, piece, 7, -3, 3, "tripwire[north=true,south=true,attached=true]")
+    f.lay(mut d, piece, 7, -3, 4, "tripwire[north=true,south=true,attached=true]")
+    f.lay(mut d, piece, 8, -3, 6, "redstone_wire[east=side,west=side]")
+    f.lay(mut d, piece, 9, -3, 6, "redstone_wire[west=side,south=side]")
+    f.lay(mut d, piece, 9, -3, 5, "redstone_wire[north=side,south=up]")
+    f.lay(mut d, piece, 9, -3, 4, "mossy_cobblestone")
+    f.lay(mut d, piece, 9, -2, 4, "redstone_wire[north=side,south=side]")
+    f.dispenser(mut d, piece, 9, -2, 3, "west")
+    f.lay(mut d, piece, 8, -1, 3, "vine[east=true]")
+    f.lay(mut d, piece, 8, -2, 3, "vine[east=true]")
+    f.loot_chest(mut d, piece, 8, -3, 3, HOLDS_JUNGLE)
+    f.lay(mut d, piece, 9, -3, 2, "mossy_cobblestone")
+    f.lay(mut d, piece, 8, -3, 1, "mossy_cobblestone")
+    f.lay(mut d, piece, 4, -3, 5, "mossy_cobblestone")
+    f.lay(mut d, piece, 5, -2, 5, "mossy_cobblestone")
+    f.lay(mut d, piece, 5, -1, 5, "mossy_cobblestone")
+    f.lay(mut d, piece, 6, -3, 5, "mossy_cobblestone")
+    f.lay(mut d, piece, 7, -2, 5, "mossy_cobblestone")
+    f.lay(mut d, piece, 7, -1, 5, "mossy_cobblestone")
+    f.lay(mut d, piece, 8, -3, 5, "mossy_cobblestone")
+    f.mossy(mut d, piece, 9, -1, 1, 9, -1, 5)
+    f.boxed(mut d, piece, 8, -3, 8, 10, -1, 10, "air", "air", false)
+    f.lay(mut d, piece, 8, -2, 11, "chiseled_stone_bricks")
+    f.lay(mut d, piece, 9, -2, 11, "chiseled_stone_bricks")
+    f.lay(mut d, piece, 10, -2, 11, "chiseled_stone_bricks")
+    f.lay(mut d, piece, 8, -2, 12, "lever[facing=north,face=wall]")
+    f.lay(mut d, piece, 9, -2, 12, "lever[facing=north,face=wall]")
+    f.lay(mut d, piece, 10, -2, 12, "lever[facing=north,face=wall]")
+    f.mossy(mut d, piece, 8, -3, 8, 8, -3, 10)
+    f.mossy(mut d, piece, 10, -3, 8, 10, -3, 10)
+    f.lay(mut d, piece, 10, -2, 9, "mossy_cobblestone")
+    f.lay(mut d, piece, 8, -2, 9, "redstone_wire[north=side,south=side]")
+    f.lay(mut d, piece, 8, -2, 10, "redstone_wire[north=side,south=side]")
+    f.lay(mut d, piece, 10, -1, 9, "redstone_wire[north=side,south=side,east=side,west=side]")
+    f.lay(mut d, piece, 9, -2, 8, "sticky_piston[facing=up]")
+    f.lay(mut d, piece, 10, -2, 8, "sticky_piston[facing=west]")
+    f.lay(mut d, piece, 10, -1, 8, "sticky_piston[facing=west]")
+    f.lay(mut d, piece, 10, -2, 10, "repeater[facing=north]")
+    f.loot_chest(mut d, piece, 9, -3, 10, HOLDS_JUNGLE)
+}

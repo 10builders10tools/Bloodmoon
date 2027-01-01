@@ -6,6 +6,12 @@ const P_ROOM: u64 = 0
 const P_CORRIDOR: u64 = 1
 const P_CROSSING: u64 = 2
 const P_STAIRS: u64 = 3
+const P_SHIPWRECK: u64 = 4
+const P_IGLOO: u64 = 5
+const P_PORTAL: u64 = 6
+const P_DESERT: u64 = 7
+const P_JUNGLE: u64 = 8
+const P_TREASURE: u64 = 9
 
 // A piece's orientation, and the direction a child grows in.
 const NORTH: u64 = 0
@@ -29,6 +35,29 @@ pub struct Piece {
     // Along a webbed corridor, where its spawner goes.
     spawner: i32 = 0
     entrances: Vec<Bx> = []
+    // The generation step it is built in.
+    step: u64 = 3
+    // A template piece: which one, how it lies and where its corner goes.
+    template: u64 = 0
+    palette: u64 = 0
+    mirror: u64 = 0
+    turn: u64 = 0
+    pivot_x: i32 = 0
+    pivot_z: i32 = 0
+    ox: i32 = 0
+    oy: i32 = 0
+    oz: i32 = 0
+    // Blocks around the area that building it also writes.
+    margin: i32 = 0
+    // A ruined portal's setup.
+    biome: u64 = 0
+    placement: u64 = 0
+    air_pocket: bool = false
+    moss: f64 = 0.0
+    overgrown: bool = false
+    vines: bool = false
+    can_be_cold: bool = false
+    spread: i32 = 0
 }
 
 fn Bx.dup(b: Bx) -> Bx { Bx { x0: b.x0, y0: b.y0, z0: b.z0, x1: b.x1, y1: b.y1, z1: b.z1 } }
@@ -36,7 +65,12 @@ fn Bx.dup(b: Bx) -> Bx { Bx { x0: b.x0, y0: b.y0, z0: b.z0, x1: b.x1, y1: b.y1, 
 fn Piece.dup(p: Piece) -> Piece {
     let entrances: Vec<Bx> = []
     for i in 0..p.entrances.len() { entrances.push(p.entrances[i].dup()) }
-    Piece { kind: p.kind, area: p.area.dup(), way: p.way, depth: p.depth, mesa: p.mesa, rails: p.rails, webbed: p.webbed, sections: p.sections, spawner: p.spawner, entrances }
+    Piece {
+        kind: p.kind, area: p.area.dup(), way: p.way, depth: p.depth, mesa: p.mesa, rails: p.rails, webbed: p.webbed, sections: p.sections, spawner: p.spawner, entrances,
+        step: p.step, template: p.template, palette: p.palette, mirror: p.mirror, turn: p.turn, pivot_x: p.pivot_x, pivot_z: p.pivot_z, ox: p.ox, oy: p.oy, oz: p.oz,
+        margin: p.margin, biome: p.biome, placement: p.placement, air_pocket: p.air_pocket, moss: p.moss, overgrown: p.overgrown, vines: p.vines,
+        can_be_cold: p.can_be_cold, spread: p.spread,
+    }
 }
 
 fn Piece.raise(mut p: Piece, dy: i32) {

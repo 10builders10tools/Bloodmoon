@@ -28,6 +28,20 @@ pub struct Generator {
     biome_ids: Vec<u16>,
     /// `KIND_*` bits per block state.
     kinds: Vec<u8>,
+    rules: placing.Rules,
+    /// Fences, panes and walls, which join what stands beside them.
+    joins: Vec<bool>,
+}
+
+/// The blocks around the ones being joined.
+pub struct Beside {
+    seen: Map<u64, u16>,
+}
+
+impl placing.Blocks for Beside {
+    fn state(world: Beside, x: i32, y: i32, z: i32) -> u16 {
+        world.seen.lookup(box_key((x, y, z))) ?? 0
+    }
 }
 
 /// What was found so far and neighbours may need again.
@@ -262,6 +276,46 @@ fn write_cell(w: worldgen.Write) -> u64 {
     (w.y - MIN_Y).to_u64() * 256 + ((w.z & 15) * 16 + (w.x & 15)).to_u64()
 }
 
+/// A block as the structures left it, for one of this chunk's neighbours too.
+fn built_at(at: (i64, i64), known: Known, columns: Vec<u16>, x: i32, y: i32, z: i32) -> u16 {
+    let cell = (y - MIN_Y).to_u64() + ((z & 15) * 16 + (x & 15)).to_u64() * HEIGHT
+    let chunk = chunk_at(x, z)
+    if chunk == at { return columns[cell] }
+    if known.writes.get_view(chunk_key(chunk)) is .Some(writes) {
+        let i = writes.len()
+        while i > 0 {
+            i -= 1
+            let w = writes[i]
+            if w.built && w.x == x && w.y == y && w.z == z { return w.state }
+        }
+    }
+    if known.carved.get_view(chunk_key(chunk)) is .Some(there) { return there[cell] }
+    0
+}
+
+/// Vanilla's post processing of a structure's blocks: each takes its shape from what is beside it.
+fn join_built(rules: placing.Rules, joins: Vec<bool>, at: (i64, i64), known: Known, mut columns: Vec<u16>) {
+    let .Some(writes) = known.writes.get_view(chunk_key(at)) else { return }
+    for w in writes {
+        if !w.built || !joins[w.state.to_u64()] || w.y <= MIN_Y || w.y >= MIN_Y + HEIGHT.to_i64().to_i32() - 1 { continue }
+        let cell = (w.y - MIN_Y).to_u64() + ((w.z & 15) * 16 + (w.x & 15)).to_u64() * HEIGHT
+        if columns[cell] != w.state { continue }
+        let pos = placing.Pos { x: w.x, y: w.y, z: w.z }
+        let world = Beside { seen: Map.new() }
+        for dir in 1u8..6 {
+            let next = pos.to(dir)
+            world.seen.insert(box_key((next.x, next.y, next.z)), built_at(at, known, columns, next.x, next.y, next.z))
+        }
+        let state = w.state
+        for dir in 1u8..6 {
+            let next = pos.to(dir)
+            let joined = rules.shape(world, pos, state, dir, world.state(next.x, next.y, next.z))
+            if joined != 0 { state = joined }
+        }
+        columns[cell] = state
+    }
+}
+
 /// The blocks with everything that grew in this chunk and into it from its neighbours.
 fn Generator.finished(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
     // Empty never happens, `build` sees to it. It would stop the server here, before a hole in the land is saved.
@@ -283,6 +337,7 @@ fn Generator.finished(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
             }
         }
     }
+    join_built(g.rules, g.joins, at, known, mut columns)
     // Only a name missing from the game data can stop it.
     g.features.freeze(at.0.to_i32(), at.1.to_i32(), mut columns, cells(known.climates, at)) catch { _ => {} }
     let out: Vec<u16> = Vec.with_capacity(COLUMN_CELLS)
@@ -425,7 +480,7 @@ fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, save
         // The sizes are always right, which is all it can refuse.
         let (x, z) = (at.0.to_i32(), at.1.to_i32())
         let pieces = g.structures.pieces_in(g.router, g.tree, x, z)
-        g.features.decorate(x, z, cells(so_far.carved, at), cells(so_far.climates, at), pieces) catch { _ => [] }
+        g.features.decorate(x, z, cells(so_far.carved, at), cells(so_far.climates, at), pieces, g.structures.templates) catch { _ => [] }
     })
     for i in 0..undecorated.len() { known.writes.insert(chunk_key(undecorated[i]), std.mem.take(mut writes[i])) }
     let so_far = known
@@ -530,7 +585,7 @@ pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Ma
         let surface = worldgen.Surface.load(dir, "overworld", blocks, tree.names, seed)?
         let carvers = worldgen.Carvers.load(dir, blocks, tree, seed)?
         let features = worldgen.Features.load(dir, assets, tree, seed)?
-        let structures = worldgen.Structures.load(dir, tree.names, seed)?
+        let structures = worldgen.Structures.load(dir, tree.names, features, seed)?
         // the world grows its own trees, so it has a second set away from the generator's workers
         let saplings = load_saplings(worldgen.Features.load(dir, assets, tree, seed)?)?
         let ids: Vec<u16> = []
@@ -539,7 +594,12 @@ pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Ma
             let .Some(id) = biomes.lookup(short) else { fail Bad { why: "no biome $name" } }
             ids.push(id.to_u16())
         }
-        let g = Generator { router, surface, tree, carvers, features, structures, biome_ids: ids, kinds: kinds.clone() }
+        let joins: Vec<bool> = []
+        for state in game.data.states {
+            let name = game.data.blocks[state.block.to_u64()].name
+            joins.push(name.ends_with("_fence") || name.ends_with("_wall") || name.ends_with("_pane") || name.ends_with("_bars"))
+        }
+        let g = Generator { router, surface, tree, carvers, features, structures, biome_ids: ids, kinds: kinds.clone(), rules: placing.Rules.new(game.data), joins }
         let items = load_items(assets)?
         let survival = load_survival(assets, game.data, items)?
         let world = World.new(move light, move kinds, move game.data, move items, dir_world.clone())

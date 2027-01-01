@@ -1489,3 +1489,35 @@ test "a dungeon chest rolls its loot once by its seed, and a spawner spawns and 
         assert spawned_kind(fields.clone()) == .Some(.Zombie)
     }
 }
+
+test "a structure's fence joins what stands beside it in the next chunk" {
+    provide { std.sys.Host } {
+        let game = try { bloodmoon_data.generate("../assets")? } catch { _ => { assert false
+            return } }
+        let rules = placing.Rules.new(game)
+        let joins = Vec.filled<bool>(game.states.len(), false)
+        let fence: u16 = 0
+        let stone: u16 = 0
+        for block in game.blocks {
+            if block.name == "oak_fence" { fence = block.default_state }
+            if block.name == "stone" { stone = block.default_state }
+        }
+        joins[fence.to_u64()] = true
+        let known = Known.new()
+        let writes: Vec<worldgen.Write> = [worldgen.Write { x: 15, y: 0, z: 3, state: fence, flows: false, built: true }]
+        known.writes.insert(chunk_key((0, 0)), move writes)
+        // stone to its east, in a chunk only carved
+        let there = Vec.filled<u16>(98304, 0)
+        there[64 + 48 * 384] = stone
+        known.carved.insert(chunk_key((1, 0)), move there)
+        let columns = Vec.filled<u16>(98304, 0)
+        let cell = 64 + 63 * 384
+        columns[cell] = fence
+        join_built(rules, joins, (0, 0), known, mut columns)
+        assert columns[cell] != fence
+        let joined = columns[cell]
+        // the same again changes nothing
+        join_built(rules, joins, (0, 0), known, mut columns)
+        assert columns[cell] == joined
+    }
+}
