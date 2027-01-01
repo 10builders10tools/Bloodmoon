@@ -1557,3 +1557,17 @@ test "chest loot is enchanted, worn and filled as its table says" {
         assert damage_of(w.treated(inventory.Stack.of(hoe, 1), mark, mut r)) == 780
     }
 }
+
+test "a blast and its push are told the way 26.3 and later read them" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let body = w.boom(Blast { mob: -1, name: "", x: 1.5, y: 64.0, z: 2.5, radius: 4.0, decay: false, by_player: false })
+        let r = std.bytes.Reader.new(body.view_of())
+        assert read_varint(mut r)? == vascular.ID_OUT_PLAY_EXPLODE.to_i64().to_u64()
+        let told = vascular.Explode.get(mut r)?
+        assert told.x == 1.5 && told.radius == 4.0 && told.particle.is_some() && told.sound.is_some() && told.pool_size == 0
+        assert r.u8() is .None
+        let push = pushed(7, (0.5, 0.25, 0.0))
+        assert push.view_of()[0] == 2 && push.view_of()[1] == 7
+    }
+}

@@ -290,7 +290,7 @@ fn World.ink(mut w: World, m: Mob) {
         // which way each goes, and no count, so that this is a speed
         for v in out { body.push_u32_be((v * far).to_f32().to_bits()) }
         for _ in 0..3 { body.push_u32_be((0.1f32).to_bits()) }
-        vascular.put_i32(mut body, 0)
+        vascular.put_var(mut body, 0)
         vascular.put_var(mut body, 0)
         w.tell_near(m.x, m.z, move body, -1)
     }

@@ -449,20 +449,24 @@ fn World.explode(mut w: World, blast: Blast, move around: Nearby, first_new: i64
     w.save_soon = true
 }
 
-/// What a client hears of a blast, and the speed it adds to their player.
-fn World.boom(w: World, blast: Blast, push: Option<(f64, f64, f64)>) -> std.bytes.Bytes {
+/// The speed a blast adds to a player, who moves themselves.
+fn pushed(entity: i64, speed: (f64, f64, f64)) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.EntityVelocity { entity_id: entity.to_i32(), velocity: vascular.Vec3 { x: speed.0, y: speed.1, z: speed.2 } }.encode_out_play_add_entity_motion(mut body)
+    body
+}
+
+/// What a client hears and sees of a blast.
+fn World.boom(w: World, blast: Blast) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_EXPLODE)
     for v in [blast.x, blast.y, blast.z] { put_f64(mut body, v) }
     body.push_u32_be(blast.radius.to_bits())
     body.push_u32_be(0)
-    if push is .Some(p) {
-        body.push_byte(1)
-        for v in [p.0, p.1, p.2] { put_f64(mut body, v) }
-    } else {
-        body.push_byte(0)
-    }
+    // the particle and the sound may each be left out
+    body.push_byte(1)
     vascular.put_var(mut body, EMITTER_PARTICLE)
+    body.push_byte(1)
     let sound = vascular.Sound { id: w.sound_ids.lookup("entity.generic.explode") ?? 0, name: "", range: .None }
     sound.put(mut body)
     // No pieces of blocks fly.
@@ -488,14 +492,13 @@ fn detonate(mut clients: Map<i32, Client>, mut w: World, blast: Blast) {
             let at = one.conn.pose
             let tall = if at.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
             let hit: Option<(f32, (f64, f64, f64))> = if one.conn.vitals.dead() { .None } else { w.impact(blast, mut around, (at.x, at.y, at.z), HALF_WIDTH, tall, if at.sneaking { SNEAKING_EYES } else { EYES }) }
-            let push: Option<(f64, f64, f64)> = .None
             if hit is .Some(h) {
                 let by: Option<Killer> = if blast.mob < 0 { .None } else { .Some(Killer { entity: blast.mob, name: blast.name.clone(), looting: 0, smelts: false }) }
                 if !shield(mut one.conn, mut w, blast.x, blast.z, h.0) { let _ = hurt_by(mut one.conn, mut w, .Explosion, h.0, by) }
-                if !(one.conn.vitals.mode == .Creative && one.conn.flying) { push = .Some(h.1) }
+                if !(one.conn.vitals.mode == .Creative && one.conn.flying) { send(mut one.conn, pushed(one.conn.entity, h.1)) }
             }
             let (dx, dz) = (at.x - blast.x, at.z - blast.z)
-            if dx * dx + dz * dz < 4096.0 { send(mut one.conn, w.boom(blast, push)) }
+            if dx * dx + dz * dz < 4096.0 { send(mut one.conn, w.boom(blast)) }
         }
         clients.insert(fd, move one)
     }
