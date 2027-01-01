@@ -21,6 +21,19 @@ fn World.rabbit_kind(mut w: World, x: i32, y: i32, z: i32) -> u8 {
     if white { if r < 80 { 1 } else { 3 } } else if gold { 4 } else if r < 50 { 0 } else if r < 90 { 5 } else { 2 }
 }
 
+/// Vanilla's `RabbitGroupData`: the others of a spawned group are the first one's kind, and young.
+fn World.group_rabbit(mut w: World, id: i64, group: Option<u8>) -> u8 {
+    let .Some(m) = w.herd.mobs.remove(id) else { return group ?? 0 }
+    if group is .Some(kind) {
+        m.color = kind
+        m.age = BABY_AGE
+        w.fit(mut m)
+    }
+    let kind = m.color
+    w.herd.mobs.insert(id, move m)
+    kind
+}
+
 /// Vanilla's rabbit goes nowhere on the ground but by a hop, and rests between two.
 fn World.hop_rabbit(mut w: World, mut m: Mob, drive: f64, jump: bool) {
     let wet = w.fluid(m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32()) != 0
