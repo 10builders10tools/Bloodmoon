@@ -47,7 +47,7 @@ pub struct Egg {
 
 /// Width, height and eye height of the young.
 fn baby_size(kind: Kind) -> (f64, f64, f64) {
-    if kind == .Pig { (0.45, 0.45, 0.40625) } else if kind == .Cow { (0.45, 0.7, 0.665) } else if kind == .Sheep { (0.45, 0.65, 0.65625) } else { (0.3, 0.4, 0.28125) }
+    if kind == .Squid { (0.25, 0.5, 0.37) } else if kind == .Pig { (0.45, 0.45, 0.40625) } else if kind == .Cow { (0.45, 0.7, 0.665) } else if kind == .Sheep { (0.45, 0.65, 0.65625) } else { (0.3, 0.4, 0.28125) }
 }
 
 /// The size that goes with the age.
@@ -91,6 +91,10 @@ pub fn interact(mut c: Conn, mut w: World, target: i32, hand: i32) {
     let slot = c.bag.hand_slot(hand)
     if slot < c.bag.seen.len() { c.bag.seen[slot] = .None }
     let .Some(m) = w.herd.mobs.remove(target.to_i64()) else { return }
+    if m.alive() && near_enough(c, m.standing()) && w.net_fish(mut c, m, hand) {
+        c.swung = .Some(hand)
+        return
+    }
     if m.alive() && near_enough(c, m.standing()) && w.tend(mut c, mut m, hand) {
         m.kept = false
         c.swung = .Some(hand)
@@ -101,7 +105,7 @@ pub fn interact(mut c: Conn, mut w: World, target: i32, hand: i32) {
 /// `false` when the held item does nothing for this mob.
 fn World.tend(mut w: World, mut c: Conn, mut m: Mob, hand: i32) -> bool {
     let held = c.bag.held(hand)
-    if held.is_empty() || m.kind.monster() { return false }
+    if held.is_empty() || !m.kind.animal() { return false }
     let item = held.item
     let name = w.items.menus.items.list[item].name.clone()
     if name == "shears" { return w.shear(mut c, mut m, hand) }

@@ -136,6 +136,15 @@ pub struct Brain {
     heading: f32,
     turn_wait: i32,
     hop_wait: i32,
+    /// Squid and fish: air left, where they push, the beat of the tentacles and the school.
+    air: i32,
+    swim: (f64, f64, f64),
+    swim_speed: f64,
+    tentacle: f64,
+    tentacle_speed: f64,
+    leader: i64,
+    school: i32,
+    school_wait: i32,
     /// A witch: ticks left of its drink, and before the next throw.
     drink_left: i32,
     throw_wait: i32,
@@ -144,7 +153,7 @@ pub struct Brain {
 /// Vanilla's `registerGoals`, the ones there are.
 pub fn Brain.new(kind: Kind) -> Brain {
     // A slime has no goals of this sort, see `hop`.
-    let rules: Vec<Rule> = if kind == .Slime { [] } else if kind == .Zombie {
+    let rules: Vec<Rule> = if kind == .Slime || kind.swims() { [] } else if kind == .Zombie {
         [
             Rule { priority: 3, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 7, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 8, flags: LOOK_FLAG, goal: .LookAtPlayer },
             Rule { priority: 8, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
@@ -195,7 +204,7 @@ pub fn Brain.new(kind: Kind) -> Brain {
         hurt_by: -1, hurt_at: 0, answered: 0, target: -1, unseen: 0, memory: 0, asked: -20, path_wait: 0, hit_wait: 0,
         pathed: (0.0, 0.0, 0.0), raised: 0, seen: 0, strafed: -1, strafe_back: false, strafe_right: false, draw: -1, draw_wait: -1, strafe: (0.0, 0.0), panic: 0, calm: 0, rules, running: 0, ticks: 0, path: [], next: 0, goal: (0, 0, 0), climb_to: .None, pace: 0.0, moving: 0, wanted: (0.0, 0.0, 0.0), jump: false,
         jump_delay: 0, look: (0.0, 0.0, 0.0), look_ticks: 0, watched: -1, look_time: 0, around: (0.0, 0.0), stuck_ticks: 0,
-        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0, mate: -1, court: 0, parent: -1, parent_wait: 0, eating: 0, starer: -1, stare_wait: 0, follow_wait: 0, angry_since: 0, heading: 0.0, turn_wait: 0, hop_wait: 0, drink_left: 0, throw_wait: -1,
+        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0, mate: -1, court: 0, parent: -1, parent_wait: 0, eating: 0, starer: -1, stare_wait: 0, follow_wait: 0, angry_since: 0, heading: 0.0, turn_wait: 0, hop_wait: 0, drink_left: 0, throw_wait: -1, air: 300, swim: (0.0, 0.0, 0.0), swim_speed: 0.0, tentacle: 0.0, tentacle_speed: 0.0, leader: -1, school: 1, school_wait: 100,
     }
 }
 
@@ -332,7 +341,7 @@ pub fn tempting(data: bloodmoon_data.Data, menus: inventory.Items, main: invento
 }
 
 fn tempt_bit(kind: Kind) -> u8 {
-    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0 }
+    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0, .Squid => 0, .Cod => 0, .Salmon => 0 }
 }
 
 /// The nearest player in range holding what draws this mob.
