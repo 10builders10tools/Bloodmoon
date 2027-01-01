@@ -160,7 +160,7 @@ pub fn use_bed(mut c: Conn, mut w: World, clicked: (i32, i32, i32)) -> bool {
         return true
     }
     // Only someone here can hold a bed, whatever the block says after a hard stop.
-    if w.sleepers.contains(box_key(bed.head)) {
+    if w.sleepers.contains(box_key(bed.head)) || w.slept_in(bed.head) {
         overlay(mut c, "block.minecraft.bed.occupied")
         return true
     }

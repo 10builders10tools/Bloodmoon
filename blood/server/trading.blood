@@ -25,6 +25,7 @@ const WITNESS_RANGE: f64 = 16.0
 const RESTOCKS_A_DAY: u8 = 2
 const RESTOCK_GAP: u64 = 2400
 const RESTOCK_CHECK: i64 = 200
+const WORK_REACH: f64 = 3.0
 
 /// What a data pack's trade does to the item it gives.
 enum Twist {
@@ -376,7 +377,7 @@ fn offers_packet(window: i32, m: Mob, items: ItemRules) -> std.bytes.Bytes {
 
 /// A right click on a villager. One player trades with it at a time, as in vanilla.
 fn World.meet(mut w: World, mut c: Conn, mut m: Mob) -> bool {
-    if m.age < 0 || m.folk.customer >= 0 { return false }
+    if m.age < 0 || m.folk.customer >= 0 || m.folk.asleep { return false }
     if m.folk.offers.is_empty() { w.learn_trades(mut m) }
     if m.folk.offers.is_empty() {
         w.sound("entity.villager.no", m.x, m.y, m.z)
@@ -451,7 +452,6 @@ fn World.farewell(mut w: World, mut c: Conn) {
 // ---- restocking
 
 /// Fills the offers again, twice a day at most, and loses a day's worth of gossip.
-// shortcut: a villager restocks wherever it stands, at its job site once it walks there.
 fn World.restock(mut w: World, mut m: Mob) {
     if m.folk.customer >= 0 || (w.pulse.time.to_i64() + m.entity) % RESTOCK_CHECK != 0 { return }
     let day = w.day_time() / DAY_TICKS
@@ -467,7 +467,9 @@ fn World.restock(mut w: World, mut m: Mob) {
     }
     let used = false
     for o in m.folk.offers { used = used || o.uses > 0 }
-    if !used || m.folk.restocks >= RESTOCKS_A_DAY || (m.folk.restocks > 0 && w.pulse.time < m.folk.last_restock + RESTOCK_GAP) { return }
+    // it restocks working at its block
+    let working = if m.folk.site is .Some(at) { apart_from(m, at) <= WORK_REACH } else { false }
+    if !used || !working || m.folk.restocks >= RESTOCKS_A_DAY || (m.folk.restocks > 0 && w.pulse.time < m.folk.last_restock + RESTOCK_GAP) { return }
     for i in 0..m.folk.offers.len() {
         let o = m.folk.offers[i].demand + 2 * m.folk.offers[i].uses - m.folk.offers[i].max_uses
         m.folk.offers[i].demand = o
@@ -479,6 +481,18 @@ fn World.restock(mut w: World, mut m: Mob) {
 }
 
 // ---- the disk
+
+fn place_field(name: str, at: (i32, i32, i32)) -> marrow.Field {
+    let place: Vec<marrow.Tag> = [.Int(at.0), .Int(at.1), .Int(at.2)]
+    field(name, .List(place))
+}
+
+fn place_in(fields: Vec<marrow.Field>, name: str) -> Option<(i32, i32, i32)> {
+    if marrow.find_field(fields, name) is .Some(i) && fields[i].tag is .List(place) && place.len() == 3 {
+        if place[0] is .Int(x) && place[1] is .Int(y) && place[2] is .Int(z) { return .Some((x, y, z)) }
+    }
+    .None
+}
 
 fn ItemRules.stack_field(items: ItemRules, name: str, s: inventory.Stack) -> marrow.Field {
     field(name, .Compound(if s.is_empty() { [] } else { items.item_fields(s) }))
@@ -517,10 +531,9 @@ fn World.trade_tag(w: World, m: Mob, move tag: marrow.Tag) -> marrow.Tag {
     fields.push(field("LastRestock", .Long(m.folk.last_restock.to_i64())))
     fields.push(field("RestocksToday", .Int(m.folk.restocks.to_u32().to_i32())))
     fields.push(field("bloodmoon:day", .Long(m.folk.day.to_i64())))
-    if m.folk.site is .Some(at) {
-        let place: Vec<marrow.Tag> = [.Int(at.0), .Int(at.1), .Int(at.2)]
-        fields.push(field("bloodmoon:site", .List(place)))
-    }
+    if m.folk.site is .Some(at) { fields.push(place_field("bloodmoon:site", at)) }
+    if m.folk.bed is .Some(at) { fields.push(place_field("bloodmoon:bed", at)) }
+    if m.folk.bell is .Some(at) { fields.push(place_field("bloodmoon:bell", at)) }
     .Compound(fields)
 }
 
@@ -551,9 +564,9 @@ fn World.load_trade(w: World, mut m: Mob, fields: Vec<marrow.Field>) {
             }
         }
     }
-    if marrow.find_field(fields, "bloodmoon:site") is .Some(i) && fields[i].tag is .List(place) && place.len() == 3 {
-        if place[0] is .Int(x) && place[1] is .Int(y) && place[2] is .Int(z) { m.folk.site = .Some((x, y, z)) }
-    }
+    m.folk.site = place_in(fields, "bloodmoon:site")
+    m.folk.bed = place_in(fields, "bloodmoon:bed")
+    m.folk.bell = place_in(fields, "bloodmoon:bell")
     for f in fields {
         if f.tag is .Long(n) && f.name == "LastRestock" { m.folk.last_restock = std.num.max(n, 0).to_u64() }
         if f.tag is .Long(n) && f.name == "bloodmoon:day" { m.folk.day = std.num.max(n, 0).to_u64() }

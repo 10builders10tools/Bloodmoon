@@ -15,6 +15,7 @@ const MOST_LEVEL: i32 = 5
 
 const DATA_VILLAGER: u8 = 19
 const DATA_ZOMBIE_VILLAGER: u8 = 21
+const DATA_CONVERTING: u8 = 20
 const TYPE_VILLAGER_DATA: u64 = 18
 
 /// What only villagers and zombie villagers have.
@@ -32,6 +33,23 @@ pub struct Folk {
     customer: i64 = -1,
     /// The job block it holds.
     site: Option<(i32, i32, i32)> = .None,
+    /// Its bed by the head, and the bell it gathers at.
+    bed: Option<(i32, i32, i32)> = .None,
+    bell: Option<(i32, i32, i32)> = .None,
+    /// Where it wants to be, and how fast.
+    dest: Option<(i32, i32, i32)> = .None,
+    pace: f64 = 1.0,
+    door: Option<(i32, i32, i32)> = .None,
+    asleep: bool = false,
+    /// Its health when it lay down, so a hit wakes it.
+    health: f32 = 0.0,
+    alarm: i32 = 0,
+    /// Before it looks around again, or before a zombie hits again.
+    wait: i32 = 0,
+    food: i32 = 0,
+    /// Ticks left of a cure, and who gave it.
+    converting: i32 = 0,
+    curer: [u8; 16] = [0; 16],
     restocks: u8 = 0,
     last_restock: u64 = 0,
     /// The day its restocks and gossip were last counted.
@@ -95,6 +113,9 @@ fn World.load_folk(w: World, mut m: Mob, fields: Vec<marrow.Field>) {
     }
     m.folk.xp = std.num.max(marrow.int_field(fields, "Xp") ?? 0, 0)
     w.load_trade(mut m, fields)
+    m.folk.food = std.num.max(marrow.int_field(fields, "FoodLevel") ?? 0, 0)
+    m.folk.converting = std.num.max(marrow.int_field(fields, "ConversionTime") ?? 0, 0)
+    for f in fields { if f.name == "bloodmoon:curer" && f.tag is .ByteArray(bytes) && bytes.len() == 16 { for k in 0..16u64 { m.folk.curer[k] = bytes[k] } } }
     for f in fields {
         if f.name == "PersistenceRequired" && f.tag is .Byte(n) { m.folk.persistent = n != 0 }
         // A baby zombie villager does not grow up.
@@ -110,7 +131,14 @@ fn Mob.save_folk(m: Mob, mut fields: Vec<marrow.Field>) {
     fields.push(field("VillagerData", .Compound(data)))
     fields.push(field("Xp", .Int(m.folk.xp)))
     fields.push(field("PersistenceRequired", .Byte(if m.folk.persistent { 1 } else { 0 })))
-    if m.kind == .ZombieVillager { fields.push(field("IsBaby", .Byte(if m.age < 0 { 1 } else { 0 }))) }
+    if m.kind == .ZombieVillager {
+        fields.push(field("IsBaby", .Byte(if m.age < 0 { 1 } else { 0 })))
+        fields.push(field("ConversionTime", .Int(if m.folk.converting > 0 { m.folk.converting } else { -1 })))
+        let curer: Vec<u8> = []
+        for i in 0..16u64 { curer.push(m.folk.curer[i]) }
+        fields.push(field("bloodmoon:curer", .ByteArray(move curer)))
+    }
+    fields.push(field("FoodLevel", .Int(m.folk.food)))
 }
 
 /// The clothes.
@@ -120,4 +148,14 @@ fn Mob.folk_data(m: Mob, mut body: std.bytes.Bytes) {
     vascular.put_var(mut body, m.folk.home.to_u32().to_i32())
     vascular.put_var(mut body, m.folk.job.to_u32().to_i32())
     vascular.put_var(mut body, m.folk.level.to_u32().to_i32())
+    if m.kind == .ZombieVillager {
+        body.push_byte(DATA_CONVERTING)
+        put_varint(mut body, TYPE_BOOLEAN)
+        body.push_byte(if m.folk.converting > 0 { 1 } else { 0 })
+    } else {
+        body.push_byte(DATA_POSE)
+        put_varint(mut body, TYPE_POSE)
+        put_varint(mut body, if m.folk.asleep { POSE_SLEEPING } else { POSE_STANDING })
+        put_sleeping_place(mut body, if m.folk.asleep { m.folk.bed } else { .None })
+    }
 }

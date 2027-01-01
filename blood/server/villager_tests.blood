@@ -45,12 +45,13 @@ test "a villager takes the job of a block nearby, offers its trades and keeps th
         let m = trader(mut w)?
         let .Some(lectern) = w.state_named("lectern") else { fail Bad { why: "no lectern" } }
         w.put_state((3, 0, 0), lectern)
-        m.entity = WORK_CHECK - w.pulse.time.to_i64() % WORK_CHECK
-        w.mind_job(mut m)
+        m.entity = PLACE_CHECK - w.pulse.time.to_i64() % PLACE_CHECK
+        w.mind_places(mut m)
         assert m.folk.job == 9 && m.folk.site is .Some(_)
         // untraded, it drops the job with its block
         w.put_state((3, 0, 0), 0)
-        w.mind_job(mut m)
+        m.folk.wait = 0
+        w.mind_places(mut m)
         assert m.folk.job == 0 && m.folk.site is .None
         m.folk.job = 5
         w.learn_trades(mut m)
@@ -63,5 +64,99 @@ test "a villager takes the job of a block nearby, offers its trades and keeps th
         assert back.folk.offers.len() == 2 && back.folk.offers[0].uses == 3 && back.folk.offers[0].max_uses == m.folk.offers[0].max_uses
         assert back.folk.offers[1].a.same(m.folk.offers[1].a) && back.folk.offers[1].out.count == m.folk.offers[1].out.count
         assert back.reputation([7; 16]) == 2 && back.reputation([8; 16]) == 0
+    }
+}
+
+fn clock(mut w: World, to: u64) { w.pulse.day_offset = to.wrapping_sub(w.pulse.time) }
+
+/// Runs one villager's own tick until it has had every kind of turn.
+fn live(mut w: World, mut m: Mob, ticks: u64) {
+    for _ in 0..ticks {
+        w.pulse.time += 1
+        let _ = w.tick_villager(mut m)
+    }
+}
+
+test "a villager sleeps in its bed at night, is woken by a blow and gets up by day" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        w.put_state((2, 0, 0), state_of(w, "red_bed", [("part", "head"), ("facing", "east")]))
+        w.put_state((1, 0, 0), state_of(w, "red_bed", [("part", "foot"), ("facing", "east")]))
+        let m = trader(mut w)?
+        clock(mut w, 13000)
+        live(mut w, mut m, 100)
+        assert m.folk.asleep && m.folk.bed == .Some((2, 0, 0)) && property(w.data, w.block(2, 0, 0) ?? 0, "occupied") == "true"
+        m.health -= 1.0
+        assert !w.rest(mut m) && !m.folk.asleep && property(w.data, w.block(2, 0, 0) ?? 0, "occupied") == "false"
+        live(mut w, mut m, 20)
+        clock(mut w, 1000)
+        assert !w.rest(mut m) && !m.folk.asleep
+    }
+}
+
+test "two fed villagers have a child when there is a bed for it, and only then" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let a = trader(mut w)?
+        let b = trader(mut w)?
+        a.folk.food = 12
+        b.folk.food = 12
+        w.herd.mobs.insert(b.entity, move b)
+        a.entity = a.entity
+        w.pulse.time = (BREED_CHECK - a.entity % BREED_CHECK).to_u64()
+        w.breed_folk(mut a)
+        assert w.herd.mobs.len() == 1 && a.folk.food == 12
+        w.put_state((4, 0, 0), state_of(w, "red_bed", [("part", "head"), ("facing", "east")]))
+        w.put_state((3, 0, 0), state_of(w, "red_bed", [("part", "foot"), ("facing", "east")]))
+        w.breed_folk(mut a)
+        assert w.herd.mobs.len() == 2 && a.folk.food == 0 && a.age == BREED_COOLDOWN
+        let babies = 0u64
+        for id in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(id) is .Some(o) && o.age < 0 && o.folk.bed == .Some((4, 0, 0)) { babies += 1 }
+        }
+        assert babies == 1
+    }
+}
+
+test "a zombie villager keeps its job and offers, and a cure gives them back" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = trader(mut w)?
+        m.folk.job = 5
+        m.folk.xp = 7
+        w.learn_trades(mut m)
+        let id = m.entity
+        w.turn_folk(mut m, .ZombieVillager)
+        assert m.kind == .ZombieVillager && m.entity != id && m.folk.job == 5 && m.folk.offers.len() == 2
+        m.folk.converting = 2
+        m.folk.curer = [7; 16]
+        w.tick_cure(mut m)
+        assert m.kind == .ZombieVillager
+        w.tick_cure(mut m)
+        assert m.kind == .Villager && m.folk.offers.len() == 2 && m.folk.xp == 7 && m.reputation([7; 16]) == 125
+    }
+}
+
+test "a villager's door opens for it and no iron door does" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        w.put_state((1, 0, 0), state_of(w, "oak_door", [("half", "lower"), ("open", "false")]))
+        w.put_state((1, 1, 0), state_of(w, "oak_door", [("half", "upper"), ("open", "false")]))
+        w.put_state((3, 0, 0), state_of(w, "iron_door", [("half", "lower"), ("open", "false")]))
+        w.use_door((1, 0, 0), true)
+        assert property(w.data, w.block(1, 0, 0) ?? 0, "open") == "true" && property(w.data, w.block(1, 1, 0) ?? 0, "open") == "true"
+        w.use_door((3, 0, 0), true)
+        assert property(w.data, w.block(3, 0, 0) ?? 0, "open") == "false"
+        assert w.path_at(3, 0, 0) == BLOCKED && malus(.Villager, DOOR_CLOSED) == 0.0 && malus(.Zombie, DOOR_CLOSED) < 0.0
+    }
+}
+
+test "a villager eats only as much food from the ground as makes it willing" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = trader(mut w)?
+        w.drop(inventory.Stack.of(w.items.menus.items.find("bread") ?? 0, 5), (m.x, m.y, m.z), (0.0, 0.0, 0.0), 0)
+        live(mut w, mut m, PREY_CHECK.to_u64())
+        assert m.folk.food == 12 && w.ground.items.len() == 1 && w.ground.items[0].stack.count == 2
     }
 }

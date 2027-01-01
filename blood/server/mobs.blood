@@ -677,7 +677,7 @@ fn World.sunburns(mut w: World, m: Mob) -> bool {
 // ---- the tick
 
 /// Kept whether anyone is near or not, and counted in no cap.
-fn Mob.stays(m: Mob) -> bool { m.kind.category() == 1 || m.carried != 0 || m.from_bucket || m.folk.persistent || m.kind == .Villager }
+fn Mob.stays(m: Mob) -> bool { m.kind.category() == 1 || m.carried != 0 || m.from_bucket || m.folk.persistent || m.folk.converting > 0 || m.kind == .Villager }
 
 /// Counts how long nobody was near, and says whether a monster is to go.
 fn World.despawns(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
@@ -718,9 +718,13 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
         }
     }
     if !m.kind.monster() && !m.kind.fish() { w.grow(mut m) }
-    if m.kind == .Villager {
-        w.mind_job(mut m)
-        w.restock(mut m)
+    if m.kind == .Villager && !w.tick_villager(mut m) {
+        if before.0 != m.x || before.1 != m.y || before.2 != m.z { m.kept = false }
+        return true
+    }
+    if m.kind == .Zombie || m.kind == .ZombieVillager {
+        w.tick_cure(mut m)
+        if m.kind.monster() { w.hunt_folk(mut m) }
     }
     if m.brain.full > 0 { m.brain.full = std.num.max(m.brain.full - w.herd.below(3).to_i64().to_i32(), 0) }
     if m.kind == .Enderman { w.tick_enderman(mut m, players) }
@@ -761,6 +765,7 @@ pub fn World.tick_mobs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey
             continue
         }
         let stays = w.tick_mob(mut m, players)
+        if !stays && m.folk.asleep { w.wake_folk(mut m) }
         let there = (chunk_of(m.x), chunk_of(m.z))
         // Both lands change for the disk, so one save has it in neither or one.
         if there.0 != here.0 || there.1 != here.1 {
@@ -776,7 +781,8 @@ pub fn World.tick_mobs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey
             m.shown = m.look()
             m.news.push(m.state())
         }
-        w.herd.mobs.insert(id, move m)
+        // a cure gives a new id
+        w.herd.mobs.insert(m.entity, move m)
     }
     w.push_mobs(centers, players)
     w.tick_arrows(centers, players)
@@ -835,6 +841,7 @@ fn Mob.look(m: Mob) -> u16 {
         | (if m.kind == .Enderman { (if m.brain.target >= 0 { 128 } else { 0 }) | (if m.stared { 256 } else { 0 }) | (if m.carried != 0 { 512 } else { 0 }) } else { 0 })
         | (if !m.drink.is_empty() { 1024 } else { 0 })
         | (if m.sitting { 2048 } else { 0 }) | (if m.anger > 0 { 4096 } else { 0 })
+        | (if m.folk.asleep { 8192 } else { 0 }) | (if m.folk.converting > 0 { 16384 } else { 0 })
 }
 
 fn Mob.state(m: Mob) -> std.bytes.Bytes {

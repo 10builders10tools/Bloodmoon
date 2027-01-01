@@ -130,5 +130,6 @@ fn World.use_bell(mut w: World, at: (i32, i32, i32), face: i32, cursor_y: f32) -
     event.encode_out_play_block_event(mut body)
     w.news.push(News { at: chunk_at(at.0, at.2), body, edge: false, except: -1 })
     w.sound("block.bell.use", at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5)
+    w.alarm(at)
     true
 }
