@@ -102,7 +102,7 @@ test "a mob keeps effects, is saved with them, and a poisoned one ticks down" {
             w.tick_mob_effects(mut m)
         }
         assert m.health < 10.0 && level_in(m.effects, POISON) == 0 && level_in(m.effects, SLOWNESS) == 4
-        let .Compound(fields) = m.tag() else { fail Bad { why: "no tag" } }
+        let .Compound(fields) = m.tag(w.names) else { fail Bad { why: "no tag" } }
         w.fill_mob((0, 0), fields)
         let found = 0i32
         for key in w.herd.mobs.keys_view() {

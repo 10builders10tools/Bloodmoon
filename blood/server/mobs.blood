@@ -45,33 +45,51 @@ const DAWN: u64 = 23460
 const EGG_TIME: i32 = 6000
 
 @derive(Copy, Eq)
-pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton, Spider, Creeper }
+pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton, Spider, Creeper, Enderman }
 
 pub fn Kind.name(k: Kind) -> str {
-    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton", .Spider => "spider", .Creeper => "creeper" }
+    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton", .Spider => "spider", .Creeper => "creeper", .Enderman => "enderman" }
 }
 
 pub fn kind_named(name: str) -> Option<Kind> {
     if name == "pig" { .Some(.Pig) } else if name == "cow" { .Some(.Cow) } else if name == "sheep" { .Some(.Sheep) }
-    else if name == "chicken" { .Some(.Chicken) } else if name == "zombie" { .Some(.Zombie) } else if name == "skeleton" { .Some(.Skeleton) } else if name == "spider" { .Some(.Spider) } else if name == "creeper" { .Some(.Creeper) } else { .None }
+    else if name == "chicken" { .Some(.Chicken) } else if name == "zombie" { .Some(.Zombie) } else if name == "skeleton" { .Some(.Skeleton) } else if name == "spider" { .Some(.Spider) } else if name == "creeper" { .Some(.Creeper) }
+    else if name == "enderman" { .Some(.Enderman) } else { .None }
 }
 
 /// A monster's name for the log, which has no translations.
 fn mob_title(key: str) -> Option<str> {
     if key == "entity.minecraft.zombie" { .Some("Zombie") } else if key == "entity.minecraft.skeleton" { .Some("Skeleton") }
-    else if key == "entity.minecraft.spider" { .Some("Spider") } else if key == "entity.minecraft.creeper" { .Some("Creeper") } else { .None }
+    else if key == "entity.minecraft.spider" { .Some("Spider") } else if key == "entity.minecraft.creeper" { .Some("Creeper") }
+    else if key == "entity.minecraft.enderman" { .Some("Enderman") } else { .None }
 }
 
 /// Vanilla's `createAttributes`: health and walking speed.
 pub fn Kind.health(k: Kind) -> f32 {
-    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0, .Spider => 16.0, .Creeper => 20.0 }
+    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0, .Spider => 16.0, .Creeper => 20.0, .Enderman => 40.0 }
 }
 
 pub fn Kind.speed(k: Kind) -> f64 {
-    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25, .Spider => 0.3, .Creeper => 0.25 }
+    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25, .Spider => 0.3, .Creeper => 0.25, .Enderman => 0.3 }
 }
 
-pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton || k == .Spider || k == .Creeper }
+pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton || k == .Spider || k == .Creeper || k == .Enderman }
+
+/// Vanilla's entity tags `undead` and `arthropod`.
+pub fn Kind.undead(k: Kind) -> bool { k == .Zombie || k == .Skeleton }
+
+pub fn Kind.arthropod(k: Kind) -> bool { k == .Spider }
+
+/// Vanilla's `canBeAffected`.
+fn Kind.immune(k: Kind, effect: u64) -> bool { (effect == POISON && (k.undead() || k == .Spider)) || (effect == REGENERATION && k.undead()) }
+
+/// What a bare hit of it takes, vanilla's `ATTACK_DAMAGE`.
+fn Kind.attack(k: Kind) -> f32 {
+    match k { .Spider => 2.0, .Zombie => 3.0, .Enderman => 7.0, .Pig | .Cow | .Sheep | .Chicken | .Skeleton | .Creeper => 2.0 }
+}
+
+/// Vanilla's `MOVEMENT_SPEED` as it is now.
+fn Mob.walking_speed(m: Mob) -> f64 { m.kind.speed() + (if m.kind == .Enderman && m.brain.target >= 0 { 0.15 } else { 0.0 }) }
 
 fn Kind.armor(k: Kind) -> f32 { if k == .Zombie { 2.0 } else { 0.0 } }
 
@@ -119,13 +137,16 @@ pub struct Mob {
     sheared: bool,
     /// A spider that walked into a wall, and so climbs it.
     climbing: bool,
+    /// The block an enderman holds, 0 for none, and whether someone stares at it.
+    carried: u16,
+    stared: bool,
     /// A creeper's fuse, and which way it runs.
     swell: i32,
     swelling: i32,
     /// Raising its arms to strike.
     aggressive: bool,
     /// The pose as the clients were told it, see `look`.
-    shown: u8,
+    shown: u16,
     /// Ticks nothing happened near it.
     idle: i32,
     /// On disk as it is now.
@@ -189,7 +210,7 @@ pub fn World.spawn_mob(mut w: World, kind: Kind, x: f64, y: f64, z: f64) -> Opti
         entity, uuid, kind, type_id, width: size.width.to_f64(), height: size.height.to_f64(),
         eyes: size.eye_height.to_f64(), x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, yaw, head_yaw: yaw, ground: false,
         health: kind.health(), effects: [], cooldown: 0, last_hurt: 0.0, fire: 0, fall: 0.0, dead_ticks: 0, credit: 0, looting: 0, smelts: false,
-        color, egg, age: 0, love: 0, sheared: false, climbing: false, swell: 0, swelling: -1, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
+        color, egg, age: 0, love: 0, sheared: false, climbing: false, carried: 0, stared: false, swell: 0, swelling: -1, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
     }
     w.herd.mobs.insert(entity, move mob)
     .Some(entity)
@@ -310,7 +331,7 @@ fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
     let grip = slip * 0.91
     // A sidestep is slow and goes where the move control says, a walk goes ahead.
     let strafing = m.brain.strafe.0 != 0.0
-    let speed = m.kind.speed() * m.pace() * (if strafing { 0.25 } else { drive })
+    let speed = m.walking_speed() * m.pace() * (if strafing { 0.25 } else { drive })
     let (ahead, side): (f64, f64) = if strafing { m.brain.strafe } else { (speed, 0.0) }
     if speed > 0.0 {
         let push = if fluid != 0 { 0.02 } else if m.ground { speed * 0.21600002 / (slip * slip * slip) } else { 0.02 }
@@ -406,6 +427,7 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
     if burns && level_in(m.effects, FIRE_RESISTANCE) > 0 { return false }
     let cooldown = m.cooldown
     let last = m.last_hurt
+    let unprovoked = by is .None
     let .Some((taken, full)) = soak(mut cooldown, mut last, amount) else { return false }
     m.cooldown = cooldown
     m.last_hurt = last
@@ -442,6 +464,8 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
     }
     m.love = 0
     if !m.alive() { w.kill_mob(mut m) }
+    // An enderman mostly leaves what hurts it when nobody did.
+    else if m.kind == .Enderman && unprovoked && w.herd.below(10) != 0 { let _ = w.teleport(mut m) }
     true
 }
 
@@ -450,10 +474,9 @@ fn Mob.pace(m: Mob) -> f64 {
     std.f64.max(1.0 + 0.2 * level_in(m.effects, SPEED).to_f64() - 0.15 * level_in(m.effects, SLOWNESS).to_f64(), 0.0)
 }
 
-/// Gives a mob an effect that lasts. The undead and spiders ignore some, as vanilla's.
+/// Gives a mob an effect that lasts, unless its kind ignores it.
 fn Mob.give(mut m: Mob, new: Effect) {
-    if (m.kind == .Zombie || m.kind == .Skeleton) && (new.id == POISON || new.id == REGENERATION) { return }
-    if m.kind == .Spider && new.id == POISON { return }
+    if m.kind.immune(new.id) { return }
     if add_to(mut m.effects, new) { m.kept = false }
 }
 
@@ -494,6 +517,7 @@ fn World.kill_mob(mut w: World, mut m: Mob) {
             w.drop(part, (m.x, m.y, m.z), speed, PICKUP_DELAY)
         }
     }
+    w.drop_carried(mut m)
     // Only for a player who had a hand in it.
     if m.credit > 0 && m.age >= 0 { w.award((m.x, m.y, m.z), w.mob_reward(m.kind)) }
     w.touch((chunk_of(m.x), chunk_of(m.z)))
@@ -581,7 +605,7 @@ fn World.despawns(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
         nearest = std.num.min(nearest, std.f64.sqrt(dx * dx + dy * dy + dz * dz))
     }
     if nearest < DESPAWN_NEAR { m.idle = 0 }
-    if !m.kind.monster() { return false }
+    if !m.kind.monster() || m.carried != 0 { return false }
     (nearest > DESPAWN_FAR && !players.is_empty()) || (nearest > DESPAWN_NEAR && m.idle > IDLE_TICKS && w.herd.below(800) == 0)
 }
 
@@ -598,7 +622,7 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
     m.idle += 1
     if w.despawns(mut m, players) { return false }
     let before = (m.x, m.y, m.z)
-    if (m.kind == .Zombie || m.kind == .Skeleton) && w.sunburns(m) { m.fire = std.num.max(m.fire, 160) }
+    if m.kind.undead() && w.sunburns(m) { m.fire = std.num.max(m.fire, 160) }
     w.weather_mob(mut m)
     w.tick_mob_effects(mut m)
     if !m.alive() { return true }
@@ -611,6 +635,8 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
         }
     }
     if !m.kind.monster() { w.grow(mut m) }
+    if m.kind == .Enderman { w.tick_enderman(mut m, players) }
+    if !m.alive() { return true }
     let (drive, jump) = w.think(mut m, players)
     w.travel_mob(mut m, drive, jump)
     if m.kind == .Chicken && m.age >= 0 {
@@ -705,9 +731,10 @@ fn Mob.appear(m: Mob) -> std.bytes.Bytes {
 }
 
 /// What of a mob's state others see change: burning, striking, drawing a bow.
-fn Mob.look(m: Mob) -> u8 {
+fn Mob.look(m: Mob) -> u16 {
     (if m.fire > 0 { 1 } else { 0 }) | (if m.aggressive { 2 } else { 0 }) | (if m.brain.draw >= 0 { 4 } else { 0 }) | (if m.climbing { 8 } else { 0 }) | (if m.swelling > 0 { 16 } else { 0 })
         | (if level_in(m.effects, INVISIBILITY) > 0 { 32 } else { 0 }) | (if level_in(m.effects, GLOWING) > 0 { 64 } else { 0 })
+        | (if m.kind == .Enderman { (if m.brain.target >= 0 { 128 } else { 0 }) | (if m.stared { 256 } else { 0 }) | (if m.carried != 0 { 512 } else { 0 }) } else { 0 })
 }
 
 fn Mob.state(m: Mob) -> std.bytes.Bytes {
@@ -739,6 +766,17 @@ fn Mob.state(m: Mob) -> std.bytes.Bytes {
         body.push_byte(DATA_SWELL)
         put_varint(mut body, TYPE_INT)
         vascular.put_var(mut body, m.swelling)
+    }
+    if m.kind == .Enderman {
+        body.push_byte(CARRY_DATA)
+        put_varint(mut body, TYPE_BLOCK_STATE)
+        vascular.put_var(mut body, m.carried.to_i32())
+        body.push_byte(CREEPY_DATA)
+        put_varint(mut body, TYPE_BOOLEAN)
+        body.push_byte(if m.brain.target >= 0 { 1 } else { 0 })
+        body.push_byte(STARED_DATA)
+        put_varint(mut body, TYPE_BOOLEAN)
+        body.push_byte(if m.stared { 1 } else { 0 })
     }
     if !m.kind.monster() {
         body.push_byte(DATA_BABY)
@@ -864,7 +902,7 @@ fn World.save_mobs(mut w: World, mut ground: Map<u64, Vec<marrow.Tag>>) {
         // The dying are gone: what they had lies on the ground.
         if edited && m.alive() {
             let list = ground.remove(chunk) ?? []
-            list.push(m.tag())
+            list.push(m.tag(w.names))
             ground.insert(chunk, move list)
             m.kept = true
         }
@@ -883,7 +921,7 @@ fn World.unload_mobs(mut w: World) {
     for id in gone { let _ = w.herd.mobs.remove(id) }
 }
 
-fn Mob.tag(m: Mob) -> marrow.Tag {
+fn Mob.tag(m: Mob, names: StateNames) -> marrow.Tag {
     let place: Vec<marrow.Tag> = [.Double(m.x), .Double(m.y), .Double(m.z)]
     let speed: Vec<marrow.Tag> = [.Double(m.vx), .Double(m.vy), .Double(m.vz)]
     let turned: Vec<marrow.Tag> = [.Float(m.yaw), .Float(0.0)]
@@ -901,6 +939,7 @@ fn Mob.tag(m: Mob) -> marrow.Tag {
         for one in m.effects { list.push(effect_tag(one)) }
         fields.push(field("active_effects", .List(list)))
     }
+    if m.carried != 0 { fields.push(field("carriedBlockState", names.to_tag(m.carried))) }
     .Compound(fields)
 }
 
@@ -923,6 +962,7 @@ fn World.fill_mob(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) {
                 if one is .Compound(of) { if saved_effect(of) is .Some(found) { m.give(found) } }
             }
         }
+        if f.name == "carriedBlockState" && kind == .Enderman { m.carried = w.names.from_tag(f.tag) catch { _ => 0 } }
         if f.name == "Fire" && f.tag is .Int(n) { m.fire = std.num.clamp(n, 0, 32000) }
         if f.name == "fall_distance" && f.tag is .Double(n) && n.is_finite() { m.fall = std.num.clamp(n, 0.0, 100000.0) }
         if f.name == "OnGround" && f.tag is .Byte(n) { m.ground = n != 0 }

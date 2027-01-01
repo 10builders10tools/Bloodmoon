@@ -1,0 +1,227 @@
+/// Vanilla's `Enderman`: it hates being looked at, teleports, and moves blocks around.
+namespace server
+
+const STARE_RANGE: f64 = 64.0
+/// Vanilla's cone for `isBeingStaredBy`.
+const STARE_CONE: f64 = 0.025
+/// Goal ticks, every other tick: before a stare turns into a chase, and before it follows by teleport.
+const STARE_WAIT: i32 = 3
+const FOLLOW_WAIT: i32 = 15
+const CALM_BEFORE_SUN: i64 = 600
+const TELEPORT_TRIES: u64 = 64
+const TELEPORT_EVENT: i32 = 2018
+/// Vanilla's chances: one goal tick in 10 it reaches for a block, one in 1000 it puts it down.
+const TAKE_ONE_IN: u64 = 10
+const LEAVE_ONE_IN: u64 = 1000
+const CARRY_DATA: u8 = 16
+const CREEPY_DATA: u8 = 17
+const STARED_DATA: u8 = 18
+const TYPE_BLOCK_STATE: u64 = 15
+
+fn looks_at(w: World, m: Mob, p: Prey) -> bool {
+    if p.disguised { return false }
+    let (dx, dy, dz) = (m.x - p.x, m.y + m.eyes - p.eye, m.z - p.z)
+    let far = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+    if far <= 0.0 { return false }
+    let (yaw, pitch) = (p.yaw.to_f64() * TURN / 360.0, p.pitch.to_f64() * TURN / 360.0)
+    let dot = (dz * std.f64.cos(yaw) - dx * std.f64.sin(yaw)) * std.f64.cos(pitch) - dy * std.f64.sin(pitch)
+    dot / far > 1.0 - STARE_CONE / far && w.sees_player(m, p)
+}
+
+/// Vanilla's `randomTeleport`: down to the ground under a spot, if there is room there.
+fn World.teleport_to(mut w: World, mut m: Mob, x: f64, y: f64, z: f64) -> bool {
+    let (bx, bz) = (x.floor().to_i32(), z.floor().to_i32())
+    if !w.columns.contains(chunk_key(chunk_at(bx, bz))) { return false }
+    let by = y.floor().to_i32()
+    let y = y
+    while by > MIN_Y {
+        by -= 1
+        let state = w.block(bx, by, bz) ?? 0
+        if !w.has_flag(state, bloodmoon_data.FLAG_SOLID) {
+            y -= 1.0
+            continue
+        }
+        if tagged(w.data, "block", "minecraft:dangerous_for_teleportation", w.data.states[state.to_u64()].block.to_u64()) || w.fluid(bx, by, bz) == WATER { return false }
+        let half = m.width / 2.0
+        let (low, high): ([f64; 3], [f64; 3]) = ([x - half, y, z - half], [x + half, y + m.height, z + half])
+        if !w.clear_box(low, high) || !w.dry(low, high) { return false }
+        w.jump_to(mut m, x, y, z)
+        return true
+    }
+    false
+}
+
+fn World.jump_to(mut w: World, mut m: Mob, x: f64, y: f64, z: f64) {
+    let from = (m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32())
+    let was = (m.x, m.y, m.z)
+    m.x = x
+    m.y = y
+    m.z = z
+    m.fall = 0.0
+    m.brain.stop()
+    m.kept = false
+    // both lands change for the disk
+    w.touch((chunk_of(was.0), chunk_of(was.2)))
+    w.touch((chunk_of(x), chunk_of(z)))
+    let moved: [i32; 3] = [x.floor().to_i32() - from.0, y.floor().to_i32() - from.1, z.floor().to_i32() - from.2]
+    let packed = 0i32
+    for d in moved { packed = packed * 256 + std.num.clamp(d, -127, 127) + 127 }
+    w.level_event(from.0, from.1, from.2, TELEPORT_EVENT, packed, -1)
+    w.sound("entity.enderman.teleport", was.0, was.1, was.2)
+    w.sound("entity.enderman.teleport", x, y, z)
+    m.news.push(m.position())
+    m.told = (x, y, z, m.yaw, m.head_yaw)
+}
+
+fn World.teleport(mut w: World, mut m: Mob) -> bool {
+    let x = m.x + (w.herd.chance() - 0.5) * 64.0
+    let y = m.y + w.herd.below(64).to_i64().to_i32().to_f64() - 32.0
+    let z = m.z + (w.herd.chance() - 0.5) * 64.0
+    w.teleport_to(mut m, x, y, z)
+}
+
+/// Away from what flies at it, trying until it works.
+fn World.escape(mut w: World, mut m: Mob) {
+    for _ in 0..TELEPORT_TRIES { if w.teleport(mut m) { return } }
+}
+
+fn World.teleport_towards(mut w: World, mut m: Mob, p: Prey) -> bool {
+    let (dx, dy, dz) = (m.x - p.x, m.y + m.height * 0.5 - p.eye, m.z - p.z)
+    let far = std.num.max(std.f64.sqrt(dx * dx + dy * dy + dz * dz), 0.0001)
+    let x = m.x + (w.herd.chance() - 0.5) * 8.0 - dx / far * 16.0
+    let y = m.y + w.herd.below(16).to_i64().to_i32().to_f64() - 8.0 - dy / far * 16.0
+    let z = m.z + (w.herd.chance() - 0.5) * 8.0 - dz / far * 16.0
+    w.teleport_to(mut m, x, y, z)
+}
+
+/// Its quarry, near and looking at it.
+fn World.stared_down(w: World, m: Mob, players: Vec<Prey>) -> bool {
+    let .Some(p) = quarry(m, players) else { return false }
+    distance_to(m, p.x, p.y, p.z) <= 16.0 && looks_at(w, m, p)
+}
+
+/// The nearest one who stares, and what a chase does about a stare.
+fn World.stare(mut w: World, mut m: Mob, players: Vec<Prey>) {
+    if m.brain.target >= 0 {
+        m.stared = true
+        let .Some(p) = quarry(m, players) else { return }
+        let far = distance_to(m, p.x, p.y, p.z)
+        if looks_at(w, m, p) {
+            if far < 4.0 { let _ = w.teleport(mut m) }
+            m.brain.follow_wait = 0
+        } else if far > 16.0 {
+            m.brain.follow_wait += 1
+            if m.brain.follow_wait >= FOLLOW_WAIT && w.teleport_towards(mut m, p) { m.brain.follow_wait = 0 }
+        }
+        return
+    }
+    if m.brain.starer >= 0 {
+        if player_in(players, m.brain.starer) is .Some(p) && p.attackable && looks_at(w, m, p) {
+            m.brain.stare_wait -= 1
+            if m.brain.stare_wait <= 0 {
+                m.brain.target = p.entity
+                m.brain.unseen = 0
+                // a stare is not forgotten for want of sight
+                m.brain.memory = 1000000
+            }
+            return
+        }
+        m.brain.starer = -1
+    }
+    m.stared = false
+    let nearest = STARE_RANGE
+    for p in players {
+        let d = distance_to(m, p.x, p.y, p.z)
+        if p.attackable && d <= nearest && looks_at(w, m, p) {
+            nearest = d
+            m.brain.starer = p.entity
+            m.brain.stare_wait = STARE_WAIT
+            m.stared = true
+        }
+    }
+}
+
+/// Whether nothing but air and water is between the middle of its column and the middle of `to`.
+// shortcut: a whole block stands for its outline, clip against the shape if endermen reach through flowers too little.
+fn World.reaches(w: World, x: i32, to: (i32, i32, i32), z: i32) -> bool {
+    let (fx, fy, fz) = (x.to_f64() + 0.5, to.1.to_f64() + 0.5, z.to_f64() + 0.5)
+    for step in 1..20i32 {
+        let t = step.to_f64() / 20.0
+        let at = ((fx + (to.0.to_f64() + 0.5 - fx) * t).floor().to_i32(), fy.floor().to_i32(), (fz + (to.2.to_f64() + 0.5 - fz) * t).floor().to_i32())
+        if at.0 == to.0 && at.2 == to.2 { return true }
+        if (w.block(at.0, at.1, at.2) ?? 0) != 0 && w.fluid(at.0, at.1, at.2) == 0 { return false }
+    }
+    true
+}
+
+fn World.take_block(mut w: World, mut m: Mob) {
+    let at = ((m.x - 2.0 + w.herd.chance() * 4.0).floor().to_i32(), (m.y + w.herd.chance() * 3.0).floor().to_i32(), (m.z - 2.0 + w.herd.chance() * 4.0).floor().to_i32())
+    let .Some(state) = w.block(at.0, at.1, at.2) else { return }
+    let block = w.data.states[state.to_u64()].block.to_u64()
+    if !tagged(w.data, "block", "minecraft:enderman_holdable", block) || !w.reaches(m.x.floor().to_i32(), at, m.z.floor().to_i32()) { return }
+    w.change_block(at, 0, pulse.UPDATE_ALL)
+    w.settle()
+    m.carried = w.data.blocks[block].default_state
+    m.kept = false
+    w.touch((chunk_of(m.x), chunk_of(m.z)))
+}
+
+/// Whether a body standing there reaches into the block at `at`.
+fn in_cell(at: (i32, i32, i32), x: f64, y: f64, z: f64, half: f64, height: f64) -> bool {
+    x + half > at.0.to_f64() && x - half < at.0.to_f64() + 1.0 && y + height > at.1.to_f64() && y < at.1.to_f64() + 1.0
+        && z + half > at.2.to_f64() && z - half < at.2.to_f64() + 1.0
+}
+
+fn World.leave_block(mut w: World, mut m: Mob, players: Vec<Prey>) {
+    let at = ((m.x - 1.0 + w.herd.chance() * 2.0).floor().to_i32(), (m.y + w.herd.chance() * 2.0).floor().to_i32(), (m.z - 1.0 + w.herd.chance() * 2.0).floor().to_i32())
+    let .Some(there) = w.block(at.0, at.1, at.2) else { return }
+    let below = w.block(at.0, at.1 - 1, at.2) ?? 0
+    if there != 0 || !w.has_flag(below, bloodmoon_data.FLAG_FULL_CUBE) || w.name_at(at.0, at.1 - 1, at.2) == "bedrock" { return }
+    let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+    if !w.pulse.stays(seen, placing.Pos { x: at.0, y: at.1, z: at.2 }, m.carried, below) { return }
+    // nobody may stand in the cell, the one putting it down aside
+    for p in players { if in_cell(at, p.x, p.y, p.z, HALF_WIDTH, HEIGHT_STANDING) { return } }
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(o) && in_cell(at, o.x, o.y, o.z, o.width / 2.0, o.height) { return }
+    }
+    w.change_block(at, m.carried, pulse.UPDATE_ALL)
+    w.settle()
+    m.carried = 0
+    m.kept = false
+    w.touch((chunk_of(m.x), chunk_of(m.z)))
+}
+
+/// What an enderman does besides its goals. It runs in the tick of the mob.
+fn World.tick_enderman(mut w: World, mut m: Mob, players: Vec<Prey>) {
+    // Water hurts it.
+    let (x, z) = (m.x.floor().to_i32(), m.z.floor().to_i32())
+    if w.fluid(x, m.y.floor().to_i32(), z) == WATER || w.fluid(x, (m.y + m.eyes).floor().to_i32(), z) == WATER {
+        let _ = m.hurt_by(mut w, .Drown, 1.0, .None)
+        if !m.alive() { return }
+    }
+    m.brain.angry_since = if m.brain.target < 0 { 0 } else if m.brain.angry_since == 0 { m.brain.ticks } else { m.brain.angry_since }
+    if m.brain.ticks >= m.brain.angry_since + CALM_BEFORE_SUN && w.sunburns(m) {
+        m.brain.target = -1
+        m.stared = false
+        let _ = w.teleport(mut m)
+    }
+    if (m.brain.ticks + m.entity) % 2 != 0 { return }
+    w.stare(mut m, players)
+    if m.carried == 0 {
+        if w.herd.below(TAKE_ONE_IN) == 0 { w.take_block(mut m) }
+    } else if w.herd.below(LEAVE_ONE_IN) == 0 {
+        w.leave_block(mut m, players)
+    }
+}
+
+/// What it held, as a tool with silk touch would have broken it.
+fn World.drop_carried(mut w: World, mut m: Mob) {
+    if m.carried == 0 { return }
+    let .Some(axe) = w.items.menus.items.find("diamond_axe") else { return }
+    let scene = Scene.block(m.carried, 0, 0, "diamond_axe", axe, 1, 0)
+    for (name, count) in w.survival.drops(w.data, move scene, mut w.ground.random) {
+        let .Some(item) = w.items.menus.items.find(name) else { continue }
+        w.drop(inventory.Stack.of(item, count), (m.x, m.y, m.z), (0.0, 0.2, 0.0), PICKUP_DELAY)
+    }
+    m.carried = 0
+}

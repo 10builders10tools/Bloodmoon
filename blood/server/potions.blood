@@ -70,7 +70,7 @@ fn dose(mut c: Conn, mut w: World, effects: Vec<Effect>, near: f64, long: f64, b
 
 /// A dose for a mob: healing and harming are the other way round for the undead.
 fn World.dose_mob(mut w: World, mut m: Mob, effects: Vec<Effect>, near: f64, long: f64, by: i64, name: str) {
-    let undead = m.kind == .Zombie || m.kind == .Skeleton
+    let undead = m.kind.undead()
     for one in effects {
         if one.id == INSTANT_HEALTH || one.id == INSTANT_DAMAGE {
             if (one.id == INSTANT_HEALTH) != undead {
@@ -235,11 +235,24 @@ fn burst(mut clients: Map<i32, Client>, mut w: World, s: Splash) {
             if splash_distance(s, m.x, m.y, m.z, m.width / 2.0, m.height) is .Some(far) {
                 if water { m.fire = std.num.min(m.fire, 0) }
                 let near = 1.0 - std.f64.sqrt(far) / SPLASH_REACH
-                w.dose_mob(mut m, effects, near, near * long, s.owner, name)
+                if m.kind == .Enderman { w.splash_enderman(mut m, effects, water, near, long) }
+                else { w.dose_mob(mut m, effects, near, near * long, s.owner, name) }
             }
         }
         w.herd.mobs.insert(id, move m)
     }
+}
+
+/// A thrown potion is not there to hurt it: water does, and it leaves from what would harm.
+fn World.splash_enderman(mut w: World, mut m: Mob, effects: Vec<Effect>, water: bool, near: f64, long: f64) {
+    let harms = water
+    let rest: Vec<Effect> = []
+    for one in effects {
+        if one.id == INSTANT_DAMAGE { harms = true } else { rest.push(one) }
+    }
+    if water { let _ = m.hurt_by(mut w, .Magic, 1.0, .None) }
+    w.dose_mob(mut m, rest, near, near * long, -1, "")
+    if harms && m.alive() { w.escape(mut m) }
 }
 
 fn Cloud.holds(one: Cloud, x: f64, y: f64, z: f64, height: f64) -> bool {

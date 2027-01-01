@@ -141,6 +141,18 @@ fn World.may_stand(mut w: World, kind: Kind, x: i32, y: i32, z: i32) -> bool {
     (std.num.max(sky, dark) - dark).to_u64() <= w.herd.below(MONSTER_LIGHT)
 }
 
+/// Whether a box has no water or lava in it.
+fn World.dry(w: World, low: [f64; 3], high: [f64; 3]) -> bool {
+    for x in low[0].floor().to_i32()..high[0].floor().to_i32() + 1 {
+        for y in low[1].floor().to_i32()..high[1].floor().to_i32() + 1 {
+            for z in low[2].floor().to_i32()..high[2].floor().to_i32() + 1 {
+                if w.fluid(x, y, z) != 0 { return false }
+            }
+        }
+    }
+    true
+}
+
 /// Puts a mob there when its box is free of blocks, water, mobs and players.
 fn World.appear_at(mut w: World, kind: Kind, x: f64, y: f64, z: f64, players: Vec<Prey>) -> bool {
     if w.herd.mobs.len() >= MAX_MOBS { return false }
@@ -148,13 +160,7 @@ fn World.appear_at(mut w: World, kind: Kind, x: f64, y: f64, z: f64, players: Ve
     let size = w.data.entities[type_id.to_i64().to_u64()].size
     let (half, height) = (size.width.to_f64() / 2.0, size.height.to_f64())
     if !w.clear_box([x - half, y, z - half], [x + half, y + height, z + half]) { return false }
-    for bx in (x - half).floor().to_i32()..(x + half).floor().to_i32() + 1 {
-        for by in y.floor().to_i32()..(y + height).floor().to_i32() + 1 {
-            for bz in (z - half).floor().to_i32()..(z + half).floor().to_i32() + 1 {
-                if w.fluid(bx, by, bz) != 0 { return false }
-            }
-        }
-    }
+    if !w.dry([x - half, y, z - half], [x + half, y + height, z + half]) { return false }
     for p in players {
         if std.f64.abs(p.x - x) < half + HALF_WIDTH && std.f64.abs(p.z - z) < half + HALF_WIDTH && p.y < y + height && y < p.y + HEIGHT_STANDING { return false }
     }

@@ -47,10 +47,17 @@ fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
                 safe: if c.vitals.grace > 0 { std.f32.MAX } else if c.vitals.cooldown > 10 { c.vitals.last_hurt } else { 0.0 },
                 tempts: tempting(w.data, w.items.menus.items, c.bag.held(0), c.bag.held(1)),
                 guard: guard_of(c, w),
+                yaw: c.pose.yaw, pitch: c.pose.pitch, disguised: disguised(c, w),
             }) }
         }
     }
     out
+}
+
+/// A carved pumpkin on the head.
+fn disguised(c: Conn, w: World) -> bool {
+    let head = c.bag.menus[c.bag.top()].stacks[FIRST_ARMOR].dup()
+    !head.is_empty() && tagged(w.data, "item", "minecraft:gaze_disguise_equipment", head.item)
 }
 
 /// The players orbs fly to.

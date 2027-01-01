@@ -36,7 +36,7 @@ pub fn malus(kind: Kind, path: u8) -> f32 {
     let animal = !kind.monster()
     match path {
         0 | 4 | 6 | 7 | 14 | 16 | 17 => -1.0,
-        8 => if kind == .Chicken { 0.0 } else { 8.0 },
+        8 => if kind == .Chicken { 0.0 } else if kind == .Enderman { -1.0 } else { 8.0 },
         9 => 8.0,
         11 => if animal { 16.0 } else { 8.0 },
         12 => if animal { -1.0 } else { 16.0 },
