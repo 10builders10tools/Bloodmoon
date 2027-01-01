@@ -118,6 +118,7 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
         field("Rotation", .List(turned)),
         field("abilities", .Compound(abilities)),
         field("Dimension", .Str(dimension_name(w.dim))),
+        field("PortalCooldown", .Int(c.portal_cool)),
         field("SelectedItemSlot", .Int(c.bag.selected().to_i32())),
         field("Inventory", w.items.item_list(stacks[0..FIRST_ARMOR])),
         field("equipment", .Compound(worn)),
@@ -161,6 +162,9 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
             for one in fields {
                 if one.name == "flying" && one.tag is .Byte(b) { c.flying = b != 0 }
             }
+        } else if f.name == "PortalCooldown" && f.tag is .Int(left) {
+            // or someone who left standing in a portal would be sent back on joining
+            c.portal_cool = std.num.clamp(left, 0, PLAYER_COOLDOWN)
         } else if f.name == "SelectedItemSlot" && f.tag is .Int(slot) {
             if slot >= 0 && slot.to_u64() < HOTBAR_SIZE { c.bag.select(slot.to_u64()) }
         } else if f.name == "Inventory" {

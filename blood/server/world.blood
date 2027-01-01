@@ -42,6 +42,19 @@ pub struct News {
 pub struct World {
     /// `OVERWORLD` or `NETHER`.
     dim: u8,
+    portal_block: u16,
+    obsidian: u16,
+    fire_block: u16,
+    /// Where portal blocks are, loaded or not, and whether that has changed since the last save.
+    // shortcut: portals already in a world from elsewhere are not known until something sets them.
+    portals: Map<u64, u8>,
+    portals_changed: bool,
+    /// Entities that came through a portal, by the ticks left before one takes them again.
+    cooling: Map<u64, i32>,
+    /// The portal block each entity touched, for those still waiting for the other side.
+    entering: Map<u64, u64>,
+    /// Chunks a crossing waits for.
+    held: Vec<(i64, i64)>,
     // The only copy of the blocks is in here.
     light: solar.Solar,
     kinds: Vec<u8>,
@@ -145,6 +158,9 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     let sound_ids: Map<str, i32> = Map.new()
     for i in 0..data.sounds.len() { sound_ids.insert(data.sounds[i].clone(), i.to_i64().to_i32()) }
     let path_types = path_types(data)
+    let portal_block = block_ids.lookup("nether_portal") ?? 0
+    let obsidian = block_ids.lookup("obsidian") ?? 0
+    let fire_block = block_ids.lookup("fire") ?? 0
     let falling_kind: i32 = 0
     let tnt_kind: i32 = 0
     for i in 0..data.entities.len() {
@@ -153,7 +169,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        dim: OVERWORLD, path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
+        dim: OVERWORLD, portal_block, obsidian, fire_block, portals: Map.new(), portals_changed: false, cooling: Map.new(), entering: Map.new(), held: [], path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -166,6 +182,8 @@ pub fn World.block(w: World, x: i32, y: i32, z: i32) -> Option<u16> { w.light.bl
 /// Changes blocks and their light now. Players hear of it at the end of the tick.
 pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
     let real: Vec<solar.Change> = []
+    // where a frame or a portal block was taken, for the portals beside it
+    let opened: Vec<(i32, i32, i32)> = []
     for c in changes {
         let .Some(old) = w.light.block(c.x, c.y, c.z) else { continue }
         if w.dim == NETHER && (c.y < 0 || c.y > NETHER_TOP) { continue }
@@ -174,6 +192,15 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         let .Some(column) = w.columns.remove(key) else { continue }
         column.dirty = column.dirty | (1u64 << ((c.y - MIN_Y) >> 4).to_u64())
         column.edited = true
+        let was = w.data.states[old.to_u64()].block
+        let now = w.data.states[c.state.to_u64()].block
+        if was != now {
+            if now == w.portal_block || was == w.portal_block {
+                if now == w.portal_block { w.portals.insert(box_key((c.x, c.y, c.z)), 1) } else { let _ = w.portals.remove(box_key((c.x, c.y, c.z))) }
+                w.portals_changed = true
+            }
+            if was == w.obsidian || was == w.portal_block { opened.push((c.x, c.y, c.z)) }
+        }
         let section = ((c.y - MIN_Y) >> 4).to_u64()
         if w.pulse.grows(old) { column.growing[section] -= 1 }
         if w.pulse.grows(c.state) { column.growing[section] += 1 }
@@ -201,6 +228,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         if w.is_furnace((c.x, c.y, c.z)) { w.add_furnace((c.x, c.y, c.z)) }
         if w.opens((c.x, c.y, c.z)) == .Brewing { w.add_stand((c.x, c.y, c.z)) }
     }
+    if !opened.is_empty() { w.break_portals(opened) }
 }
 
 /// The loaded world as redstone reads it.
@@ -311,7 +339,7 @@ pub fn World.insert(mut w: World, move one: Made) {
         let growing = w.count_growing(blocks)
         w.columns.insert(key, Column { at, parts, climate, biomes, dirty: 0, edited: false, growing })
         w.fill_boxes(at, boxes)
-        w.fill_ground(at, ground)
+        w.load_things(at, ground)
         w.fill_ticks(at, ticks)
         // Saved with the chunk as soon as there is one, so it is never settled twice.
         if fresh && w.dim == OVERWORLD { w.settle_animals(at) }
@@ -402,6 +430,15 @@ pub fn World.serve(mut w: World, mut v: View, requests: std.sync.Channel<Job>) n
         if w.asked.insert(chunk_key(near)) { let _ = requests.try_send(Job.Make { dim: w.dim, at: near }) }
     }
     w.waiting = move later
+    // what a crossing waits for, whether or not anyone looks at it
+    for at in w.held {
+        for dx in -2i64..3 {
+            for dz in -2i64..3 {
+                let near = (at.0 + dx, at.1 + dz)
+                if !w.columns.contains(chunk_key(near)) && w.asked.insert(chunk_key(near)) { let _ = requests.try_send(Job.Make { dim: w.dim, at: near }) }
+            }
+        }
+    }
     if ready.is_empty() { return }
     for at in ready { w.refresh(chunk_key(at)) }
     let world = w
@@ -428,7 +465,7 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
     let drop: Vec<(i64, i64)> = []
     for key in w.columns.keys_view() {
         if w.columns.get_view(key) is .Some(column) {
-            if !column.edited && far(column.at, centers) { drop.push(column.at) }
+            if !column.edited && far(column.at, centers) && far(column.at, w.held) { drop.push(column.at) }
         }
     }
     for at in drop {

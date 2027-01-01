@@ -843,7 +843,11 @@ fn respawn(mut c: Conn, mut w: World) {
     }
     vascular.Respawn { spawn, data_kept: 0 }.encode_out_play_respawn(mut body)
     send(mut c, body)
-    // The client threw its world away, so everything is sent again.
+    send_world_again(mut c)
+}
+
+/// The client threw its world away, so everything is sent again.
+fn send_world_again(mut c: Conn) {
     c.center = .None
     c.chunks.clear()
     c.items_shown = Set.new()

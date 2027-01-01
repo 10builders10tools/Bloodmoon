@@ -1,0 +1,144 @@
+namespace server
+
+fn widen(mut w: World) {
+    for x in -2i64..3 {
+        for z in -2i64..3 {
+            if w.columns.contains(chunk_key((x, z))) { continue }
+            let _ = w.light.add_chunk(x.to_i32(), z.to_i32(), Vec.filled<u16>(COLUMN_CELLS, 0).view_of())
+            w.columns.insert(chunk_key((x, z)), Column { at: (x, z), parts: Vec.filled(24, std.bytes.Bytes.new()), climate: [], biomes: Vec.filled(1536, 0), dirty: 0, edited: false, growing: Vec.filled(24, 0) })
+        }
+    }
+}
+
+/// A 4 by 5 obsidian frame along x whose inside starts at (1, 0, 2).
+fn frame(mut w: World) {
+    let obsidian = state_of(w, "obsidian", [])
+    for i in 0i32..4 {
+        put(mut w, (i, -1, 2), obsidian)
+        put(mut w, (i, 3, 2), obsidian)
+    }
+    for y in 0i32..3 {
+        put(mut w, (0, y, 2), obsidian)
+        put(mut w, (3, y, 2), obsidian)
+    }
+}
+
+fn portal_blocks(w: World) -> u64 {
+    let n: u64 = 0
+    for y in 0i32..3 {
+        for x in 1i32..3 {
+            if w.is_block(w.portal_state_at((x, y, 2)), w.portal_block) { n += 1 }
+        }
+    }
+    n
+}
+
+fn items_saved(batch: Batch, dim: u8) -> u64 {
+    let n: u64 = 0
+    for chunk in batch.chunks {
+        if chunk.dim != dim { continue }
+        for tag in chunk.ground {
+            if tag is .Compound(fields) && marrow.find_field(fields, "Item") is .Some(_) { n += 1 }
+        }
+    }
+    n
+}
+
+test "a lit frame fills and empties again when it is broken" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        frame(mut w)
+        assert w.kindle((2, 0, 2), true)
+        assert portal_blocks(w) == 6 && w.portals.len() == 6
+        put(mut w, (3, 1, 2), 0)
+        assert portal_blocks(w) == 0 && w.portals.is_empty()
+    }
+}
+
+test "an item goes through a portal once and one save holds it once" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let nether = meadow()?
+        nether.dim = NETHER
+        widen(mut nether)
+        frame(mut w)
+        assert w.light_portal((1, 0, 2))
+        w.drop(item(w, "diamond", 5), (2.0, 0.0, 2.5), (0.0, 0.0, 0.0), 0)
+        w.touch((0, 0))
+        assert items_saved(w.take_changes(), OVERWORLD) == 1
+        cross_things(mut w, mut nether)
+        assert w.ground.items.is_empty() && nether.ground.items.len() == 1
+        assert nether.ground.items[0].stack.count == 5 && !nether.portals.is_empty()
+        let above = w.take_changes()
+        let below = nether.take_changes()
+        assert items_saved(above, OVERWORLD) == 0 && items_saved(below, NETHER) == 1
+        // still in the portal it came out of, so it stays
+        cross_things(mut nether, mut w)
+        assert w.ground.items.is_empty() && nether.ground.items.len() == 1
+    }
+}
+
+test "a thing that flies past a portal before the other side is there still goes" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let nether = meadow()?
+        nether.dim = NETHER
+        frame(mut w)
+        assert w.light_portal((1, 0, 2))
+        w.drop(item(w, "diamond", 5), (2.0, 0.0, 2.5), (0.0, 0.0, 0.0), 0)
+        // the nether lacks the chunks a new portal needs
+        cross_things(mut w, mut nether)
+        assert w.ground.items.len() == 1 && !nether.held.is_empty()
+        w.ground.items[0].z = 5.5
+        widen(mut nether)
+        cross_things(mut w, mut nether)
+        assert w.ground.items.is_empty() && nether.ground.items.len() == 1 && w.entering.is_empty()
+    }
+}
+
+test "what was saved in a portal does not go back when its chunk is loaded again" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let nether = meadow()?
+        nether.dim = NETHER
+        frame(mut w)
+        assert w.light_portal((1, 0, 2))
+        w.drop(item(w, "diamond", 5), (2.0, 0.0, 2.5), (0.0, 0.0, 0.0), 0)
+        let tag = w.item_tag(w.ground.items[0])
+        w.ground.items.clear()
+        let tags: Vec<marrow.Tag> = [tag]
+        w.load_things((0, 0), tags)
+        widen(mut nether)
+        cross_things(mut w, mut nether)
+        assert w.ground.items.len() == 1 && nether.ground.items.is_empty()
+    }
+}
+
+fn diamonds_in(w: World) -> u64 {
+    let n: u64 = 0
+    for one in w.ground.carts {
+        if w.boxes.items.get_view(box_key(one.slots())) is .Some(stacks) {
+            for s in stacks { if !s.is_empty() { n += s.count } }
+        }
+    }
+    n
+}
+
+test "a chest cart takes its items through" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let nether = meadow()?
+        nether.dim = NETHER
+        widen(mut nether)
+        frame(mut w)
+        assert w.light_portal((1, 0, 2))
+        w.add_cart((2.0, 0.0, 2.5))
+        w.add_hold(0)
+        let stacks = Vec.filled(CART_CHEST_SLOTS, inventory.Stack.empty())
+        stacks[3] = item(w, "diamond", 5)
+        w.boxes.items.insert(box_key(w.ground.carts[0].slots()), move stacks)
+        cross_things(mut w, mut nether)
+        assert w.ground.carts.is_empty() && diamonds_in(nether) == 5
+        assert w.boxes.items.is_empty()
+    }
+}

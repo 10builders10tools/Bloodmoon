@@ -1,0 +1,611 @@
+/// Nether portals, as vanilla's `PortalShape`, `PortalForcer` and `NetherPortalBlock`. Crossing
+/// happens between the ticks of the two worlds, so one save never holds a thing twice or not at all.
+namespace server
+
+const PORTAL_MAX: i32 = 21
+const PORTAL_WAIT: i32 = 80
+const PLAYER_COOLDOWN: i32 = 10
+const THING_COOLDOWN: i32 = 300
+/// Vanilla's clamp of a target to the world border.
+const BORDER: f64 = 29999984.0
+const NO_BLOCK: u16 = 65535
+
+/// A frame's inside, from its lowest corner.
+struct Shape { axis: u8, corner: (i32, i32, i32), width: i32, height: i32, filled: i32 }
+
+/// A rectangle of portal blocks and the way it lies, 0 along x and 1 along z.
+struct Doorway { axis: u8, corner: (i32, i32, i32), width: i32, height: i32 }
+
+/// Where something in a portal comes out.
+struct Exit { x: f64, y: f64, z: f64, turned: bool }
+
+fn along(axis: u8, at: (i32, i32, i32), n: i32) -> (i32, i32, i32) {
+    // the shape is read westward along x and southward along z
+    if axis == 0 { (at.0 - n, at.1, at.2) } else { (at.0, at.1, at.2 + n) }
+}
+
+fn above(at: (i32, i32, i32), n: i32) -> (i32, i32, i32) { (at.0, at.1 + n, at.2) }
+
+fn World.portal_state_at(w: World, at: (i32, i32, i32)) -> u16 { w.block(at.0, at.1, at.2) ?? NO_BLOCK }
+
+fn World.is_block(w: World, state: u16, block: u16) -> bool {
+    state != NO_BLOCK && w.data.states[state.to_u64()].block == block
+}
+
+fn World.frame_block(w: World, at: (i32, i32, i32)) -> bool { w.is_block(w.portal_state_at(at), w.obsidian) }
+
+fn World.portal_room(w: World, at: (i32, i32, i32)) -> bool {
+    let state = w.portal_state_at(at)
+    if state == NO_BLOCK { return false }
+    state == 0 || w.is_block(state, w.portal_block) || w.is_block(state, w.fire_block) || (w.data.states[state.to_u64()].flags & bloodmoon_data.FLAG_AIR) != 0
+}
+
+fn World.edge_distance(w: World, axis: u8, at: (i32, i32, i32), step: i32) -> i32 {
+    for n in 0..PORTAL_MAX + 1 {
+        let cell = along(axis, at, n * step)
+        if !w.portal_room(cell) {
+            return if w.frame_block(cell) { n } else { 0 }
+        }
+        if !w.frame_block(above(cell, -1)) { return 0 }
+    }
+    0
+}
+
+fn World.portal_shape(w: World, at: (i32, i32, i32), axis: u8) -> Option<Shape> {
+    let bottom = if w.dim == NETHER { 0 } else { MIN_Y }
+    let low = at.1 - PORTAL_MAX
+    if low < bottom { low = bottom }
+    let p = at
+    while p.1 > low && w.portal_room(above(p, -1)) { p = above(p, -1) }
+    let edge = w.edge_distance(axis, p, -1) - 1
+    if edge < 0 { return .None }
+    let corner = along(axis, p, -edge)
+    let width = w.edge_distance(axis, corner, 1)
+    if width < 2 || width > PORTAL_MAX { return .None }
+    let filled: i32 = 0
+    let height: i32 = 0
+    loop {
+        if height >= PORTAL_MAX { break }
+        let row = above(corner, height)
+        if !w.frame_block(along(axis, row, -1)) || !w.frame_block(along(axis, row, width)) { break }
+        let open = true
+        for i in 0..width {
+            let cell = along(axis, row, i)
+            if !w.portal_room(cell) {
+                open = false
+                break
+            }
+            if w.is_block(w.portal_state_at(cell), w.portal_block) { filled += 1 }
+        }
+        if !open { break }
+        height += 1
+    }
+    if height < 3 { return .None }
+    for i in 0..width {
+        if !w.frame_block(along(axis, above(corner, height), i)) { return .None }
+    }
+    .Some(Shape { axis, corner, width, height, filled })
+}
+
+fn World.portal_state(w: World, axis: u8) -> u16 {
+    let wanted = if axis == 0 { "x" } else { "z" }
+    let first = w.data.blocks[w.portal_block.to_u64()].first_state
+    if property(w.data, first, "axis") == wanted { first } else { first + 1 }
+}
+
+/// Fire lit inside an empty frame fills it.
+// shortcut: only flint and steel, fire charges and dispensers open one, fire that spreads does not.
+fn World.light_portal(mut w: World, at: (i32, i32, i32)) -> bool {
+    for axis in 0u8..2 {
+        if w.portal_shape(at, axis) is .Some(shape) && shape.filled == 0 {
+            let state = w.portal_state(axis)
+            let changes: Vec<solar.Change> = []
+            for up in 0..shape.height {
+                for i in 0..shape.width {
+                    let (x, y, z) = along(axis, above(shape.corner, up), i)
+                    changes.push(solar.Change { x, y, z, state })
+                }
+            }
+            w.set(changes)
+            return true
+        }
+    }
+    false
+}
+
+fn World.cut_off(w: World, at: (i32, i32, i32), axis: u8, step: i32) -> bool {
+    let n: i32 = 1
+    while n < PORTAL_MAX && w.is_block(w.portal_state_at(along(axis, at, n * step)), w.portal_block) { n += 1 }
+    w.portal_state_at(along(axis, at, n * step)) == NO_BLOCK
+}
+
+/// Vanilla's `updateShape`: a portal block next to a change goes if its frame is no longer whole.
+fn World.break_portals(mut w: World, changed: Vec<(i32, i32, i32)>) {
+    let gone: Vec<solar.Change> = []
+    for at in changed {
+        for face in 0i32..6 {
+            let n = beside(at, face)
+            let state = w.portal_state_at(n)
+            if !w.is_block(state, w.portal_block) { continue }
+            let axis: u8 = if property(w.data, state, "axis") == "x" { 0 } else { 1 }
+            // the change is across the portal's plane
+            if (axis == 0 && n.2 != at.2) || (axis == 1 && n.0 != at.0) { continue }
+            if w.is_block(w.portal_state_at(at), w.portal_block) { continue }
+            // a frame that reaches into land that is not here cannot be judged
+            if w.cut_off(n, axis, -1) || w.cut_off(n, axis, 1) { continue }
+            if w.portal_shape(n, axis) is .Some(shape) && shape.filled == shape.width * shape.height { continue }
+            gone.push(solar.Change { x: n.0, y: n.1, z: n.2, state: 0 })
+        }
+    }
+    // `set` comes back here for the portal blocks beside these
+    if !gone.is_empty() { w.set(gone) }
+}
+
+/// The rectangle of blocks like the one at `at`.
+fn World.doorway(w: World, at: (i32, i32, i32)) -> Doorway {
+    let state = w.portal_state_at(at)
+    let axis: u8 = if w.is_block(state, w.portal_block) && property(w.data, state, "axis") == "z" { 1 } else { 0 }
+    let side: (i32, i32, i32) = if axis == 0 { (1, 0, 0) } else { (0, 0, 1) }
+    let corner = at
+    while at.1 - corner.1 < PORTAL_MAX && w.portal_state_at(above(corner, -1)) == state { corner = above(corner, -1) }
+    while at.0 - corner.0 + at.2 - corner.2 < PORTAL_MAX && w.portal_state_at((corner.0 - side.0, corner.1, corner.2 - side.2)) == state {
+        corner = (corner.0 - side.0, corner.1, corner.2 - side.2)
+    }
+    let width: i32 = 1
+    while width < PORTAL_MAX && w.portal_state_at((corner.0 + side.0 * width, corner.1, corner.2 + side.2 * width)) == state { width += 1 }
+    let height: i32 = 1
+    while height < PORTAL_MAX && w.portal_state_at(above(corner, height)) == state { height += 1 }
+    Doorway { axis, corner, width, height }
+}
+
+/// The closest known portal within `radius` blocks, the lower one of two as close.
+fn World.nearest_portal(w: World, to: (i32, i32, i32), radius: i32) -> Option<(i32, i32, i32)> {
+    let best: Option<(i32, i32, i32)> = .None
+    let best_far: i64 = 0
+    for key in w.portals.keys_view() {
+        let at = unpack_position(key.to_i64())
+        let dx = (at.0 - to.0).to_i64()
+        let dz = (at.2 - to.2).to_i64()
+        let r = radius.to_i64()
+        if dx > r || -dx > r || dz > r || -dz > r { continue }
+        let dy = (at.1 - to.1).to_i64()
+        let far = dx * dx + dy * dy + dz * dz
+        let better = if best is .Some(b) { far < best_far || (far == best_far && at.1 < b.1) } else { true }
+        if better {
+            best = .Some(at)
+            best_far = far
+        }
+    }
+    best
+}
+
+fn World.gives_way(w: World, at: (i32, i32, i32)) -> bool {
+    let state = w.portal_state_at(at)
+    state != NO_BLOCK && (w.data.states[state.to_u64()].flags & bloodmoon_data.FLAG_REPLACEABLE) != 0 && (w.kinds[state.to_u64()] & KIND_LIQUID) == 0
+}
+
+fn World.room_for_frame(w: World, origin: (i32, i32, i32), d: (i32, i32), offset: i32) -> bool {
+    // clockwise of east is south, of south is west
+    let c: (i32, i32) = (-d.1, d.0)
+    for width in -1i32..3 {
+        for height in -1i32..4 {
+            let at = (origin.0 + d.0 * width + c.0 * offset, origin.1 + height, origin.2 + d.1 * width + c.1 * offset)
+            if height < 0 {
+                let state = w.portal_state_at(at)
+                if state == NO_BLOCK || (w.data.states[state.to_u64()].flags & bloodmoon_data.FLAG_SOLID) == 0 { return false }
+            } else if !w.gives_way(at) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Vanilla's `createPortal`: the nearest ground that fits, or a ledge made in the air. The
+/// chunks 2 around `origin` have to be loaded.
+fn World.build_portal(mut w: World, origin: (i32, i32, i32), axis: u8) -> Option<(i32, i32, i32)> {
+    let d: (i32, i32) = if axis == 0 { (1, 0) } else { (0, 1) }
+    let floor = if w.dim == NETHER { 0 } else { MIN_Y }
+    let ceiling = if w.dim == NETHER { 127 } else { MAX_Y }
+    let full: Option<(i32, i32, i32)> = .None
+    let full_far: i64 = 0
+    let partial: Option<(i32, i32, i32)> = .None
+    let partial_far: i64 = 0
+    // vanilla's spiral: east, south, west, north, the legs one longer every other turn
+    let turns: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+    let x = origin.0
+    let z = origin.2
+    let leg: i32 = 1
+    let turn: u64 = 0
+    let left: i32 = 1
+    for n in 0..33 * 33 {
+        if n > 0 {
+            x += turns[turn % 4].0
+            z += turns[turn % 4].1
+            left -= 1
+            if left == 0 {
+                turn += 1
+                if turn % 2 == 0 { leg += 1 }
+                left = leg
+            }
+        }
+        let y = ceiling
+        while y > floor && (w.kinds[(w.block(x, y - 1, z) ?? 0).to_u64()] & KIND_MOTION) == 0 { y -= 1 }
+        while y >= floor {
+            if w.gives_way((x, y, z)) {
+                let first = y
+                while y > floor && w.gives_way((x, y - 1, z)) { y -= 1 }
+                let gap = first - y
+                if y + 4 <= ceiling && (gap <= 0 || gap >= 3) && w.room_for_frame((x, y, z), d, 0) {
+                    let (dx, dy, dz) = ((x - origin.0).to_i64(), (y - origin.1).to_i64(), (z - origin.2).to_i64())
+                    let far = dx * dx + dy * dy + dz * dz
+                    if (full is .None || full_far > far) && w.room_for_frame((x, y, z), d, -1) && w.room_for_frame((x, y, z), d, 1) {
+                        full = .Some((x, y, z))
+                        full_far = far
+                    }
+                    if full is .None && (partial is .None || partial_far > far) {
+                        partial = .Some((x, y, z))
+                        partial_far = far
+                    }
+                }
+            }
+            y -= 1
+        }
+    }
+    if full is .None { full = partial }
+    let obsidian = w.data.blocks[w.obsidian.to_u64()].default_state
+    let changes: Vec<solar.Change> = []
+    let at = if full is .Some(found) {
+        found
+    } else {
+        let lowest = std.num.max(floor + 1, 70)
+        let highest = ceiling - 9
+        if highest < lowest { return .None }
+        let y = std.num.max(lowest, std.num.min(highest, origin.1))
+        let made = (origin.0 - d.0, y, origin.2 - d.1)
+        let c: (i32, i32) = (-d.1, d.0)
+        for side in -1i32..2 {
+            for width in 0i32..2 {
+                for height in -1i32..3 {
+                    changes.push(solar.Change {
+                        x: made.0 + width * d.0 + side * c.0, y: made.1 + height, z: made.2 + width * d.1 + side * c.1,
+                        state: if height < 0 { obsidian } else { 0 },
+                    })
+                }
+            }
+        }
+        made
+    }
+    for width in -1i32..3 {
+        for height in -1i32..4 {
+            if width == -1 || width == 2 || height == -1 || height == 3 {
+                changes.push(solar.Change { x: at.0 + width * d.0, y: at.1 + height, z: at.2 + width * d.1, state: obsidian })
+            }
+        }
+    }
+    let state = w.portal_state(axis)
+    for width in 0i32..2 {
+        for height in 0i32..3 {
+            changes.push(solar.Change { x: at.0 + width * d.0, y: at.1 + height, z: at.2 + width * d.1, state })
+        }
+    }
+    w.set(changes)
+    .Some(at)
+}
+
+/// Whether every chunk `ring` around the block is here. Asks to have them held and made if not.
+fn World.hold_chunks(mut w: World, at: (i32, i32, i32), ring: i64) -> bool {
+    let centre = chunk_at(at.0, at.2)
+    w.held.push(centre)
+    for dx in -ring..ring + 1 {
+        for dz in -ring..ring + 1 {
+            if !w.columns.contains(chunk_key((centre.0 + dx, centre.1 + dz))) { return false }
+        }
+    }
+    true
+}
+
+/// A portal block the box stands in.
+fn World.portal_cell(w: World, x: f64, y: f64, z: f64, width: f64, height: f64) -> Option<(i32, i32, i32)> {
+    if w.portals.is_empty() { return .None }
+    let half = width / 2.0 - 0.0000001
+    for by in y.floor().to_i32()..(y + height - 0.0000001).floor().to_i32() + 1 {
+        for bx in (x - half).floor().to_i32()..(x + half).floor().to_i32() + 1 {
+            for bz in (z - half).floor().to_i32()..(z + half).floor().to_i32() + 1 {
+                // the list may be behind a world that was changed outside the server
+                if w.portals.contains(box_key((bx, by, bz))) && w.is_block(w.portal_state_at((bx, by, bz)), w.portal_block) { return .Some((bx, by, bz)) }
+            }
+        }
+    }
+    .None
+}
+
+fn share_of(at: f64, low: f64, room: f64, or: f64) -> f64 {
+    if room <= 0.0 { return or }
+    std.f64.max(0.0, std.f64.min(1.0, (at - low) / room))
+}
+
+/// The exit for a box standing in the portal block `entry` of `from`, or `.None` while the other
+/// side is not ready.
+fn find_exit(from: World, mut to: World, entry: (i32, i32, i32), x: f64, y: f64, z: f64, width: f64, height: f64) -> Option<Exit> {
+    let scale = if to.dim == NETHER { 0.125 } else { 8.0 }
+    let target = (
+        std.f64.max(-BORDER, std.f64.min(BORDER, x * scale)).floor().to_i32(), y.floor().to_i32(),
+        std.f64.max(-BORDER, std.f64.min(BORDER, z * scale)).floor().to_i32(),
+    )
+    let source = from.doorway(entry)
+    let radius = if to.dim == NETHER { 16 } else { 128 }
+    let found: (i32, i32, i32) = (0, 0, 0)
+    loop {
+        if to.nearest_portal(target, radius) is .Some(at) {
+            if !to.hold_chunks(at, 1) { return .None }
+            if !to.is_block(to.portal_state_at(at), to.portal_block) {
+                let _ = to.portals.remove(box_key(at))
+                to.portals_changed = true
+                continue
+            }
+            found = at
+        } else {
+            if !to.hold_chunks(target, 2) { return .None }
+            let .Some(at) = to.build_portal(target, source.axis) else { return .None }
+            found = at
+        }
+        break
+    }
+    let dest = to.doorway(found)
+    let (pos_along, pos_across, low_along, low_across) = if source.axis == 0 {
+        (x, z, source.corner.0, source.corner.2)
+    } else {
+        (z, x, source.corner.2, source.corner.0)
+    }
+    let right = share_of(pos_along, low_along.to_f64() + width / 2.0, source.width.to_f64() - width, 0.5)
+    let up = share_of(y, source.corner.1.to_f64(), source.height.to_f64() - height, 0.0)
+    let forward = std.f64.max(-0.5, std.f64.min(0.5, pos_across - (low_across.to_f64() + 0.5)))
+    let sideways = width / 2.0 + (dest.width.to_f64() - width) * right
+    // shortcut: vanilla then looks for a spot clear of blocks, add it if something big gets stuck.
+    let out = Exit {
+        x: dest.corner.0.to_f64() + (if dest.axis == 0 { sideways } else { 0.5 + forward }),
+        y: dest.corner.1.to_f64() + (dest.height.to_f64() - height) * up,
+        z: dest.corner.2.to_f64() + (if dest.axis == 0 { 0.5 + forward } else { sideways }),
+        turned: dest.axis != source.axis,
+    }
+    .Some(out)
+}
+
+/// The portal block that takes this thing now. One that just came through has to step out first.
+/// Vanilla moves it the tick it touches, so one that flies on while the other side loads still goes.
+fn World.takes(mut w: World, entity: i64, x: f64, y: f64, z: f64, width: f64, height: f64) -> Option<(i32, i32, i32)> {
+    let cell = w.portal_cell(x, y, z, width, height)
+    let key = entity.to_u64()
+    if w.cooling.lookup(key) is .Some(left) {
+        if cell is .Some(_) { w.cooling.insert(key, THING_COOLDOWN) }
+        else if left <= 1 { let _ = w.cooling.remove(key) }
+        else { w.cooling.insert(key, left - 1) }
+        return .None
+    }
+    if cell is .Some(at) {
+        w.entering.insert(key, box_key(at))
+        return cell
+    }
+    let .Some(entry) = w.entering.lookup(key) else { return .None }
+    if w.portals.contains(entry) { return .Some(unpack_position(entry.to_i64())) }
+    let _ = w.entering.remove(key)
+    .None
+}
+
+/// A thing has gone through: its chunk is saved without it.
+fn World.gone_through(mut w: World, entity: i64, x: f64, z: f64) {
+    let _ = w.entering.remove(entity.to_u64())
+    w.touch((chunk_of(x), chunk_of(z)))
+}
+
+fn set_field(mut fields: Vec<marrow.Field>, name: str, move tag: marrow.Tag) {
+    if marrow.find_field(fields, name.clone()) is .Some(i) { fields[i] = field(name, move tag) } else { fields.push(field(name, move tag)) }
+}
+
+fn World.thing_count(w: World) -> u64 {
+    w.ground.items.len() + w.ground.falling.len() + w.ground.orbs.len() + w.ground.tnt.len() + w.ground.carts.len() + w.herd.mobs.len() + w.herd.arrows.len()
+}
+
+/// Puts what `tag` saves into `to` at the exit, the way it would come off the disk there. False
+/// when `to` would not have it, so it stays where it is.
+fn arrive(mut to: World, move tag: marrow.Tag, out: Exit, speed: (f64, f64, f64)) -> bool {
+    let .Compound(fields) = move tag else { return false }
+    let place: Vec<marrow.Tag> = [.Double(out.x), .Double(out.y), .Double(out.z)]
+    let (vx, vz) = if out.turned { (-speed.2, speed.0) } else { (speed.0, speed.2) }
+    let motion: Vec<marrow.Tag> = [.Double(vx), .Double(speed.1), .Double(vz)]
+    set_field(mut fields, "Pos", .List(place))
+    set_field(mut fields, "Motion", .List(motion))
+    let before = to.thing_count()
+    let first = to.ground.next
+    let chunk = (chunk_of(out.x), chunk_of(out.z))
+    let one: Vec<marrow.Tag> = [.Compound(move fields)]
+    to.fill_ground(chunk, one)
+    if to.thing_count() <= before { return false }
+    for id in first..to.ground.next { to.cooling.insert(id.to_u64(), THING_COOLDOWN) }
+    to.touch(chunk)
+    true
+}
+
+/// A chunk's entities off the disk. One saved in a portal came through it, and one that has just
+/// come through must not go straight back.
+// shortcut: by where it stands, as the cooldown vanilla saves is not written.
+fn World.load_things(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
+    for tag in tags {
+        let inside = if tag is .Compound(fields) && doubles(fields, "Pos") is .Some(p) { w.portal_cell(p.0, p.1, p.2, 0.6, 1.0) is .Some(_) } else { false }
+        let first = w.ground.next
+        let one: Vec<marrow.Tag> = [tag.clone()]
+        w.fill_ground(at, one)
+        if inside {
+            for id in first..w.ground.next { w.cooling.insert(id.to_u64(), THING_COOLDOWN) }
+        }
+    }
+}
+
+/// Items, orbs, falling blocks, tnt, carts, arrows and mobs standing in a portal of `from`.
+// shortcut: thrown eggs and potions, lingering clouds and ridden carts stay behind.
+fn cross_things(mut from: World, mut to: World) {
+    if from.portals.is_empty() { return }
+    let i = from.ground.items.len()
+    while i > 0 {
+        i -= 1
+        let e = from.ground.items[i].clone()
+        let .Some(cell) = from.takes(e.entity, e.x, e.y, e.z, 0.25, 0.25) else { continue }
+        let .Some(out) = find_exit(from, mut to, cell, e.x, e.y, e.z, 0.25, 0.25) else { continue }
+        if !arrive(mut to, from.item_tag(e), out, (e.vx, e.vy, e.vz)) { continue }
+        from.gone_through(e.entity, e.x, e.z)
+        let _ = from.ground.items.remove(i) catch { NotFound { .. } => continue }
+    }
+    i = from.ground.orbs.len()
+    while i > 0 {
+        i -= 1
+        let e = from.ground.orbs[i].clone()
+        let .Some(cell) = from.takes(e.entity, e.x, e.y, e.z, 0.5, 0.5) else { continue }
+        let .Some(out) = find_exit(from, mut to, cell, e.x, e.y, e.z, 0.5, 0.5) else { continue }
+        if !arrive(mut to, orb_tag(e), out, (e.vx, e.vy, e.vz)) { continue }
+        from.gone_through(e.entity, e.x, e.z)
+        let _ = from.ground.orbs.remove(i) catch { NotFound { .. } => continue }
+    }
+    i = from.ground.falling.len()
+    while i > 0 {
+        i -= 1
+        let e = from.ground.falling[i].clone()
+        let .Some(cell) = from.takes(e.entity, e.x, e.y, e.z, 0.98, 0.98) else { continue }
+        let .Some(out) = find_exit(from, mut to, cell, e.x, e.y, e.z, 0.98, 0.98) else { continue }
+        if !arrive(mut to, from.falling_tag(e), out, (e.vx, e.vy, e.vz)) { continue }
+        from.gone_through(e.entity, e.x, e.z)
+        let _ = from.ground.falling.remove(i) catch { NotFound { .. } => continue }
+    }
+    i = from.ground.tnt.len()
+    while i > 0 {
+        i -= 1
+        let e = from.ground.tnt[i].clone()
+        let .Some(cell) = from.takes(e.entity, e.x, e.y, e.z, 0.98, 0.98) else { continue }
+        let .Some(out) = find_exit(from, mut to, cell, e.x, e.y, e.z, 0.98, 0.98) else { continue }
+        if !arrive(mut to, from.tnt_tag(e), out, (e.vx, e.vy, e.vz)) { continue }
+        from.gone_through(e.entity, e.x, e.z)
+        let _ = from.ground.tnt.remove(i) catch { NotFound { .. } => continue }
+    }
+    i = from.ground.carts.len()
+    while i > 0 {
+        i -= 1
+        let e = from.ground.carts[i].clone()
+        if e.done || e.rider != 0 { continue }
+        let .Some(cell) = from.takes(e.entity, e.x, e.y, e.z, CART_WIDTH, CART_HEIGHT) else { continue }
+        let .Some(out) = find_exit(from, mut to, cell, e.x, e.y, e.z, CART_WIDTH, CART_HEIGHT) else { continue }
+        if !arrive(mut to, from.cart_tag(e), out, (e.vx, e.vy, e.vz)) { continue }
+        from.gone_through(e.entity, e.x, e.z)
+        let _ = from.boxes.items.remove(box_key(e.slots()))
+        let _ = from.ground.carts.remove(i) catch { NotFound { .. } => continue }
+    }
+    i = from.herd.arrows.len()
+    while i > 0 {
+        i -= 1
+        let e = from.herd.arrows[i].clone()
+        if e.done || e.stuck is .Some(_) { continue }
+        let .Some(cell) = from.takes(e.entity, e.x, e.y, e.z, 0.5, 0.5) else { continue }
+        let .Some(out) = find_exit(from, mut to, cell, e.x, e.y, e.z, 0.5, 0.5) else { continue }
+        if !arrive(mut to, from.arrow_tag(e), out, (e.vx, e.vy, e.vz)) { continue }
+        from.gone_through(e.entity, e.x, e.z)
+        let _ = from.herd.arrows.remove(i) catch { NotFound { .. } => continue }
+    }
+    let ids: Vec<i64> = []
+    for id in from.herd.mobs.keys_view() { ids.push(id) }
+    for id in ids {
+        let .Some(m) = from.herd.mobs.remove(id) else { continue }
+        let moved = false
+        if m.alive() {
+            if from.takes(m.entity, m.x, m.y, m.z, m.width, m.height) is .Some(cell) {
+                if find_exit(from, mut to, cell, m.x, m.y, m.z, m.width, m.height) is .Some(out) {
+                    moved = arrive(mut to, m.tag(from.names), out, (m.vx, m.vy, m.vz))
+                }
+            }
+        }
+        if moved { from.gone_through(m.entity, m.x, m.z) } else { from.herd.mobs.insert(id, move m) }
+    }
+}
+
+/// Counts the ticks a player has stood in a portal and gives the exit once it is time and ready.
+fn player_exit(mut c: Conn, mut from: World, mut to: World) -> Option<Exit> {
+    if c.state != .Play || c.left || c.closing || c.vitals.dead() || c.vitals.moving || c.riding != 0 { return .None }
+    let height = if c.pose.sneaking { 1.5 } else { HEIGHT_STANDING }
+    let cell = from.portal_cell(c.pose.x, c.pose.y, c.pose.z, 2.0 * HALF_WIDTH, height)
+    if c.portal_cool > 0 {
+        if cell is .Some(_) { c.portal_cool = PLAYER_COOLDOWN } else { c.portal_cool -= 1 }
+        return .None
+    }
+    let .Some(entry) = cell else {
+        c.portal_time = std.num.max(c.portal_time - 4, 0)
+        return .None
+    }
+    let wait = if c.vitals.mode == .Creative { 0 } else { PORTAL_WAIT }
+    if c.portal_time < wait {
+        c.portal_time += 1
+        return .None
+    }
+    find_exit(from, mut to, entry, c.pose.x, c.pose.y, c.pose.z, 2.0 * HALF_WIDTH, height)
+}
+
+/// Moves a player over. Their client throws its world away and is sent the new one.
+fn send_through(mut c: Conn, mut from: World, to: World, assets: Assets, out: Exit) {
+    close_window(mut c, mut from, true)
+    from.throw(mut c)
+    c.dim = to.dim
+    c.pose = Pose { x: out.x, y: out.y, z: out.z, yaw: if out.turned { c.pose.yaw + 90.0 } else { c.pose.yaw }, pitch: c.pose.pitch, sneaking: c.pose.sneaking }
+    c.portal_time = 0
+    c.portal_cool = PLAYER_COOLDOWN
+    c.vitals.moving = true
+    c.vitals.at = .None
+    c.vitals.fall = 0.0
+    c.vitals.xp_told = .None
+    // whoever rides does not cross, so nothing is left behind to hold
+    c.riding = 0
+    c.flying = false
+    let body = std.bytes.Bytes.new()
+    let spawn = vascular.SpawnInfo {
+        dimension_type: if to.dim == NETHER { assets.nether_type.to_i64().to_i32() } else { assets.dimension_type.to_i64().to_i32() },
+        dimension: dimension_name(to.dim), gamemode: c.vitals.mode.id().to_i64().to_u8(), previous_gamemode: -1,
+        flat: false, death: .None, portal_cooldown: PLAYER_COOLDOWN, sea_level: if to.dim == NETHER { 32 } else { 63 },
+    }
+    // keeps the attributes and what is known of the player itself
+    vascular.Respawn { spawn, data_kept: 3 }.encode_out_play_respawn(mut body)
+    send(mut c, body)
+    send_world_again(mut c)
+}
+
+/// The players in `from` whose time in a portal is up.
+fn cross_players(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut from: World, mut to: World, assets: Assets) {
+    for fd in fds(here) {
+        let .Some(client) = here.remove(fd) else { continue }
+        if player_exit(mut client.conn, mut from, mut to) is .Some(out) {
+            send_through(mut client.conn, mut from, to, assets, out)
+            there.insert(fd, move client)
+        } else {
+            here.insert(fd, move client)
+        }
+    }
+}
+
+/// Everything that goes through a portal this tick, both ways.
+fn cross_portals(mut overworld: Map<i32, Client>, mut nether_players: Map<i32, Client>, mut world: World, mut nether: World, assets: Assets) {
+    world.held.clear()
+    nether.held.clear()
+    cross_things(mut world, mut nether)
+    cross_things(mut nether, mut world)
+    // those who just went through are not looked at again this tick
+    let arrived: Map<i32, Client> = Map.new()
+    cross_players(mut overworld, mut arrived, mut world, mut nether, assets)
+    cross_players(mut nether_players, mut overworld, mut nether, mut world, assets)
+    put_back_clients(mut nether_players, mut arrived)
+    // a chest cart that left takes its window with it
+    for fd in fds(overworld) {
+        let .Some(client) = overworld.remove(fd) else { continue }
+        if client.conn.dim == OVERWORLD { check_window(mut client.conn, mut world) }
+        overworld.insert(fd, move client)
+    }
+    for fd in fds(nether_players) {
+        let .Some(client) = nether_players.remove(fd) else { continue }
+        if client.conn.dim == NETHER { check_window(mut client.conn, mut nether) }
+        nether_players.insert(fd, move client)
+    }
+}

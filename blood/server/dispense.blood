@@ -92,7 +92,8 @@ fn World.kindle(mut w: World, front: (i32, i32, i32), by_player: bool) -> bool {
     let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
     if name == "tnt" { return w.ignite_tnt(front, by_player) }
     if state == 0 {
-        if !w.pulse.light_fire(seen, p) { return false }
+        if w.light_portal(front) { return true }
+        if !w.pulse.light_fire(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, p) { return false }
     } else if (name.ends_with("candle") || name.ends_with("campfire")) && property(w.data, state, "lit") == "false"
         && property(w.data, state, "waterlogged") != "true" {
         w.pulse.set_lit(seen, p, true)

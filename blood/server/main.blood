@@ -412,6 +412,11 @@ fn save(clients: Map<i32, Client>, mut world: World, mut nether: World, requests
         let one = try { below.chunks.pop()? } catch { NotFound { .. } => break }
         batch.chunks.push(move one)
     }
+    if world.portals_changed || nether.portals_changed {
+        batch.portals = .Some(portal_list(world, nether))
+        world.portals_changed = false
+        nether.portals_changed = false
+    }
     let _ = requests.try_send(Job.Save { batch })
 }
 
@@ -489,6 +494,7 @@ fn serve(
             share(mut world, mut nether)
             tick_world(mut below, mut nether)
             share(mut nether, mut world)
+            cross_portals(mut above, mut below, mut world, mut nether, assets)
             put_back_clients(mut clients, mut above)
             put_back_clients(mut clients, mut below)
             // who changed dimension this tick
@@ -589,6 +595,7 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
     world.survival.dimension_type = assets.dimension_type.to_i64().to_i32()
     let nether = load_nether_world(args.assets, args.data, args.world)?
     nether.become_nether(world)
+    read_portals(args.world, mut world, mut nether)
     let address = std.sys.SocketAddr.parse_ip(args.bind, args.port)?
     let socket = std.sys.Net.listen(address, std.sys.ListenOptions { reuse_addr: true })?
     let listener_fd = std.os.into_raw(move socket)

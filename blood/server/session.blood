@@ -122,6 +122,9 @@ pub struct Conn {
     /// The dimension the player is in, and the one to move them to after this tick.
     dim: u8,
     travel: Option<u8>,
+    /// Ticks spent in a portal, and left before one takes the player again.
+    portal_time: i32,
+    portal_cool: i32,
     /// Grows with every item thrown out of the creative menu.
     throws: u64,
     /// Grows with every chat message.
@@ -184,7 +187,7 @@ pub fn Conn.new(now: u64) -> Conn {
         riding: 0,
         input: 0,
         dim: 0,
-        travel: .None,
+        travel: .None, portal_time: 0, portal_cool: 0,
         throws: 0,
         chatter: 0,
         actions: [],
