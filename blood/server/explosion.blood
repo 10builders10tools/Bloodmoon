@@ -491,7 +491,7 @@ fn detonate(mut clients: Map<i32, Client>, mut w: World, blast: Blast) {
             let push: Option<(f64, f64, f64)> = .None
             if hit is .Some(h) {
                 let by: Option<Killer> = if blast.mob < 0 { .None } else { .Some(Killer { entity: blast.mob, name: blast.name.clone(), looting: 0, smelts: false }) }
-                let _ = hurt_by(mut one.conn, mut w, .Explosion, h.0, by)
+                if !shield(mut one.conn, mut w, blast.x, blast.z, h.0) { let _ = hurt_by(mut one.conn, mut w, .Explosion, h.0, by) }
                 if !(one.conn.vitals.mode == .Creative && one.conn.flying) { push = .Some(h.1) }
             }
             let (dx, dz) = (at.x - blast.x, at.z - blast.z)

@@ -36,6 +36,8 @@ pub struct Prey {
     attackable: bool,
     /// Bit k: what they hold in a hand draws kind k.
     tempts: u8,
+    /// The way they face with a shield up.
+    guard: Option<f32>,
 }
 
 /// A mob's hit on a player.

@@ -274,6 +274,28 @@ test "eating takes its time and uses the food up" {
     }
 }
 
+test "a shield stops hits from in front after its delay, wears, and an axe lowers it" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let c = survivor()
+        c.bag.menus[0].stacks[inventory.OFFHAND] = item(w, "shield", 1)
+        start_using(mut c, w, 1)
+        // facing south: yaw 0 looks along +z
+        for _ in 0..4 { survive(mut c, mut w) }
+        assert !shield(mut c, mut w, c.pose.x, c.pose.z + 2.0, 4.0)
+        survive(mut c, mut w)
+        assert !shield(mut c, mut w, c.pose.x, c.pose.z - 2.0, 4.0)
+        assert shield(mut c, mut w, c.pose.x, c.pose.z + 2.0, 4.0)
+        assert damage_of(c.bag.menus[0].stacks[inventory.OFFHAND].dup()) == 5
+        disable_shield(mut c, mut w)
+        start_using(mut c, w, 1)
+        assert c.vitals.using is .None
+        for _ in 0..100 { survive(mut c, mut w) }
+        start_using(mut c, w, 1)
+        assert c.vitals.using is .Some(_)
+    }
+}
+
 /// One move as a client sends it.
 fn step(mut c: Conn, mut w: World, y: f64, ground: bool) {
     c.pose.y = y

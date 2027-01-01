@@ -98,6 +98,8 @@ pub trait Victim {
     fn ignite(mut v: Self, ticks: i32)
     /// What a weapon's enchantments add against this kind of victim.
     fn weak_to(v: Self, w: World, weapon: inventory.Stack) -> f32
+    /// Whether a shield takes a hit from `(x, z)`; an axe lowers it.
+    fn block(mut v: Self, mut w: World, x: f64, z: f64, amount: f32, axe: bool) -> bool
 }
 
 /// Where a victim is and how big.
@@ -120,6 +122,11 @@ impl Victim for Conn {
     fn resist(v: Conn, w: World) -> f64 { resistance(v, w) }
     fn harm(mut v: Conn, mut w: World, amount: f32, move by: Killer) -> bool { hurt_by(mut v, mut w, .Player, amount, .Some(by)) }
     fn weak_to(v: Conn, w: World, weapon: inventory.Stack) -> f32 { 0.0 }
+    fn block(mut v: Conn, mut w: World, x: f64, z: f64, amount: f32, axe: bool) -> bool {
+        if !shield(mut v, mut w, x, z, amount) { return false }
+        if axe { disable_shield(mut v, mut w) }
+        true
+    }
     fn shove(mut v: Conn, mut w: World, hits: Vec<(f64, f64, f64)>) {
         // The client moves the player, who stands still as far as the server knows.
         let speed: (f64, f64, f64) = (0.0, 0.0, 0.0)
@@ -143,6 +150,7 @@ impl Victim for Mob {
         v.vz = speed.2
     }
     fn ignite(mut v: Mob, ticks: i32) { v.fire = std.num.max(v.fire, ticks) }
+    fn block(mut v: Mob, mut w: World, x: f64, z: f64, amount: f32, axe: bool) -> bool { false }
     fn weak_to(v: Mob, w: World, weapon: inventory.Stack) -> f32 {
         if weapon.is_empty() { return 0.0 }
         // The undead and arthropods among the mobs there are.
@@ -213,10 +221,16 @@ pub fn strike<T: Victim>(mut a: Conn, mut t: T, mut w: World, blow: Blow) -> boo
     let (x, y, z) = (a.pose.x, a.pose.y, a.pose.z)
     if blow.sprinting { w.sound("entity.player.attack.knockback", x, y, z) }
     let full = t.fresh()
+    let extra = t.weak_to(w, a.bag.held(0)) * blow.scale
+    let weapon = a.bag.held(0)
+    let axe = !weapon.is_empty() && w.items.menus.items.list[weapon.item].name.ends_with("_axe")
+    if t.block(mut w, x, z, blow.damage + extra, axe) {
+        w.sound("entity.player.attack.nodamage", x, y, z)
+        return false
+    }
     // Fire aspect: 4 seconds a level, set first so that it cooks the drops.
     let flames = 80 * w.survival.level(a.bag.held(0), "fire_aspect").to_i64().to_i32()
     if flames > 0 { t.ignite(flames) }
-    let extra = t.weak_to(w, a.bag.held(0)) * blow.scale
     if !t.harm(mut w, blow.damage + extra, killer(a, w)) {
         w.sound("entity.player.attack.nodamage", x, y, z)
         return false
@@ -260,7 +274,8 @@ pub fn sweep<T: Victim>(mut a: Conn, mut t: T, mut w: World, blow: Blow, around:
     let level = w.survival.level(held, "sweeping_edge")
     let ratio = level.to_f64().to_f32() / (level + 1).to_f64().to_f32()
     let damage = (1.0 + ratio * blow.base + sharpness(w.survival.level(held, "sharpness"))) * blow.scale
-    if !t.harm(mut w, damage + t.weak_to(w, held) * blow.scale, killer(a, w)) { return }
+    let total = damage + t.weak_to(w, held) * blow.scale
+    if t.block(mut w, a.pose.x, a.pose.z, total, false) || !t.harm(mut w, total, killer(a, w)) { return }
     let angle = blow.yaw.to_f64() * TURN / 360.0
     t.shove(mut w, [(SWEEP_KNOCKBACK * t.resist(w), std.f64.sin(angle), -std.f64.cos(angle))])
 }
@@ -346,7 +361,7 @@ pub fn maul(mut clients: Map<i32, Client>, mut w: World) {
         let fresh = victim.conn.fresh()
         let by = Killer { entity: bite.mob, name: bite.name.clone(), looting: 0, smelts: false }
         let cause: Cause = if bite.arrow { .Arrow } else { .Mob }
-        let hurt = hurt_by(mut victim.conn, mut w, cause, bite.damage, .Some(move by))
+        let hurt = !shield(mut victim.conn, mut w, bite.x, bite.z, bite.damage) && hurt_by(mut victim.conn, mut w, cause, bite.damage, .Some(move by))
         if hurt {
             let back = thorns(mut victim.conn, mut w)
             if back > 0.0 { prick(mut clients, mut w, victim.conn, bite.mob, back) }

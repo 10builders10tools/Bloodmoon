@@ -131,8 +131,11 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
     for p in players {
         let tall = if p.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
         if p.attackable && !(young && p.entity == one.owner) && within(at.0, at.1, at.2, (p.x, p.y, p.z), HALF_WIDTH, tall) {
+            let blocked = p.guard is .Some(yaw) && faces(yaw, at.0 - one.vx - p.x, at.2 - one.vz - p.z)
+            // one already on its way back is left alone
+            if blocked && (p.x - one.x) * one.vx + (p.z - one.z) * one.vz <= 0.0 { return false }
             w.bites.push(Bite { mob: one.owner, name: one.shooter.clone(), target: p.entity, damage, x: at.0 - one.vx, z: at.2 - one.vz, arrow: true, punch: one.punch, flame: one.flame })
-            one.done = true
+            if blocked { w.bounce(mut one) } else { one.done = true }
             return true
         }
     }
@@ -166,7 +169,12 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
         one.done = true
         return true
     }
-    // it bounces off what cannot be hurt right now, and drops when it has no way left
+    w.bounce(mut one)
+    true
+}
+
+/// It bounces off what cannot be hurt right now, and drops when it has no way left.
+fn World.bounce(mut w: World, mut one: Arrow) {
     one.vx = one.vx * -0.2
     one.vy = one.vy * -0.2
     one.vz = one.vz * -0.2
@@ -174,7 +182,6 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
         if one.pickup == PICKUP_YES { w.drop(one.item.dup(), (one.x, one.y, one.z), (0.0, 0.0, 0.0), PICKUP_DELAY) }
         one.done = true
     }
-    true
 }
 
 /// Vanilla's `AbstractArrow.tick`.

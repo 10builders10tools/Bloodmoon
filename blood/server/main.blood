@@ -45,6 +45,7 @@ fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
                 sneaking: c.pose.sneaking, // The dead still keep monsters from despawning.
                 attackable: c.vitals.mode == .Survival && !c.vitals.dead(),
                 tempts: tempting(w.data, w.items.menus.items, c.bag.held(0), c.bag.held(1)),
+                guard: guard_of(c, w),
             }) }
         }
     }
