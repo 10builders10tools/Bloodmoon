@@ -166,3 +166,14 @@ test "a falling anvil hurts what it lands on, more from higher, and no more than
         assert !hit_by_falling((0.5, 2.0, 0.5), (0.5, 0.0, 0.5), 0.9, 1.4)
     }
 }
+
+test "a dispenser throws a splash potion" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let splash = w.items.menus.items.find("splash_potion") ?? 0
+        let poison = w.items.menus.recipes.potions.lookup("poison") ?? 0
+        w.boxes.items.insert(box_key((0, 0, 0)), [inventory.bottle(splash, poison)])
+        assert w.use_item_of((0, 0, 0), 0, "up") is .One
+        assert w.herd.eggs.len() == 1 && w.herd.eggs[0].owner == -1 && !w.herd.eggs[0].potion.is_empty()
+    }
+}
