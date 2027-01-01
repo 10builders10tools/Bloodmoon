@@ -1,0 +1,204 @@
+namespace worldgen
+
+// Structure placement: which chunks start a structure, and the pieces that reach into a chunk.
+// A start is worked out from the world's secret and its own chunk alone, so that any load order
+// finds the same one.
+
+// Vanilla's reach of structure references, in chunks.
+const REFERENCE_REACH: i32 = 8
+const SEA_LEVEL: i32 = 63
+
+const S_MINESHAFT: u64 = 0
+const S_MESA_MINESHAFT: u64 = 1
+
+struct Choice {
+    weight: i32
+    kind: u64
+    // By biome index.
+    biomes: Vec<bool>
+}
+
+struct StructureSet {
+    spacing: i32
+    separation: i32
+    salt: i64
+    frequency: f64
+    triangular: bool
+    choices: Vec<Choice>
+}
+
+pub struct Structures {
+    seed: Seed
+    sets: Vec<StructureSet> = []
+}
+
+/// A box of blocks, both ends included.
+pub struct Bx { x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32 }
+
+fn Bx.hits(a: Bx, b: Bx) -> bool {
+    a.x1 >= b.x0 && a.x0 <= b.x1 && a.z1 >= b.z0 && a.z0 <= b.z1 && a.y1 >= b.y0 && a.y0 <= b.y1
+}
+
+fn Bx.moved(b: Bx, x: i32, y: i32, z: i32) -> Bx {
+    Bx { x0: b.x0 + x, y0: b.y0 + y, z0: b.z0 + z, x1: b.x1 + x, y1: b.y1 + y, z1: b.z1 + z }
+}
+
+/// The biomes of a tag, by index in `names`.
+fn biome_tag(dir: str, names: Vec<str>, tag: str, mut out: Vec<bool>, depth: u64) needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if depth > 8 { fail bad("biome tags nested too deep") }
+    let path = tag.replace("#", "").replace("minecraft:", "")
+    let text = std.sys.Fs.read_text("$dir/../tags/worldgen/biome/$path.json")?
+    let root = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    let values = need(root, ["values"])?
+    while values.next_elem()? is .Some(v) {
+        let name = v.as_str()?
+        if name.starts_with("#") {
+            biome_tag(dir, names, name, mut out, depth + 1)?
+            continue
+        }
+        let short = name.replace("minecraft:", "")
+        for i in 0..names.len() {
+            if names[i].replace("minecraft:", "") == short { out[i] = true }
+        }
+    }
+}
+
+fn Structures.choice(dir: str, names: Vec<str>, name: str, weight: i32) -> Option<Choice> needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("$dir/structure/${name.replace("minecraft:", "")}.json")?
+    let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    let kind = type_of(c)?
+    if kind != "mineshaft" { return .None }
+    let mesa = need(c, ["mineshaft_type"])?.as_str()? == "mesa"
+    let biomes = Vec.filled<bool>(names.len(), false)
+    biome_tag(dir, names, need(c, ["biomes"])?.as_str()?, mut biomes, 0)?
+    .Some(Choice { weight, kind: if mesa { S_MESA_MINESHAFT } else { S_MINESHAFT }, biomes })
+}
+
+/// Reads the structure sets that are ported. `names` are the biome tree's.
+pub fn Structures.load(dir: str, names: Vec<str>, seed: Seed) -> Structures needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let out = Structures { seed: Seed { value: seed.value, secret: seed.secret } }
+    for file in ["mineshafts"] {
+        let text = std.sys.Fs.read_text("$dir/structure_set/$file.json")?
+        let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+        let placement = need(c, ["placement"])?
+        let choices: Vec<Choice> = []
+        let list = need(c, ["structures"])?
+        while list.next_elem()? is .Some(entry) {
+            let weight = std.num.max(small(entry, "weight", 1000000)?, 0).to_u32().to_i32()
+            if Structures.choice(dir, names, need(entry, ["structure"])?.as_str()?, weight)? is .Some(found) { choices.push(move found) }
+        }
+        if choices.is_empty() { continue }
+        let spacing = std.num.max(small(placement, "spacing", 4096)?.to_u32().to_i32(), 1)
+        let separation = std.num.clamp(small(placement, "separation", 4096)?.to_u32().to_i32(), 0, spacing - 1)
+        out.sets.push(StructureSet {
+            spacing,
+            separation,
+            salt: int_of(need(placement, ["salt"])?)?.to_i64(),
+            frequency: if field(placement, ["frequency"])? is .Some(_) { decimal(placement, "frequency")? } else { 1.0 },
+            triangular: field(placement, ["spread_type"])? is .Some(v) && v.as_str()? == "triangular",
+            choices,
+        })
+    }
+    out
+}
+
+// The random source of one decision about a chunk.
+@overflow(wrap)
+fn Structures.source(s: Structures, label: str, x: i32, z: i32, salt: i64) -> Rand {
+    let place: [i64; 3] = [x.to_i64(), z.to_i64(), salt]
+    if s.seed.hash("structure $label", place) is .Some(p) { return Rand { source: Xoroshiro.new(p.lo, p.hi) } }
+    Rand.new(x.to_i64().to_u64() * 341873128712 + z.to_i64().to_u64() * 132897987541 + s.seed.value + salt.to_u64())
+}
+
+fn div_floor(a: i32, b: i32) -> i32 {
+    if a < 0 { -((-a + b - 1) / b) } else { a / b }
+}
+
+// Whether the set starts something in this chunk.
+fn Structures.starts_at(s: Structures, at: u64, x: i32, z: i32) -> bool {
+    let (spacing, salt) = (s.sets[at].spacing, s.sets[at].salt)
+    if spacing > 1 {
+        let (gx, gz) = (div_floor(x, spacing), div_floor(z, spacing))
+        let r = s.source("spread", gx, gz, salt)
+        let limit = spacing - s.sets[at].separation
+        let sx = r.bounded(limit)
+        if s.sets[at].triangular { sx = (sx + r.bounded(limit)) / 2 }
+        let sz = r.bounded(limit)
+        if s.sets[at].triangular { sz = (sz + r.bounded(limit)) / 2 }
+        if x != gx * spacing + sx || z != gz * spacing + sz { return false }
+    }
+    // shortcut: one keyed draw for every reduction method; vanilla's differ only in the numbers.
+    if s.sets[at].frequency >= 1.0 { return true }
+    let r = s.source("frequency", x, z, salt)
+    r.double() < s.sets[at].frequency
+}
+
+fn Router.biome_point(r: Router, tree: BiomeTree, x: i32, y: i32, z: i32) -> u8 {
+    let state = r.climate.state()
+    let point = r.climate_at(mut state, (x >> 2) << 2, (y >> 2) << 2, (z >> 2) << 2)
+    point.push(0)
+    let last = LastLeaf {}
+    tree.find(mut last, move point)
+}
+
+// The pieces of the structure starting here, none when the biome will not have one.
+fn Structures.start(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, z: i32) -> Vec<Piece> {
+    let left: Vec<u64> = []
+    for i in 0..s.sets[at].choices.len() { left.push(i) }
+    let pick = s.source("pick", x, z, s.sets[at].salt)
+    while !left.is_empty() {
+        let total: i32 = 0
+        for i in left { total += s.sets[at].choices[i].weight }
+        let chosen = pick.bounded(total)
+        let n = 0u64
+        while n + 1 < left.len() && chosen >= s.sets[at].choices[left[n]].weight {
+            chosen -= s.sets[at].choices[left[n]].weight
+            n += 1
+        }
+        let choice = left[n]
+        let mesa = s.sets[at].choices[choice].kind == S_MESA_MINESHAFT
+        let random = s.source("layout", x, z, s.sets[at].salt)
+        let pieces = mineshaft(mut random, x, z, mesa)
+        let (low, high) = (bottom(pieces), top(pieces))
+        let dy = if mesa {
+            // The surface the terrain starts from, at the middle of the whole thing.
+            let (cx, cz) = middle(pieces)
+            let state = r.surface.state()
+            let known: Map<u64, i32> = []
+            let surface = r.estimate(mut state, mut known, cx, cz)
+            let wanted = if surface <= SEA_LEVEL { SEA_LEVEL } else { random.between(SEA_LEVEL, surface) }
+            wanted - (low + (high - low + 1) / 2)
+        } else {
+            // Vanilla's `moveBelowSeaLevel`.
+            let most = SEA_LEVEL - 10
+            let put = high - low + 1 + MIN_Y + 1
+            if put < most { put += random.bounded(most - put) }
+            put - high
+        }
+        let biome = r.biome_point(tree, x * 16 + 7, 50 + dy, z * 16)
+        if s.sets[at].choices[choice].biomes[biome.to_u64()] {
+            for i in 0..pieces.len() { pieces[i].raise(dy) }
+            return pieces
+        }
+        let _ = left.remove(n) catch { NotFound { .. } => return [] }
+    }
+    []
+}
+
+/// Every piece that reaches into a chunk, in the order they are built.
+pub fn Structures.pieces_in(s: Structures, r: Router, tree: BiomeTree, chunk_x: i32, chunk_z: i32) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let (bx, bz) = (chunk_x * 16, chunk_z * 16)
+    let chunk = Bx { x0: bx, y0: MIN_Y, z0: bz, x1: bx + 15, y1: MIN_Y + HEIGHT - 1, z1: bz + 15 }
+    for at in 0..s.sets.len() {
+        for x in chunk_x - REFERENCE_REACH..=chunk_x + REFERENCE_REACH {
+            for z in chunk_z - REFERENCE_REACH..=chunk_z + REFERENCE_REACH {
+                if !s.starts_at(at, x, z) { continue }
+                for piece in s.start(r, tree, at, x, z) {
+                    if piece.area.hits(chunk) { out.push(piece.dup()) }
+                }
+            }
+        }
+    }
+    out
+}

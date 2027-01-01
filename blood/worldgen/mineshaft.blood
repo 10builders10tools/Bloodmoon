@@ -1,0 +1,235 @@
+namespace worldgen
+
+// Vanilla's `MineshaftPieces`: the layout first, then each piece built one chunk at a time.
+
+const P_ROOM: u64 = 0
+const P_CORRIDOR: u64 = 1
+const P_CROSSING: u64 = 2
+const P_STAIRS: u64 = 3
+
+// A piece's orientation, and the direction a child grows in.
+const NORTH: u64 = 0
+const EAST: u64 = 1
+const SOUTH: u64 = 2
+const WEST: u64 = 3
+const TURNS: [str; 4] = ["north", "east", "south", "west"]
+
+const MAX_SHAFT_DEPTH: i32 = 8
+const MAX_PIECES: u64 = 1024
+
+pub struct Piece {
+    kind: u64
+    area: Bx
+    way: u64
+    depth: i32
+    mesa: bool
+    rails: bool = false
+    webbed: bool = false
+    sections: i32 = 0
+    // Along a webbed corridor, where its spawner goes.
+    spawner: i32 = 0
+    entrances: Vec<Bx> = []
+}
+
+fn Bx.dup(b: Bx) -> Bx { Bx { x0: b.x0, y0: b.y0, z0: b.z0, x1: b.x1, y1: b.y1, z1: b.z1 } }
+
+fn Piece.dup(p: Piece) -> Piece {
+    let entrances: Vec<Bx> = []
+    for i in 0..p.entrances.len() { entrances.push(p.entrances[i].dup()) }
+    Piece { kind: p.kind, area: p.area.dup(), way: p.way, depth: p.depth, mesa: p.mesa, rails: p.rails, webbed: p.webbed, sections: p.sections, spawner: p.spawner, entrances }
+}
+
+fn Piece.raise(mut p: Piece, dy: i32) {
+    p.area = p.area.moved(0, dy, 0)
+    for i in 0..p.entrances.len() { p.entrances[i] = p.entrances[i].moved(0, dy, 0) }
+}
+
+fn bottom(pieces: Vec<Piece>) -> i32 {
+    let out = pieces[0].area.y0
+    for i in 0..pieces.len() { out = std.num.min(out, pieces[i].area.y0) }
+    out
+}
+
+fn top(pieces: Vec<Piece>) -> i32 {
+    let out = pieces[0].area.y1
+    for i in 0..pieces.len() { out = std.num.max(out, pieces[i].area.y1) }
+    out
+}
+
+fn middle(pieces: Vec<Piece>) -> (i32, i32) {
+    let (x0, x1) = (pieces[0].area.x0, pieces[0].area.x1)
+    let (z0, z1) = (pieces[0].area.z0, pieces[0].area.z1)
+    for i in 0..pieces.len() {
+        x0 = std.num.min(x0, pieces[i].area.x0)
+        x1 = std.num.max(x1, pieces[i].area.x1)
+        z0 = std.num.min(z0, pieces[i].area.z0)
+        z1 = std.num.max(z1, pieces[i].area.z1)
+    }
+    (x0 + (x1 - x0 + 1) / 2, z0 + (z1 - z0 + 1) / 2)
+}
+
+fn collides(pieces: Vec<Piece>, area: Bx) -> bool {
+    for i in 0..pieces.len() {
+        if pieces[i].area.hits(area) { return true }
+    }
+    false
+}
+
+/// The whole layout of the mineshaft starting in a chunk, its room at y 50.
+fn mineshaft(mut r: Rand, chunk_x: i32, chunk_z: i32, mesa: bool) -> Vec<Piece> {
+    let (west, north) = (chunk_x * 16 + 2, chunk_z * 16 + 2)
+    let x1 = west + 7 + r.bounded(6)
+    let y1 = 54 + r.bounded(6)
+    let z1 = north + 7 + r.bounded(6)
+    let pieces: Vec<Piece> = [Piece { kind: P_ROOM, area: Bx { x0: west, y0: 50, z0: north, x1, y1, z1 }, way: NORTH, depth: 0, mesa }]
+    room_children(mut pieces, mut r)
+    pieces
+}
+
+// One more piece at a doorway, `.None` when it does not fit.
+fn grow(mut pieces: Vec<Piece>, mut r: Rand, x: i32, y: i32, z: i32, way: u64, depth: i32) -> Option<u64> {
+    if depth > MAX_SHAFT_DEPTH || pieces.len() >= MAX_PIECES { return .None }
+    if (x - pieces[0].area.x0).abs() > 80 || (z - pieces[0].area.z0).abs() > 80 { return .None }
+    let mesa = pieces[0].mesa
+    let choice = r.bounded(100)
+    let at = pieces.len()
+    if choice >= 80 {
+        let high: i32 = if r.bounded(4) == 0 { 6 } else { 2 }
+        let shape = if way == SOUTH { Bx { x0: -1, y0: 0, z0: 0, x1: 3, y1: high, z1: 4 } }
+            else if way == WEST { Bx { x0: -4, y0: 0, z0: -1, x1: 0, y1: high, z1: 3 } }
+            else if way == EAST { Bx { x0: 0, y0: 0, z0: -1, x1: 4, y1: high, z1: 3 } }
+            else { Bx { x0: -1, y0: 0, z0: -4, x1: 3, y1: high, z1: 0 } }
+        let area = shape.moved(x, y, z)
+        if collides(pieces, area) { return .None }
+        let two = high > 2
+        pieces.push(Piece { kind: P_CROSSING, area, way, depth: depth + 1, mesa })
+        crossing_children(mut pieces, mut r, at, two)
+    } else if choice >= 70 {
+        let shape = if way == SOUTH { Bx { x0: 0, y0: -5, z0: 0, x1: 2, y1: 2, z1: 8 } }
+            else if way == WEST { Bx { x0: -8, y0: -5, z0: 0, x1: 0, y1: 2, z1: 2 } }
+            else if way == EAST { Bx { x0: 0, y0: -5, z0: 0, x1: 8, y1: 2, z1: 2 } }
+            else { Bx { x0: 0, y0: -5, z0: -8, x1: 2, y1: 2, z1: 0 } }
+        let area = shape.moved(x, y, z)
+        if collides(pieces, area) { return .None }
+        pieces.push(Piece { kind: P_STAIRS, area, way, depth: depth + 1, mesa })
+        stairs_children(mut pieces, mut r, at)
+    } else {
+        let sections = r.bounded(3) + 2
+        let found: Option<Bx> = .None
+        while sections > 0 {
+            let far = sections * 5 - 1
+            let shape = if way == SOUTH { Bx { x0: 0, y0: 0, z0: 0, x1: 2, y1: 2, z1: far } }
+                else if way == WEST { Bx { x0: -far, y0: 0, z0: 0, x1: 0, y1: 2, z1: 2 } }
+                else if way == EAST { Bx { x0: 0, y0: 0, z0: 0, x1: far, y1: 2, z1: 2 } }
+                else { Bx { x0: 0, y0: 0, z0: -far, x1: 2, y1: 2, z1: 0 } }
+            let area = shape.moved(x, y, z)
+            if !collides(pieces, area) {
+                found = .Some(move area)
+                break
+            }
+            sections -= 1
+        }
+        let .Some(area) = found else { return .None }
+        let rails = r.bounded(3) == 0
+        let webbed = !rails && r.bounded(23) == 0
+        // vanilla draws this as the first chunk is built; drawn here so no load order changes it
+        let spawner = if webbed { 1 + r.bounded(3) } else { 0 }
+        pieces.push(Piece { kind: P_CORRIDOR, area, way, depth: depth + 1, mesa, rails, webbed, sections, spawner })
+        corridor_children(mut pieces, mut r, at)
+    }
+    .Some(at)
+}
+
+fn room_children(mut pieces: Vec<Piece>, mut r: Rand) {
+    let room = pieces[0].area.dup()
+    let space = std.num.max(room.y1 - room.y0 + 1 - 4, 1)
+    for side in [NORTH, SOUTH, WEST, EAST] {
+        let span = if side == NORTH || side == SOUTH { room.x1 - room.x0 + 1 } else { room.z1 - room.z0 + 1 }
+        let pos: i32 = 0
+        while pos < span {
+            pos += r.bounded(span)
+            if pos + 3 > span { break }
+            let y = room.y0 + r.bounded(space) + 1
+            let (x, z) = if side == NORTH { (room.x0 + pos, room.z0 - 1) } else if side == SOUTH { (room.x0 + pos, room.z1 + 1) }
+                else if side == WEST { (room.x0 - 1, room.z0 + pos) } else { (room.x1 + 1, room.z0 + pos) }
+            if grow(mut pieces, mut r, x, y, z, side, 0) is .Some(child) {
+                let c = pieces[child].area.dup()
+                let door = if side == NORTH { Bx { x0: c.x0, y0: c.y0, z0: room.z0, x1: c.x1, y1: c.y1, z1: room.z0 + 1 } }
+                    else if side == SOUTH { Bx { x0: c.x0, y0: c.y0, z0: room.z1 - 1, x1: c.x1, y1: c.y1, z1: room.z1 } }
+                    else if side == WEST { Bx { x0: room.x0, y0: c.y0, z0: c.z0, x1: room.x0 + 1, y1: c.y1, z1: c.z1 } }
+                    else { Bx { x0: room.x1 - 1, y0: c.y0, z0: c.z0, x1: room.x1, y1: c.y1, z1: c.z1 } }
+                pieces[0].entrances.push(move door)
+            }
+            pos += 4
+        }
+    }
+}
+
+fn corridor_children(mut pieces: Vec<Piece>, mut r: Rand, at: u64) {
+    let b = pieces[at].area.dup()
+    let (way, depth) = (pieces[at].way, pieces[at].depth)
+    let end = r.bounded(4)
+    let turned = if end == 2 { if way == NORTH || way == SOUTH { WEST } else { NORTH } }
+        else if end == 3 { if way == NORTH || way == SOUTH { EAST } else { SOUTH } }
+        else { way }
+    let y = b.y0 - 1 + r.bounded(3)
+    let (x, z) = if end <= 1 {
+        if way == NORTH { (b.x0, b.z0 - 1) } else if way == SOUTH { (b.x0, b.z1 + 1) }
+        else if way == WEST { (b.x0 - 1, b.z0) } else { (b.x1 + 1, b.z0) }
+    } else if way == NORTH {
+        (if end == 2 { b.x0 - 1 } else { b.x1 + 1 }, b.z0)
+    } else if way == SOUTH {
+        (if end == 2 { b.x0 - 1 } else { b.x1 + 1 }, b.z1 - 3)
+    } else if way == WEST {
+        (b.x0, if end == 2 { b.z0 - 1 } else { b.z1 + 1 })
+    } else {
+        (b.x1 - 3, if end == 2 { b.z0 - 1 } else { b.z1 + 1 })
+    }
+    let _ = grow(mut pieces, mut r, x, y, z, turned, depth)
+    if depth >= MAX_SHAFT_DEPTH { return }
+    if way == WEST || way == EAST {
+        let x = b.x0 + 3
+        while x + 3 <= b.x1 {
+            let side = r.bounded(5)
+            if side == 0 { let _ = grow(mut pieces, mut r, x, b.y0, b.z0 - 1, NORTH, depth + 1) }
+            if side == 1 { let _ = grow(mut pieces, mut r, x, b.y0, b.z1 + 1, SOUTH, depth + 1) }
+            x += 5
+        }
+    } else {
+        let z = b.z0 + 3
+        while z + 3 <= b.z1 {
+            let side = r.bounded(5)
+            if side == 0 { let _ = grow(mut pieces, mut r, b.x0 - 1, b.y0, z, WEST, depth + 1) }
+            if side == 1 { let _ = grow(mut pieces, mut r, b.x1 + 1, b.y0, z, EAST, depth + 1) }
+            z += 5
+        }
+    }
+}
+
+// A way out of a crossing, at height `y`.
+fn crossing_door(mut pieces: Vec<Piece>, mut r: Rand, b: Bx, y: i32, side: u64, depth: i32) {
+    let (x, z) = if side == NORTH { (b.x0 + 1, b.z0 - 1) } else if side == SOUTH { (b.x0 + 1, b.z1 + 1) }
+        else if side == WEST { (b.x0 - 1, b.z0 + 1) } else { (b.x1 + 1, b.z0 + 1) }
+    let _ = grow(mut pieces, mut r, x, y, z, side, depth)
+}
+
+fn crossing_children(mut pieces: Vec<Piece>, mut r: Rand, at: u64, two: bool) {
+    let b = pieces[at].area.dup()
+    let (way, depth) = (pieces[at].way, pieces[at].depth)
+    // every side but the one it was entered from
+    for side in [NORTH, SOUTH, WEST, EAST] {
+        if side != (way + 2) % 4 { crossing_door(mut pieces, mut r, b, b.y0, side, depth) }
+    }
+    if !two { return }
+    for side in [NORTH, WEST, EAST, SOUTH] {
+        if r.bits(1) != 0 { crossing_door(mut pieces, mut r, b, b.y0 + 4, side, depth) }
+    }
+}
+
+fn stairs_children(mut pieces: Vec<Piece>, mut r: Rand, at: u64) {
+    let b = pieces[at].area.dup()
+    let (way, depth) = (pieces[at].way, pieces[at].depth)
+    let (x, z) = if way == NORTH { (b.x0, b.z0 - 1) } else if way == SOUTH { (b.x0, b.z1 + 1) }
+        else if way == WEST { (b.x0 - 1, b.z0) } else { (b.x1 + 1, b.z0) }
+    let _ = grow(mut pieces, mut r, x, b.y0, z, way, depth)
+}

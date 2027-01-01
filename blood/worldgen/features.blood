@@ -216,6 +216,7 @@ pub struct Features {
     sculks: Vec<(u16, u64, i32, i32)> = []
     // Blocks a room or lake leaves alone.
     kept_tag: u64 = 0
+    mineshaft_blocking: Vec<bool> = []
     no_snow: u64 = 0
     holds_snow: u64 = 0
     ints: Vec<IntRange> = []
@@ -1019,6 +1020,8 @@ pub fn Features.load(dir: str, assets: str, tree: BiomeTree, seed: Seed) -> Feat
         let climate = f.climate_of(name)?
         f.climates.push(climate)
     }
+    f.mineshaft_blocking = Vec.filled<bool>(tree.names.len(), false)
+    biome_tag(dir, tree.names, "mineshaft_blocking", mut f.mineshaft_blocking, 0)?
     f.no_snow = f.palette.tag("cannot_support_snow_layer")?
     f.holds_snow = f.palette.tag("support_override_snow_layer")?
     f

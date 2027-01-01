@@ -93,8 +93,8 @@ fn one_of(name: str, names: [str]) -> bool {
 // Decorates one chunk and replays its writes, checking what each one replaced.
 fn check_chunk(w: World, chunk_x: i32, chunk_z: i32, mut ores: u64, mut others: u64) fails { DataError } {
     let input = w.around(chunk_x, chunk_z)?
-    let writes = w.features.decorate(chunk_x, chunk_z, input.0, input.1)?
-    let again = w.features.decorate(chunk_x, chunk_z, input.0, input.1)?
+    let writes = w.features.decorate(chunk_x, chunk_z, input.0, input.1, [])?
+    let again = w.features.decorate(chunk_x, chunk_z, input.0, input.1, [])?
     assert writes.len() == again.len()
     let p = w.features.palette
     let area = Area.new(p, chunk_x, chunk_z, input.0)?
@@ -166,7 +166,7 @@ test "trees grow on the ground, with leaves near their logs" {
             let leaves: u64 = 0
             for chunk in [0i32, 1, 2, 3] {
                 let area = Area.new(p, chunk, 0, input.0)?
-                for write in f.decorate(chunk, 0, input.0, input.1)? {
+                for write in f.decorate(chunk, 0, input.0, input.1, [])? {
                     area.set(p, write.x, write.y, write.z, write.state)
                 }
                 for x in (chunk * 16 - 16)..(chunk * 16 + 32) {
@@ -208,7 +208,7 @@ test "grass, flowers and cactus stand on their soil" {
             }
             let input = flat(p, biome.to_u8(), if name == "desert" { "sand" } else { "grass_block" })?
             for chunk in 0..12i32 {
-                for write in f.decorate(chunk, 0, input.0, input.1)? {
+                for write in f.decorate(chunk, 0, input.0, input.1, [])? {
                     let state = write.state
                     if p.is(state, "short_grass") {
                         grass += 1

@@ -1,0 +1,53 @@
+namespace worldgen
+
+fn starts(s: Structures, most: u64) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = []
+    for x in -60i32..60 {
+        for z in -60i32..60 {
+            if out.len() < most && s.starts_at(0, x, z) { out.push((x, z)) }
+        }
+    }
+    out
+}
+
+test "mineshafts start where the secret says, and build into a chunk" {
+    provide { std.sys.Host } {
+        let tree = overworld_tree()?
+        let secret: [u8; 32] = [7; 32]
+        let s = Structures.load(data_dir(), tree.names, Seed { value: 1, secret: .Some(secret) })?
+        let plain = Structures.load(data_dir(), tree.names, Seed.vanilla(1))?
+        let found = starts(s, 10000)
+        // 0.004 of 14400 chunks
+        assert found.len() > 25 && found.len() < 100
+        assert starts(plain, 10000) != found
+        let router = Router.load(data_dir(), "overworld", Seed.vanilla(1))?
+        let (built, chests, webs) = (0u64, 0u64, 0u64)
+        for at in starts(s, 12) {
+            let pieces = s.start(router, tree, 0, at.0, at.1)
+            if pieces.is_empty() { continue }
+            assert pieces[0].kind == P_ROOM && pieces.len() > 3
+            let again = s.start(router, tree, 0, at.0, at.1)
+            assert again.len() == pieces.len() && again[again.len() - 1].area.x0 == pieces[pieces.len() - 1].area.x0
+            // every piece that reaches a chunk is handed to it
+            let reach = s.pieces_in(router, tree, at.0, at.1)
+            assert !reach.is_empty()
+            let f = load_features(tree, 1)?
+            let p = f.palette
+            let stone = p.state("stone")?
+            let around: Vec<Vec<u16>> = []
+            let biomes: Vec<Vec<u8>> = []
+            for _ in 0..9 {
+                around.push(Vec.filled<u16>(98304, stone))
+                biomes.push(Vec.filled<u8>(1536, 0))
+            }
+            for write in f.decorate(at.0, at.1, around, biomes, reach)? {
+                if !write.built { continue }
+                assert write.x >= at.0 * 16 && write.x < at.0 * 16 + 16 && write.z >= at.1 * 16 && write.z < at.1 * 16 + 16
+                built += 1
+                if write.holds == HOLDS_MINE_CHEST { chests += 1 }
+                if p.is(write.state, "oak_planks") || p.is(write.state, "oak_fence") { webs += 1 }
+            }
+        }
+        assert built > 100 && webs > 0
+    }
+}
