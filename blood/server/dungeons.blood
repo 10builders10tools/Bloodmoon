@@ -21,9 +21,18 @@ pub struct Spawner {
 /// The block entity a generated block starts with, `.None` for a plain one.
 fn held_entity(one: worldgen.Write) -> Option<marrow.Tag> {
     let at: Vec<marrow.Field> = [field("x", .Int(one.x)), field("y", .Int(one.y)), field("z", .Int(one.z))]
-    if one.holds == worldgen.HOLDS_CHEST || one.holds == worldgen.HOLDS_MINE_CHEST {
+    if one.holds == worldgen.HOLDS_MINE_CHEST {
+        // a minecart resting on the rail that was written there
+        let place: Vec<marrow.Tag> = [.Double(one.x.to_f64() + 0.5), .Double(one.y.to_f64() + 0.0625), .Double(one.z.to_f64() + 0.5)]
+        let cart: Vec<marrow.Field> = [
+            field("id", .Str("minecraft:chest_minecart")), field("Pos", .List(place)),
+            field("LootTable", .Str("minecraft:chests/abandoned_mineshaft")), field("LootTableSeed", .Long(one.seed)),
+        ]
+        return .Some(.Compound(cart))
+    }
+    if one.holds == worldgen.HOLDS_CHEST {
         at.push(field("id", .Str("minecraft:chest")))
-        let table = if one.holds == worldgen.HOLDS_CHEST { "minecraft:chests/simple_dungeon" } else { "minecraft:chests/abandoned_mineshaft" }
+        let table = "minecraft:chests/simple_dungeon"
         at.push(field("LootTable", .Str(table.clone())))
         at.push(field("LootTableSeed", .Long(one.seed)))
         return .Some(.Compound(at))

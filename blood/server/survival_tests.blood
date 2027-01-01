@@ -1453,13 +1453,14 @@ test "a dungeon chest rolls its loot once by its seed, and a spawner spawns and 
         if w.boxes.items.get_view(box_key(mut_at)) is .Some(stacks) {
             for i in 0..27u64 { assert (stacks[i].item, stacks[i].count) == first[i] }
         }
-        // a mineshaft's chest rolls its own table
-        put(mut w, (5, 1, 3), state_of(w, "chest", []))
+        // a mineshaft's chest is a cart that keeps its table until somebody looks
         let .Some(mined) = held_entity(worldgen.Write { x: 5, y: 1, z: 3, state: 0, flows: false, holds: worldgen.HOLDS_MINE_CHEST, seed: 99 }) else { assert false
             return }
         w.fill_boxes((0, 0), [mined])
+        assert w.ground.carts.len() == 1 && !w.ground.carts[0].loot.is_empty()
+        w.unpack_cart(0)
         let rolled: u64 = 0
-        if w.boxes.items.get_view(box_key((5, 1, 3))) is .Some(stacks) {
+        if w.boxes.items.get_view(box_key(w.ground.carts[0].slots())) is .Some(stacks) {
             for s in stacks { if s.count > 0 { rolled += 1 } }
         }
         assert rolled >= 3

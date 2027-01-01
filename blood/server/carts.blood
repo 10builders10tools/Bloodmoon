@@ -1,5 +1,5 @@
 /// Minecarts, as vanilla's `AbstractMinecart` with its default movement: they follow rails, roll off
-/// them, push and are pushed, carry a player, and are saved with their chunk.
+/// them, push and are pushed, carry a player or a chest, and are saved with their chunk.
 // shortcut: mobs do not board them, blasts, cactus, hoppers, pistons and dispensers do not act on
 // them and a comparator reads nothing from a detector rail.
 namespace server
@@ -22,6 +22,9 @@ const CART_VOID: f64 = -128.0
 const DATA_CART_HURT: u8 = 8
 const DATA_CART_HURT_DIR: u8 = 9
 const DATA_CART_DAMAGE: u8 = 10
+const CART_CHEST_SLOTS: u64 = 27
+/// A chest cart's items are kept with the containers', at a height no block has.
+const CART_ROW: i32 = 2047
 
 pub struct Cart {
     entity: i64,
@@ -36,6 +39,11 @@ pub struct Cart {
     ground: bool,
     /// The player on it, 0 for none.
     rider: i64,
+    /// Which items are a chest cart's, 0 for a plain one.
+    hold: i32,
+    /// A loot table still to be rolled, empty once it was.
+    loot: str,
+    seed: i64,
     hurt: i32,
     hurt_dir: i32,
     damage: f32,
@@ -47,10 +55,14 @@ pub struct Cart {
 }
 
 fn Cart.gone() -> Cart {
-    Cart { entity: 0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, yaw: 0.0, flipped: false, ground: false, rider: 0, hurt: 0, hurt_dir: 1, damage: 0.0, age: 0, sent: (0.0, 0.0, 0.0), done: true, news: [] }
+    Cart { entity: 0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, yaw: 0.0, flipped: false, ground: false, rider: 0, hold: 0, loot: "", seed: 0, hurt: 0, hurt_dir: 1, damage: 0.0, age: 0, sent: (0.0, 0.0, 0.0), done: true, news: [] }
 }
 
 fn Cart.chunk(one: Cart) -> (i64, i64) { (chunk_of(one.x), chunk_of(one.z)) }
+
+fn Cart.name(one: Cart) -> str { if one.hold != 0 { "chest_minecart" } else { "minecart" } }
+
+fn Cart.slots(one: Cart) -> (i32, i32, i32) { (one.hold, CART_ROW, 0) }
 
 fn Cart.spot(one: Cart) -> Spot { Spot { x: one.x, y: one.y, z: one.z, half: CART_WIDTH / 2.0, height: CART_HEIGHT, alive: true } }
 
@@ -67,6 +79,34 @@ fn World.add_cart(mut w: World, at: (f64, f64, f64)) -> bool {
     one.done = false
     w.ground.carts.push(move one)
     true
+}
+
+/// Gives a new cart its chest.
+fn World.add_hold(mut w: World, i: u64) {
+    w.ground.holds = w.ground.holds % 0x1000000 + 1
+    w.ground.carts[i].hold = w.ground.holds
+    w.boxes.items.insert(box_key(w.ground.carts[i].slots()), Vec.filled(CART_CHEST_SLOTS, inventory.Stack.empty()))
+}
+
+/// Rolls the loot table into the chest, the first time somebody gets at it.
+fn World.unpack_cart(mut w: World, i: u64) {
+    if w.ground.carts[i].loot.is_empty() { return }
+    let key = box_key(w.ground.carts[i].slots())
+    let .Some(stacks) = w.boxes.items.remove(key) else { return }
+    w.fill_loot(w.ground.carts[i].loot.clone(), w.ground.carts[i].seed, mut stacks)
+    w.boxes.items.insert(key, move stacks)
+    w.ground.carts[i].loot = ""
+    w.touch(w.ground.carts[i].chunk())
+}
+
+/// How full a chest cart is, as a comparator would read it.
+fn World.cart_signal(w: World, one: Cart) -> u8 {
+    let full: f64 = 0.0
+    for s in w.boxes.items.get_view(box_key(one.slots())) ?? return 0 {
+        if !s.is_empty() { full += s.count.to_f64() / w.items.menus.items.list[s.item].max.to_f64() }
+    }
+    if full <= 0.0 { return 0 }
+    (full / CART_CHEST_SLOTS.to_f64() * 14.0).floor().to_u64().to_u8() + 1
 }
 
 /// The state of the rail in a cell.
@@ -205,7 +245,10 @@ fn World.follow_rail(mut w: World, mut one: Cart, cell: (i32, i32, i32), state: 
             break
         }
     }
-    let keep = (if one.rider != 0 { 0.997 } else { 0.96 }) * (if wet { 0.95 } else { 1.0 })
+    // the emptier a chest cart the farther it rolls, once its loot is there
+    let rolling = if one.hold == 0 { if one.rider != 0 { 0.997 } else { 0.96 } }
+        else if !one.loot.is_empty() { 0.98 } else { 0.98 + (15 - w.cart_signal(one)).to_f64() * 0.001 }
+    let keep = rolling * (if wet { 0.95 } else { 1.0 })
     one.vx = one.vx * keep
     one.vy = 0.0
     one.vz = one.vz * keep
@@ -283,6 +326,7 @@ fn World.drive(mut w: World, mut one: Cart, wish: (f64, f64)) {
 
 /// A powered activator rail shakes the cart, which throws its rider off.
 fn World.activate(mut w: World, mut one: Cart) {
+    if one.hold != 0 { return }
     // the rider is let go where the clients are at hand
     one.rider = 0
     if one.hurt == 0 {
@@ -423,8 +467,14 @@ pub fn tick_carts(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64
         let lost = one.y < CART_VOID
         let burnt = w.point_in(one.x, one.y + 0.1, one.z, LAVA)
         w.ground.carts[i] = move one
-        if lost { w.ground.carts[i].done = true }
-        if burnt { w.wreck(mut clients, i, true) }
+        if lost {
+            let _ = w.boxes.items.remove(box_key(w.ground.carts[i].slots()))
+            w.ground.carts[i].done = true
+        }
+        if burnt {
+            w.spill_cart(i)
+            w.wreck(mut clients, i, true)
+        }
     }
     w.clear_wrecks()
 }
@@ -445,9 +495,18 @@ fn World.wreck(mut w: World, mut clients: Map<i32, Client>, i: u64, drops: bool)
         clients.insert(fd, move client)
     }
     w.touch(one.chunk())
-    if drops && w.items.menus.items.find("minecart") is .Some(item) {
+    if drops && w.items.menus.items.find(one.name()) is .Some(item) {
         w.drop(inventory.Stack.of(item, 1), (one.x, one.y, one.z), (0.0, 0.2, 0.0), PICKUP_DELAY)
     }
+}
+
+/// What a chest cart held falls out, whoever broke it.
+fn World.spill_cart(mut w: World, i: u64) {
+    if w.ground.carts[i].hold == 0 { return }
+    w.unpack_cart(i)
+    let at = (w.ground.carts[i].x.floor().to_i32(), w.ground.carts[i].y.floor().to_i32(), w.ground.carts[i].z.floor().to_i32())
+    let stacks = w.boxes.items.remove(box_key(w.ground.carts[i].slots())) ?? return
+    w.spill(at, stacks)
 }
 
 /// A hit on a cart. `false` when the target is none.
@@ -471,6 +530,7 @@ fn World.hit_cart(mut w: World, mut a: Conn, mut clients: Map<i32, Client>, blow
             w.set_down(mut a, w.ground.carts[i])
             w.ground.carts[i].rider = 0
         }
+        w.spill_cart(i)
         w.wreck(mut clients, i, !creative)
         w.clear_wrecks()
     }
@@ -481,6 +541,10 @@ fn World.hit_cart(mut w: World, mut a: Conn, mut clients: Map<i32, Client>, blow
 fn World.board(mut w: World, mut c: Conn, target: i32, hand: i32) -> bool {
     for i in 0..w.ground.carts.len() {
         if w.ground.carts[i].entity != target.to_i64() { continue }
+        if w.ground.carts[i].hold != 0 {
+            if near_enough(c, w.ground.carts[i].spot()) { w.open_cart(mut c, i, hand) }
+            return true
+        }
         if c.riding != 0 || c.pose.sneaking || w.ground.carts[i].rider != 0 || !near_enough(c, w.ground.carts[i].spot()) { return true }
         c.riding = target.to_i64()
         c.swung = .Some(hand)
@@ -491,13 +555,36 @@ fn World.board(mut w: World, mut c: Conn, target: i32, hand: i32) -> bool {
     false
 }
 
+fn World.open_cart(mut w: World, mut c: Conn, i: u64, hand: i32) {
+    w.unpack_cart(i)
+    close_window(mut c, mut w, false)
+    let at = w.ground.carts[i].slots()
+    let body = c.bag.open(inventory.Menu.chest(CART_CHEST_SLOTS), w.items.screens.lookup("generic_9x3") ?? 0, "entity.minecraft.chest_minecart", [at], w.items)
+    c.window_at = at
+    c.swung = .Some(hand)
+    send(mut c, body)
+}
+
+/// Whether the chest cart a window shows is gone or out of reach.
+fn World.cart_left(w: World, c: Conn) -> bool {
+    for one in w.ground.carts {
+        if one.done || one.hold != c.window_at.0 { continue }
+        let (dx, dy, dz) = (one.x - c.pose.x, one.y - (c.pose.y + EYES), one.z - c.pose.z)
+        return dx * dx + dy * dy + dz * dz > WINDOW_REACH * WINDOW_REACH
+    }
+    true
+}
+
 /// A minecart used on a rail. `false` when the item or the block is something else.
 fn use_cart(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32)) -> bool {
     let held = c.bag.held(hand)
-    if held.is_empty() || w.items.menus.items.list[held.item].name != "minecart" { return false }
+    if held.is_empty() { return false }
+    let name = w.items.menus.items.list[held.item].name.clone()
+    if name != "minecart" && name != "chest_minecart" { return false }
     let .Some(state) = w.rail_at(clicked.0, clicked.1, clicked.2) else { return false }
     let up = if property(w.data, state, "shape").starts_with("ascending") { 0.5625 } else { 0.0625 }
     if !w.add_cart((clicked.0.to_f64() + 0.5, clicked.1.to_f64() + up, clicked.2.to_f64() + 0.5)) { return true }
+    if name == "chest_minecart" { w.add_hold(w.ground.carts.len() - 1) }
     w.touch((chunk_of(clicked.0.to_f64()), chunk_of(clicked.2.to_f64())))
     c.swung = .Some(hand)
     use_up(mut c, mut w, hand)
@@ -537,18 +624,36 @@ fn World.cart_tag(w: World, one: Cart) -> marrow.Tag {
     let speed: Vec<marrow.Tag> = [.Double(one.vx), .Double(one.vy), .Double(one.vz)]
     let turn: Vec<marrow.Tag> = [.Float(one.yaw), .Float(0.0)]
     let fields: Vec<marrow.Field> = [
-        field("id", .Str("${NAMESPACE}minecart")), field("Pos", .List(place)), field("Motion", .List(speed)), field("Rotation", .List(turn)),
+        field("id", .Str("${NAMESPACE}${one.name()}")), field("Pos", .List(place)), field("Motion", .List(speed)), field("Rotation", .List(turn)),
         field("FlippedRotation", .Byte(if one.flipped { 1 } else { 0 })),
     ]
+    if !one.loot.is_empty() {
+        fields.push(field("LootTable", .Str(one.loot.clone())))
+        fields.push(field("LootTableSeed", .Long(one.seed)))
+    } else if one.hold != 0 {
+        if w.boxes.items.get_view(box_key(one.slots())) is .Some(stacks) { fields.push(field("Items", w.items.item_list(stacks[0..stacks.len()]))) }
+    }
     .Compound(fields)
 }
 
 /// Puts a saved cart of the chunk `at` back. `false` when the entity is something else.
 fn World.fill_cart(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> bool {
-    if without_namespace(text_field(fields, "id")) != "minecart" { return false }
+    let kind = without_namespace(text_field(fields, "id"))
+    if kind != "minecart" && kind != "chest_minecart" { return false }
     let .Some(place) = doubles(fields, "Pos") else { return true }
     if (chunk_of(place.0), chunk_of(place.2)) != at || !w.add_cart(place) { return true }
     let last = w.ground.carts.len() - 1
+    if kind == "chest_minecart" {
+        w.add_hold(last)
+        let key = box_key(w.ground.carts[last].slots())
+        let stacks = w.boxes.items.remove(key) ?? Vec.filled(CART_CHEST_SLOTS, inventory.Stack.empty())
+        for f in fields {
+            if f.name == "Items" { w.items.read_list(f.tag, mut stacks, CART_CHEST_SLOTS, false) ?? () }
+            if f.name == "LootTableSeed" && f.tag is .Long(seed) { w.ground.carts[last].seed = seed }
+        }
+        w.boxes.items.insert(key, move stacks)
+        w.ground.carts[last].loot = text_field(fields, "LootTable").clone()
+    }
     let speed = doubles(fields, "Motion") ?? (0.0, 0.0, 0.0)
     w.ground.carts[last].vx = speed.0
     w.ground.carts[last].vy = speed.1
@@ -567,6 +672,7 @@ fn World.unload_carts(mut w: World) {
     let left: Vec<Cart> = []
     for one in move std.mem.replace(mut w.ground.carts, []) {
         if w.columns.contains(chunk_key(one.chunk())) { left.push(move one) }
+        else { let _ = w.boxes.items.remove(box_key(one.slots())) }
     }
     w.ground.carts = move left
 }

@@ -107,3 +107,25 @@ test "a powered activator rail shakes a cart once" {
         assert one.rider == 0 && one.hurt == 9 && one.news.len() == 1
     }
 }
+
+test "a chest cart keeps its items through a save and spills them when broken" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let _ = w.add_cart((0.5, 0.0625, 0.5))
+        w.add_hold(0)
+        let .Some(apple) = w.items.menus.items.find("apple") else { fail Bad { why: "no apple" } }
+        let key = box_key(w.ground.carts[0].slots())
+        let stacks = Vec.filled(27, inventory.Stack.empty())
+        stacks[4] = inventory.Stack.of(apple, 5)
+        w.boxes.items.insert(key, move stacks)
+        let tag = w.cart_tag(w.ground.carts[0])
+        let .Compound(fields) = tag else { fail Bad { why: "not a compound" } }
+        assert w.fill_cart((0, 0), fields)
+        let copy = w.ground.carts[1].slots()
+        assert copy.0 != w.ground.carts[0].hold
+        assert w.boxes.items.get_view(box_key(copy)) is .Some(kept) && kept[4].count == 5
+        w.spill_cart(0)
+        w.wreck(mut Map.new(), 0, true)
+        assert lying_named(w, "apple") == 5 && lying_named(w, "chest_minecart") == 1 && !w.boxes.items.contains(key)
+    }
+}

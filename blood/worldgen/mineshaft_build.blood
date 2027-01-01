@@ -266,15 +266,15 @@ fn Features.cobweb(f: Features, mut d: Deco, piece: Piece, t: Timber, chance: f3
     if firm >= 2 { f.put(mut d, piece, t, x, y, z, web) }
 }
 
-// shortcut: a chest in place of vanilla's chest minecart, until there are minecarts.
+// A rail, and on it the minecart with the chest.
 fn Features.mine_chest(f: Features, mut d: Deco, piece: Piece, x: i32, y: i32, z: i32) {
     let (bx, by, bz) = (piece.wx(x, z), piece.wy(y), piece.wz(x, z))
     let p = f.palette
     if !d.inside_chunk(bx, bz) || !p.is_air(d.area.get(p, bx, by, bz)) || p.is_air(d.area.get(p, bx, by - 1, bz)) { return }
-    let chest = p.state("chest") ?? p.air
+    let rail = p.with(p.state("rail") ?? p.air, "shape", if d.rand.bounded(2) == 1 { "north_south" } else { "east_west" })
     let seed = d.rand.long()
-    d.area.set(p, bx, by, bz, chest)
-    d.area.hold(bx, by, bz, chest, HOLDS_MINE_CHEST, seed)
+    d.area.set(p, bx, by, bz, rail)
+    d.area.hold(bx, by, bz, rail, HOLDS_MINE_CHEST, seed)
 }
 
 // Vanilla's `isReplaceableByStructures`.

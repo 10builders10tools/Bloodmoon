@@ -66,13 +66,15 @@ pub struct Ground {
     orbs: Vec<Orb>,
     tnt: Vec<Tnt>,
     carts: Vec<Cart>,
+    /// Counts the chest carts, to tell their items apart.
+    holds: i32,
     next: i64,
     random: u64,
     /// Items that a player took this tick, with the packet that shows it.
     taken: Vec<(i64, std.bytes.Bytes)>,
 }
 
-pub fn Ground.new() -> Ground { Ground { items: [], falling: [], orbs: [], tnt: [], carts: [], next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
+pub fn Ground.new() -> Ground { Ground { items: [], falling: [], orbs: [], tnt: [], carts: [], holds: 0, next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
 
 /// From 0 up to 1. How items scatter is not a secret, so a xorshift will do.
 fn Ground.chance(mut g: Ground) -> f64 {
@@ -602,7 +604,7 @@ pub fn show_items(mut c: Conn, w: World) {
         if !near((chunk_of(one.x), chunk_of(one.z)), here) { continue }
         let _ = present.insert(one.entity)
         if c.items_shown.insert(one.entity) {
-            send(mut c, one.appear(w.cart_kind))
+            send(mut c, one.appear(w.entity_type(one.name()) ?? 0))
             if one.rider != 0 { send(mut c, passengers(one.entity, one.rider)) }
         } else {
             for body in one.news { send(mut c, body) }

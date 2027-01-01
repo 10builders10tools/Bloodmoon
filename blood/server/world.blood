@@ -82,7 +82,6 @@ pub struct World {
     /// The entity type of a falling block.
     falling_kind: i32,
     tnt_kind: i32,
-    cart_kind: i32,
     /// What the blasts of this tick found around their cells.
     around: Map<i64, Nearby>,
     survival: SurvivalData,
@@ -146,15 +145,13 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     let path_types = path_types(data)
     let falling_kind: i32 = 0
     let tnt_kind: i32 = 0
-    let cart_kind: i32 = 0
     for i in 0..data.entities.len() {
         if data.entities[i].name == "falling_block" { falling_kind = i.to_u32().to_i32() }
         if data.entities[i].name == "tnt" { tnt_kind = i.to_u32().to_i32() }
-        if data.entities[i].name == "minecart" { cart_kind = i.to_u32().to_i32() }
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, cart_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
+        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -424,8 +421,8 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
     if !drop.is_empty() {
         let gone: Vec<u64> = []
         for key in w.boxes.items.keys_view() {
-            let (x, _, z) = unpack_position(key.to_i64())
-            if !w.columns.contains(chunk_key(chunk_at(x, z))) { gone.push(key) }
+            let (x, y, z) = unpack_position(key.to_i64())
+            if y != CART_ROW && !w.columns.contains(chunk_key(chunk_at(x, z))) { gone.push(key) }
         }
         for key in gone {
             let _ = w.boxes.items.remove(key)
