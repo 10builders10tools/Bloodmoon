@@ -127,10 +127,18 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
     let damage = (speed * one.power).ceil().to_f32()
     if one.crit { damage += (w.herd.chance() * ((damage / 2.0).floor() + 2.0).to_f64()).floor().to_f32() }
     let young = one.time < ARROW_LEAVES
-    // shortcut: a player who is still safe from the last hit swallows the arrow, vanilla's bounces off.
     for p in players {
         let tall = if p.sneaking { HEIGHT_SNEAKING } else { HEIGHT_STANDING }
         if p.attackable && !(young && p.entity == one.owner) && within(at.0, at.1, at.2, (p.x, p.y, p.z), HALF_WIDTH, tall) {
+            // an arrow of this tick counts already, though it lands later
+            let safe = p.safe
+            for b in w.bites {
+                if b.arrow && b.target == p.entity { safe = std.f32.max(safe, b.damage) }
+            }
+            if damage <= safe {
+                w.bounce(mut one)
+                return true
+            }
             w.bites.push(Bite { mob: one.owner, name: one.shooter.clone(), target: p.entity, damage, x: at.0 - one.vx, z: at.2 - one.vz, arrow: true, punch: one.punch, flame: one.flame })
             one.done = true
             return true
@@ -166,7 +174,12 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
         one.done = true
         return true
     }
-    // it bounces off what cannot be hurt right now, and drops when it has no way left
+    w.bounce(mut one)
+    true
+}
+
+/// It bounces off what cannot be hurt right now, and drops when it has no way left.
+fn World.bounce(mut w: World, mut one: Arrow) {
     one.vx = one.vx * -0.2
     one.vy = one.vy * -0.2
     one.vz = one.vz * -0.2
@@ -174,7 +187,6 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
         if one.pickup == PICKUP_YES { w.drop(one.item.dup(), (one.x, one.y, one.z), (0.0, 0.0, 0.0), PICKUP_DELAY) }
         one.done = true
     }
-    true
 }
 
 /// Vanilla's `AbstractArrow.tick`.
@@ -340,6 +352,8 @@ fn World.loose(mut w: World, mut c: Conn, hand: i32, left: u64) {
     let vy = (-std.f64.sin(pitch) + w.herd.triangle(0.0, BOW_SPREAD)) * power * 3.0
     let vz = (std.f64.cos(yaw) * std.f64.cos(pitch) + w.herd.triangle(0.0, BOW_SPREAD)) * power * 3.0
     let eyes = if c.pose.sneaking { SNEAKING_EYES } else { EYES }
+    // the shooter's own speed goes with it
+    let (vx, vy, vz) = (vx + c.shot_from.0, vy + c.shot_from.1, vz + c.shot_from.2)
     w.add_arrow(Arrow {
         entity: 0, type_id, owner: c.entity, shooter: c.name.clone(), x: c.pose.x, y: c.pose.y + eyes - 0.1, z: c.pose.z,
         vx, vy, vz, power: damage, stuck: .None, time: 0, life: 0, done: false, item,

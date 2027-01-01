@@ -96,6 +96,13 @@ pub struct Conn {
     /// The player's entity id.
     entity: i64,
     pose: Pose,
+    /// Where the last move ended, how far it went if one came this client tick, and whether it ended standing.
+    known_at: (f64, f64, f64),
+    known: (f64, f64, f64),
+    stirred: bool,
+    stood: bool,
+    /// What the shooter's movement adds to the arrow being let go.
+    shot_from: (f64, f64, f64),
     flying: bool,
     vitals: Vitals,
     /// Attacks of this tick, applied once every player has acted.
@@ -158,6 +165,7 @@ pub fn Conn.new(now: u64) -> Conn {
         keep_alive_pending: false,
         entity: 1,
         pose: Pose { x: 0.5, y: 64.0, z: 0.5, yaw: 0.0, pitch: 0.0, sneaking: false },
+        known_at: (0.0, 0.0, 0.0), known: (0.0, 0.0, 0.0), stirred: false, stood: true, shot_from: (0.0, 0.0, 0.0),
         flying: false,
         vitals: Vitals.new(),
         blows: [],
