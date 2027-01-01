@@ -138,6 +138,10 @@ fn World.out_slots(w: World, at: (i32, i32, i32)) -> Vec<u64> {
     // only the bottles leave a brewing stand from below
     let slots = if w.opens(at) == .Brewing { INGREDIENT } else { w.slots(at) }
     for i in 0..slots { out.push(i) }
+    // and the bottle that an ingredient leaves behind
+    if w.opens(at) == .Brewing && w.boxes.items.get_view(box_key(at)) is .Some(stacks) {
+        if !stacks[INGREDIENT].is_empty() && w.item_name(stacks[INGREDIENT].item) == "glass_bottle" { out.push(INGREDIENT) }
+    }
     out
 }
 

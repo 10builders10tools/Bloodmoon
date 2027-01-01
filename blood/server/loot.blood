@@ -590,18 +590,21 @@ fn Rolls.entry(mut r: Rolls, data: bloodmoon_data.Data, entry: std.json.DocNode,
     if entry.get("modifier") is .Some(m) {
         count = r.modify(data, m, count)
         if r.smelting(data, m) { item = smelted(item) }
-        r.note(m, out.len())
+        r.note(data, m, out.len())
     }
     out.push((move item, count))
     true
 }
 
 // shortcut: stews get no effect and maps lead nowhere, until there are treasure maps.
-fn Rolls.note(mut r: Rolls, node: std.json.DocNode, at: u64) {
+fn Rolls.note(mut r: Rolls, data: bloodmoon_data.Data, node: std.json.DocNode, at: u64) {
     if node.is_array() {
         let list = node.elems()
-        while list.next(node) is .Some(one) { r.note(one, at) }
+        while list.next(node) is .Some(one) { r.note(data, one, at) }
         return
+    }
+    if node.get("condition") is .Some(c) {
+        if !r.passes(data, c) { return }
     }
     let kind = text_at(node, "type")
     let names: Vec<str> = if node.get("options") is .Some(o) { names_in(o) } else { [] }
@@ -673,12 +676,15 @@ fn Rolls.table(mut r: Rolls, data: bloodmoon_data.Data, table: std.json.DocNode,
         if pool.get("modifier") is .Some(m) {
             for i in first..out.len() {
                 out[i].1 = r.modify(data, m, out[i].1)
-                r.note(m, i)
+                r.note(data, m, i)
             }
         }
     }
     if table.get("modifier") is .Some(m) {
-        for i in 0..out.len() { out[i].1 = r.modify(data, m, out[i].1) }
+        for i in 0..out.len() {
+            out[i].1 = r.modify(data, m, out[i].1)
+            r.note(data, m, i)
+        }
     }
 }
 
