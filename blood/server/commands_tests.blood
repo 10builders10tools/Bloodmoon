@@ -94,6 +94,38 @@ test "give, summon, kill, time and spawn points" {
     }
 }
 
+test "clear takes up to a count, only counts with 0, and reaches the cursor and the crafting grid" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let clients: Map<i32, Client> = Map.new()
+        clients.insert(3, joined(w, 3, "Ann", 100))
+        typed(mut clients, mut w, -1, "give Ann cobblestone 100")
+        typed(mut clients, mut w, -1, "give Ann bucket 2")
+        typed(mut clients, mut w, 100, "clear")
+        assert carried(clients, 3) == 102
+        typed(mut clients, mut w, -1, "clear Ann cobblestone 0")
+        assert carried(clients, 3) == 102
+        typed(mut clients, mut w, -1, "clear Ann cobblestone 70")
+        assert carried(clients, 3) == 32
+        typed(mut clients, mut w, -1, "clear Ann stone")
+        typed(mut clients, mut w, -1, "clear Ann cobblestone -1")
+        typed(mut clients, mut w, -1, "clear")
+        assert carried(clients, 3) == 32
+        let .Some(client) = clients.remove(3) else { return }
+        let log = w.items.menus.items.find("oak_log") ?? 0
+        client.conn.bag.menus[0].cursor = inventory.Stack.of(log, 5)
+        client.conn.bag.menus[0].stacks[inventory.PLAYER_SIZE] = inventory.Stack.of(log, 7)
+        client.conn.bag.menus[0].refresh(w.items.menus)
+        clients.insert(3, move client)
+        typed(mut clients, mut w, -1, "clear Ann oak_log 6")
+        assert carried(clients, 3) == 38
+        typed(mut clients, mut w, -1, "clear Ann")
+        assert carried(clients, 3) == 0
+        let .Some(after) = clients.get_view(3) else { return }
+        assert after.conn.bag.menus[0].cursor.is_empty() && after.conn.bag.menus[0].result.is_empty()
+    }
+}
+
 test "nothing typed stops the server or does half a thing" {
     provide { std.sys.Host } {
         let w = survival_world()?
@@ -103,7 +135,7 @@ test "nothing typed stops the server or does half a thing" {
         let lines: Vec<str> = [
             "", "   ", "é", "gamemode", "gamemode spectator", "gamemode creative @e", "give @a stone 0", "give @a stone -1",
             "give @a stone 6401", "give @a stone 99999999999999999999", "give @a nothing", "give @a air", "give @a stone[x]",
-            "give nobody stone", "tp 1e999 0 0", "tp NaN ~ ~", "tp ~~ 0 0", "tp ^ ^ ^", "tp 30000001 0 0", "tp 0 99999999 0",
+            "give nobody stone", "clear nobody", "clear @a nothing", "clear @a stone x", "clear @a stone 1 1", "tp 1e999 0 0", "tp NaN ~ ~", "tp ~~ 0 0", "tp ^ ^ ^", "tp 30000001 0 0", "tp 0 99999999 0",
             "tp é é é", "tp @e 0 0 0", "tp @e[type=é] 0 0 0", "kill @e[", "kill @e[type=", "kill @e[type=]", "kill @e[limit=1]",
             "kill @é", "summon dragon", "summon zombie 999999 0 0", "time set 9999999999d", "time add d", "time set -1",
             "time query nothing", "time set", "op @a", "op é", "op aaaaaaaaaaaaaaaaaaaaaaaa", "deop Bob", "spawnpoint @s 1 2",

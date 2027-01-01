@@ -7,6 +7,11 @@ const FALLING_SIZE: f64 = 0.98
 const FALLING_SYNC: i32 = 20
 const ANVIL_LAND_EVENT: i32 = 1031
 const ANVIL_BREAK_EVENT: i32 = 1029
+// vanilla's `setHurtsEntities` of an anvil
+const ANVIL_DAMAGE: f64 = 2.0
+const ANVIL_MOST_DAMAGE: f64 = 40.0
+const PLAYER_WIDTH: f64 = 0.6
+const PLAYER_HEIGHT: f64 = 1.8
 
 pub struct Falling {
     entity: i64,
@@ -102,8 +107,8 @@ fn World.tick_fall(mut w: World, mut one: Falling) {
 
 fn World.arrive(mut w: World, mut one: Falling, p: placing.Pos) {
     let anvil = w.pulse.is_anvil(one.state)
-    // shortcut: a falling anvil hurts nobody, hit what it lands on once damage from the world has a way in.
     let height = (one.fallen - 1.0).ceil()
+    if anvil && height > 0.0 { w.land_on(one, std.f64.min(height * ANVIL_DAMAGE, ANVIL_MOST_DAMAGE).to_f32()) }
     if anvil && height > 0.0 && w.ground.chance() < 0.05 + height * 0.05 {
         if w.pulse.worn_anvil(one.state) is .Some(next) {
             one.state = next
@@ -120,6 +125,39 @@ fn World.arrive(mut w: World, mut one: Falling, p: placing.Pos) {
         w.drop_fallen(one)
     }
     w.settle()
+}
+
+/// Hurts the mobs under a landing anvil, and notes it for the players.
+fn World.land_on(mut w: World, one: Falling, damage: f32) {
+    let under: Vec<i64> = []
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(m) && hit_by_falling((one.x, one.y, one.z), (m.x, m.y, m.z), m.width, m.height) { under.push(id) }
+    }
+    for id in under {
+        let .Some(m) = w.herd.mobs.remove(id) else { continue }
+        let _ = m.hurt_by(mut w, .Anvil, damage, .None)
+        w.herd.mobs.insert(id, move m)
+    }
+    w.crushed.push((one.x, one.y, one.z, damage))
+}
+
+/// Whether the falling block at `block` overlaps a body of this width and height standing at `at`.
+fn hit_by_falling(block: (f64, f64, f64), at: (f64, f64, f64), width: f64, height: f64) -> bool {
+    let reach = (FALLING_SIZE + width) / 2.0
+    std.f64.abs(block.0 - at.0) < reach && std.f64.abs(block.2 - at.2) < reach && block.1 < at.1 + height && at.1 < block.1 + FALLING_SIZE
+}
+
+/// Hurts the players anvils landed on.
+pub fn crush(mut clients: Map<i32, Client>, mut w: World) {
+    for (x, y, z, damage) in std.mem.replace(mut w.crushed, []) {
+        for fd in fds(clients) {
+            let .Some(client) = clients.remove(fd) else { continue }
+            if client.conn.state == .Play && hit_by_falling((x, y, z), (client.conn.pose.x, client.conn.pose.y, client.conn.pose.z), PLAYER_WIDTH, PLAYER_HEIGHT) {
+                hurt(mut client.conn, mut w, .Anvil, damage)
+            }
+            clients.insert(fd, move client)
+        }
+    }
 }
 
 /// Moves the falling blocks near players.

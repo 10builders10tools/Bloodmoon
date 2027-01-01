@@ -99,6 +99,7 @@ pub struct Mob {
     head_yaw: f32,
     ground: bool,
     health: f32,
+    effects: Vec<Effect>,
     cooldown: i32,
     last_hurt: f32,
     fire: i32,
@@ -187,7 +188,7 @@ pub fn World.spawn_mob(mut w: World, kind: Kind, x: f64, y: f64, z: f64) -> Opti
     let mob = Mob {
         entity, uuid, kind, type_id, width: size.width.to_f64(), height: size.height.to_f64(),
         eyes: size.eye_height.to_f64(), x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, yaw, head_yaw: yaw, ground: false,
-        health: kind.health(), cooldown: 0, last_hurt: 0.0, fire: 0, fall: 0.0, dead_ticks: 0, credit: 0, looting: 0, smelts: false,
+        health: kind.health(), effects: [], cooldown: 0, last_hurt: 0.0, fire: 0, fall: 0.0, dead_ticks: 0, credit: 0, looting: 0, smelts: false,
         color, egg, age: 0, love: 0, sheared: false, climbing: false, swell: 0, swelling: -1, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
     }
     w.herd.mobs.insert(entity, move mob)
@@ -300,7 +301,7 @@ fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
         if fluid != 0 {
             m.vy += 0.04
         } else if m.ground && m.brain.jump_delay == 0 {
-            m.vy = JUMP_SPEED
+            m.vy = JUMP_SPEED + 0.1 * level_in(m.effects, JUMP_BOOST).to_f64()
             m.brain.jump_delay = 10
         }
     }
@@ -309,7 +310,7 @@ fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
     let grip = slip * 0.91
     // A sidestep is slow and goes where the move control says, a walk goes ahead.
     let strafing = m.brain.strafe.0 != 0.0
-    let speed = m.kind.speed() * (if strafing { 0.25 } else { drive })
+    let speed = m.kind.speed() * m.pace() * (if strafing { 0.25 } else { drive })
     let (ahead, side): (f64, f64) = if strafing { m.brain.strafe } else { (speed, 0.0) }
     if speed > 0.0 {
         let push = if fluid != 0 { 0.02 } else if m.ground { speed * 0.21600002 / (slip * slip * slip) } else { 0.02 }
@@ -343,7 +344,11 @@ fn World.travel_mob(mut w: World, mut m: Mob, drive: f64, jump: bool) {
         m.vy = m.vy * 0.5 - MOB_GRAVITY / 4.0
         m.fall = m.fall * 0.5
     } else {
-        m.vy = (m.vy - MOB_GRAVITY) * MOB_DRAG
+        let slow = m.vy <= 0.0 && level_in(m.effects, SLOW_FALLING) > 0
+        let lift = level_in(m.effects, LEVITATION)
+        let pull: f64 = if slow { 0.01 } else { MOB_GRAVITY }
+        m.vy = if lift > 0 { (m.vy + (0.05 * lift.to_f64() - m.vy) * 0.2) * MOB_DRAG } else { (m.vy - pull) * MOB_DRAG }
+        if slow || lift > 0 { m.fall = 0.0 }
         m.vx = m.vx * grip
         m.vz = m.vz * grip
     }
@@ -397,6 +402,8 @@ pub fn soak(mut cooldown: i32, mut last: f32, amount: f32) -> Option<(f32, bool)
 
 pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Option<Killer>) -> bool {
     if !m.alive() || amount <= 0.0 { return false }
+    let burns = cause == .Lava || cause == .InFire || cause == .OnFire || cause == .HotFloor
+    if burns && level_in(m.effects, FIRE_RESISTANCE) > 0 { return false }
     let cooldown = m.cooldown
     let last = m.last_hurt
     let .Some((taken, full)) = soak(mut cooldown, mut last, amount) else { return false }
@@ -407,6 +414,9 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
     if armor > 0.0 && !ignores_armor(cause) {
         let share = std.f32.clamp(armor - damage / 2.0, armor * 0.2, 20.0)
         damage = damage * (1.0 - share / 25.0)
+    }
+    if cause != .Void && cause != .Kill {
+        damage = damage * std.num.max(25 - 5 * level_in(m.effects, RESISTANCE), 0).to_f64().to_f32() / 25.0
     }
     m.health = std.f32.max(m.health - damage, 0.0)
     if panics(cause) { m.brain.panic = PANIC_TICKS }
@@ -433,6 +443,37 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
     m.love = 0
     if !m.alive() { w.kill_mob(mut m) }
     true
+}
+
+/// How fast speed and slowness let it walk.
+fn Mob.pace(m: Mob) -> f64 {
+    (1.0 + 0.2 * level_in(m.effects, SPEED).to_f64()) * std.f64.max(1.0 - 0.15 * level_in(m.effects, SLOWNESS).to_f64(), 0.0)
+}
+
+/// Gives a mob an effect that lasts. The undead and spiders ignore some, as vanilla's.
+fn Mob.give(mut m: Mob, new: Effect) {
+    if (m.kind == .Zombie || m.kind == .Skeleton) && (new.id == POISON || new.id == REGENERATION) { return }
+    if m.kind == .Spider && new.id == POISON { return }
+    if add_to(mut m.effects, new) { m.kept = false }
+}
+
+/// One tick of every effect on a mob.
+fn World.tick_mob_effects(mut w: World, mut m: Mob) {
+    if m.effects.is_empty() { return }
+    for id in [REGENERATION, POISON, WITHER] {
+        let .Some(one) = strongest(m.effects, id) else { continue }
+        let clock = if one.duration == -1 { w.pulse.time.to_i64() } else { one.duration.to_i64() }
+        if id == REGENERATION && due(clock, 50, one.amplifier) && m.alive() { m.health = std.f32.min(m.health + 1.0, m.kind.health()) }
+        if id == POISON && due(clock, 25, one.amplifier) && m.health > 1.0 { let _ = m.hurt_by(mut w, .Magic, 1.0, .None) }
+        if id == WITHER && due(clock, 40, one.amplifier) { let _ = m.hurt_by(mut w, .Wither, 1.0, .None) }
+    }
+    let left: Vec<Effect> = []
+    for one in m.effects {
+        let next = one
+        if next.duration > 0 { next.duration -= 1 }
+        if next.duration != 0 { left.push(next) }
+    }
+    m.effects = move left
 }
 
 /// The drops, at the one moment the mob dies. It is not saved from here on.
@@ -559,6 +600,7 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
     let before = (m.x, m.y, m.z)
     if (m.kind == .Zombie || m.kind == .Skeleton) && w.sunburns(m) { m.fire = std.num.max(m.fire, 160) }
     w.weather_mob(mut m)
+    w.tick_mob_effects(mut m)
     if !m.alive() { return true }
     if m.kind == .Creeper {
         m.swell = std.num.max(m.swell + m.swelling, 0)
@@ -665,6 +707,7 @@ fn Mob.appear(m: Mob) -> std.bytes.Bytes {
 /// What of a mob's state others see change: burning, striking, drawing a bow.
 fn Mob.look(m: Mob) -> u8 {
     (if m.fire > 0 { 1 } else { 0 }) | (if m.aggressive { 2 } else { 0 }) | (if m.brain.draw >= 0 { 4 } else { 0 }) | (if m.climbing { 8 } else { 0 }) | (if m.swelling > 0 { 16 } else { 0 })
+        | (if level_in(m.effects, INVISIBILITY) > 0 { 32 } else { 0 }) | (if level_in(m.effects, GLOWING) > 0 { 64 } else { 0 })
 }
 
 fn Mob.state(m: Mob) -> std.bytes.Bytes {
@@ -673,7 +716,7 @@ fn Mob.state(m: Mob) -> std.bytes.Bytes {
     vascular.put_var(mut body, m.entity.to_i32())
     body.push_byte(DATA_FLAGS)
     put_varint(mut body, TYPE_BYTE)
-    body.push_byte(if m.fire > 0 { FLAG_BURNING } else { 0 })
+    body.push_byte((if m.fire > 0 { FLAG_BURNING } else { 0 }) | (if level_in(m.effects, INVISIBILITY) > 0 { FLAG_INVISIBLE } else { 0 }) | (if level_in(m.effects, GLOWING) > 0 { FLAG_GLOWING } else { 0 }))
     body.push_byte(DATA_HEALTH)
     put_varint(mut body, TYPE_FLOAT)
     body.push_u32_be(m.health.to_bits())
@@ -853,6 +896,11 @@ fn Mob.tag(m: Mob) -> marrow.Tag {
         field("Color", .Byte(m.color.to_i8())), field("EggLayTime", .Int(m.egg)),
         field("Age", .Int(m.age)), field("InLove", .Int(m.love)), field("Sheared", .Byte(if m.sheared { 1 } else { 0 })),
     ]
+    if !m.effects.is_empty() {
+        let list: Vec<marrow.Tag> = []
+        for one in m.effects { list.push(effect_tag(one)) }
+        fields.push(field("active_effects", .List(list)))
+    }
     .Compound(fields)
 }
 
@@ -870,6 +918,11 @@ fn World.fill_mob(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) {
     }
     for f in fields {
         if f.name == "Health" && f.tag is .Float(n) && n.is_finite() && n > 0.0 { m.health = std.f32.min(n, kind.health()) }
+        if f.name == "active_effects" && f.tag is .List(saved) {
+            for one in saved {
+                if one is .Compound(of) { if saved_effect(of) is .Some(found) { m.give(found) } }
+            }
+        }
         if f.name == "Fire" && f.tag is .Int(n) { m.fire = std.num.clamp(n, 0, 32000) }
         if f.name == "fall_distance" && f.tag is .Double(n) && n.is_finite() { m.fall = std.num.clamp(n, 0.0, 100000.0) }
         if f.name == "OnGround" && f.tag is .Byte(n) { m.ground = n != 0 }
