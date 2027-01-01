@@ -90,6 +90,8 @@ pub struct Brain {
     next: u64,
     /// Where the path leads, and how fast to take it.
     goal: (i32, i32, i32),
+    /// Where a spider keeps heading once its path ends.
+    climb_to: Option<(i32, i32, i32)>,
     pace: f64,
     /// The move control: 0 waits, 1 walks to `wanted`, 2 jumps.
     moving: u8,
@@ -153,7 +155,7 @@ pub fn Brain.new(kind: Kind) -> Brain {
     }
     Brain {
         hurt_by: -1, hurt_at: 0, answered: 0, target: -1, unseen: 0, memory: 0, asked: -20, path_wait: 0, hit_wait: 0,
-        pathed: (0.0, 0.0, 0.0), raised: 0, seen: 0, strafed: -1, strafe_back: false, strafe_right: false, draw: -1, draw_wait: -1, strafe: (0.0, 0.0), panic: 0, calm: 0, rules, running: 0, ticks: 0, path: [], next: 0, goal: (0, 0, 0), pace: 0.0, moving: 0, wanted: (0.0, 0.0, 0.0), jump: false,
+        pathed: (0.0, 0.0, 0.0), raised: 0, seen: 0, strafed: -1, strafe_back: false, strafe_right: false, draw: -1, draw_wait: -1, strafe: (0.0, 0.0), panic: 0, calm: 0, rules, running: 0, ticks: 0, path: [], next: 0, goal: (0, 0, 0), climb_to: .None, pace: 0.0, moving: 0, wanted: (0.0, 0.0, 0.0), jump: false,
         jump_delay: 0, look: (0.0, 0.0, 0.0), look_ticks: 0, watched: -1, look_time: 0, around: (0.0, 0.0), stuck_ticks: 0,
         stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0, mate: -1, court: 0, parent: -1, parent_wait: 0, eating: 0,
     }
@@ -210,6 +212,7 @@ pub fn World.walk_to(w: World, mut m: Mob, target: (i32, i32, i32), pace: f64) -
     m.brain.path = move path
     m.brain.next = 0
     m.brain.goal = target
+    m.brain.climb_to = if m.kind == .Spider { .Some(target) } else { .None }
     m.brain.stuck_ticks = 0
     m.brain.stuck_at = (m.x, m.y, m.z)
     m.brain.node_ticks = 0
@@ -388,12 +391,7 @@ fn World.attack_tick(mut w: World, mut m: Mob, players: Vec<Prey>) {
         m.brain.path_wait = 4 + w.herd.below(7).to_i64().to_i32()
         let far = distance_to(m, p.x, p.y, p.z)
         if far > 32.0 { m.brain.path_wait += 10 } else if far > 16.0 { m.brain.path_wait += 5 }
-        if !w.walk_to(mut m, block_of(p), 1.0) { m.brain.path_wait += 15 }
-    }
-    // A spider with no path left heads straight at its target, up whatever is in the way.
-    if m.kind == .Spider && !m.brain.walking() && !in_melee(m, p) {
-        m.brain.wanted = (p.x, p.y, p.z)
-        m.brain.moving = 1
+        if !w.walk_to(mut m, block_of(p), 1.0) && m.kind != .Spider { m.brain.path_wait += 15 }
     }
     m.brain.hit_wait = std.num.max(m.brain.hit_wait - 1, 0)
     if m.brain.hit_wait == 0 && m.kind != .Creeper && in_melee(m, p) && w.sees_player(m, p) {
@@ -725,10 +723,26 @@ fn World.select(mut w: World, mut m: Mob, players: Vec<Prey>) {
     }
 }
 
+fn by_middle(m: Mob, x: i32, y: i32, z: i32) -> bool {
+    distance_to(m, x.to_f64() + 0.5, y.to_f64() + 0.5, z.to_f64() + 0.5) < std.num.max(m.width, 1.0)
+}
+
+/// Vanilla's `WallClimberNavigation.tick`: a spider with no path left heads straight there, up
+/// whatever is in the way, until it is by the place or right above it.
+fn climb_on(mut m: Mob) {
+    let .Some((x, y, z)) = m.brain.climb_to else { return }
+    if by_middle(m, x, y, z) || (m.y > y.to_f64() && by_middle(m, x, m.y.floor().to_i32(), z)) {
+        m.brain.climb_to = .None
+        return
+    }
+    m.brain.wanted = (x.to_f64(), y.to_f64(), z.to_f64())
+    if m.brain.moving != 2 { m.brain.moving = 1 }
+}
+
 /// Vanilla's `PathNavigation.tick`: passes the nodes reached and points the move control at
 /// the next one.
 fn World.follow(w: World, mut m: Mob) {
-    if !m.brain.walking() { return }
+    if !m.brain.walking() { return climb_on(mut m) }
     m.brain.stuck_ticks += 1
     let node = m.brain.path[m.brain.next]
     let grounded = m.ground || w.fluid(m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32()) != 0
@@ -736,7 +750,7 @@ fn World.follow(w: World, mut m: Mob) {
         let most = if m.width > 0.75 { m.width / 2.0 } else { 0.75 - m.width / 2.0 }
         let near = std.f64.abs(m.x - (node.0.to_f64() + 0.5)) < most && std.f64.abs(m.z - (node.2.to_f64() + 0.5)) < most
             && std.f64.abs(m.y - node.1.to_f64()) < 1.0
-        if near || w.past(m, node) {
+        if near || w.past(m, node) || perched(m, node) {
             m.brain.next += 1
             m.brain.node_ticks = 0
             m.brain.node_limit = 0.0
@@ -764,8 +778,16 @@ fn World.follow(w: World, mut m: Mob) {
         return
     }
     let y = if (w.block(to.0, to.1 - 1, to.2) ?? 0) == 0 { to.1.to_f64() } else { w.floor_level(to.0, to.1, to.2) }
-    m.brain.wanted = (to.0.to_f64() + 0.5, y, to.2.to_f64() + 0.5)
+    let middle = wide(m).to_f64() * 0.5
+    m.brain.wanted = (to.0.to_f64() + middle, y, to.2.to_f64() + middle)
     if m.brain.moving != 2 { m.brain.moving = 1 }
+}
+
+/// Whether a wide mob rests on an edge right above the node, where it would only circle.
+fn perched(m: Mob, node: (i32, i32, i32)) -> bool {
+    let middle = wide(m).to_f64() * 0.5
+    wide(m) > 1 && m.y > node.1.to_f64() && m.y - node.1.to_f64() < 1.5
+        && std.f64.abs(m.x - node.0.to_f64() - middle) < 0.3 && std.f64.abs(m.z - node.2.to_f64() - middle) < 0.3
 }
 
 /// Whether the mob may turn for the node after this one already.
