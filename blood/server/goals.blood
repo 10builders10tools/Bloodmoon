@@ -14,7 +14,7 @@ const HEAD_MOST: f32 = 75.0
 const STUCK_EVERY: i32 = 100
 
 @derive(Copy, Eq)
-pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Leap, Swell, Stroll, LookAtPlayer, LookAround, Breed, FollowParent, EatGrass, Freeze, Lob, Avoid, Raid }
+pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Leap, Swell, Stroll, LookAtPlayer, LookAround, Breed, FollowParent, EatGrass, Freeze, Lob, Avoid, Raid, Sit, Follow }
 
 @derive(Copy)
 struct Rule {
@@ -36,6 +36,7 @@ pub struct Prey {
     attackable: bool,
     /// A hit no harder than this comes to nothing for now.
     safe: f32 = 0.0,
+    uuid: [u8; 16] = [0; 16],
     /// Bit k: what they hold in a hand draws kind k.
     tempts: u8,
     /// Where they look, and whether what they wear on the head hides that from endermen.
@@ -136,6 +137,9 @@ pub struct Brain {
     heading: f32,
     turn_wait: i32,
     hop_wait: i32,
+    /// The player it last hurt, and when: their wolves go for it.
+    bit: i64,
+    bit_at: i64,
     /// A rabbit: mid-hop, the carrots it is after and how long until it wants more.
     airborne: bool,
     crop: (i32, i32, i32),
@@ -165,6 +169,14 @@ pub fn Brain.new(kind: Kind) -> Brain {
             Rule { priority: 2, flags: MOVE_FLAG | LOOK_FLAG, goal: .Breed }, Rule { priority: 3, flags: MOVE_FLAG | LOOK_FLAG, goal: .Tempt },
             Rule { priority: 4, flags: MOVE_FLAG, goal: .Avoid }, Rule { priority: 5, flags: MOVE_FLAG | LOOK_FLAG, goal: .Raid },
             Rule { priority: 6, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 11, flags: LOOK_FLAG, goal: .LookAtPlayer },
+        ]
+    } else if kind == .Wolf {
+        [
+            Rule { priority: 1, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 1, flags: MOVE_FLAG, goal: .Panic },
+            Rule { priority: 2, flags: JUMP_FLAG | MOVE_FLAG, goal: .Sit }, Rule { priority: 4, flags: JUMP_FLAG | MOVE_FLAG, goal: .Leap },
+            Rule { priority: 5, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 6, flags: MOVE_FLAG | LOOK_FLAG, goal: .Follow },
+            Rule { priority: 7, flags: MOVE_FLAG | LOOK_FLAG, goal: .Breed }, Rule { priority: 8, flags: MOVE_FLAG, goal: .Stroll },
+            Rule { priority: 10, flags: LOOK_FLAG, goal: .LookAtPlayer }, Rule { priority: 10, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
         ]
     } else if kind == .Zombie {
         [
@@ -217,7 +229,7 @@ pub fn Brain.new(kind: Kind) -> Brain {
         hurt_by: -1, hurt_at: 0, answered: 0, target: -1, unseen: 0, memory: 0, asked: -20, path_wait: 0, hit_wait: 0,
         pathed: (0.0, 0.0, 0.0), raised: 0, seen: 0, strafed: -1, strafe_back: false, strafe_right: false, draw: -1, draw_wait: -1, strafe: (0.0, 0.0), panic: 0, calm: 0, rules, running: 0, ticks: 0, path: [], next: 0, goal: (0, 0, 0), climb_to: .None, pace: 0.0, moving: 0, wanted: (0.0, 0.0, 0.0), jump: false,
         jump_delay: 0, look: (0.0, 0.0, 0.0), look_ticks: 0, watched: -1, look_time: 0, around: (0.0, 0.0), stuck_ticks: 0,
-        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0, mate: -1, court: 0, parent: -1, parent_wait: 0, eating: 0, starer: -1, stare_wait: 0, follow_wait: 0, angry_since: 0, heading: 0.0, turn_wait: 0, hop_wait: 0, drink_left: 0, throw_wait: -1, airborne: false, crop: (0, 0, 0), raid_wait: 0, raid_ticks: 0, full: 0, air: 300, swim: (0.0, 0.0, 0.0), swim_speed: 0.0, tentacle: 0.0, tentacle_speed: 0.0, leader: -1, school: 1, school_wait: 100,
+        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0, mate: -1, court: 0, parent: -1, parent_wait: 0, eating: 0, starer: -1, stare_wait: 0, follow_wait: 0, angry_since: 0, heading: 0.0, turn_wait: 0, hop_wait: 0, drink_left: 0, throw_wait: -1, bit: -1, bit_at: 0, airborne: false, crop: (0, 0, 0), raid_wait: 0, raid_ticks: 0, full: 0, air: 300, swim: (0.0, 0.0, 0.0), swim_speed: 0.0, tentacle: 0.0, tentacle_speed: 0.0, leader: -1, school: 1, school_wait: 100,
     }
 }
 
@@ -240,7 +252,7 @@ fn Brain.look_at(mut b: Brain, x: f64, y: f64, z: f64) {
 
 fn follow_range(kind: Kind) -> f32 { if kind == .Zombie { 35.0 } else if kind == .Enderman { 64.0 } else { 16.0 } }
 
-fn range_of(kind: Kind) -> f64 { if kind == .Rabbit { 10.0 } else if kind.monster() { 8.0 } else { 6.0 } }
+fn range_of(kind: Kind) -> f64 { if kind == .Rabbit { 10.0 } else if kind == .Wolf { 8.0 } else if kind.monster() { 8.0 } else { 6.0 } }
 
 fn player_in(players: Vec<Prey>, entity: i64) -> Option<Prey> {
     for p in players { if p.entity == entity { return .Some(p) } }
@@ -331,7 +343,7 @@ const SEEN_MEMORY: i32 = 30
 const HURT_MEMORY: i32 = 150
 
 /// How fast each animal flees and follows food, and how near it comes.
-fn panic_pace(kind: Kind) -> f64 { if kind == .Rabbit { 2.2 } else if kind == .Cow { 2.0 } else if kind == .Chicken { 1.4 } else { 1.25 } }
+fn panic_pace(kind: Kind) -> f64 { if kind == .Rabbit { 2.2 } else if kind == .Wolf { 1.5 } else if kind == .Cow { 2.0 } else if kind == .Chicken { 1.4 } else { 1.25 } }
 
 fn tempt_pace(kind: Kind) -> f64 { if kind == .Pig { 1.2 } else if kind == .Cow { 1.25 } else if kind == .Sheep { 1.1 } else { 1.0 } }
 
@@ -354,8 +366,15 @@ pub fn tempting(data: bloodmoon_data.Data, menus: inventory.Items, main: invento
     bits
 }
 
+fn World.bitten(mut w: World, mob: i64, victim: i64) {
+    let .Some(m) = w.herd.mobs.remove(mob) else { return }
+    m.brain.bit = victim
+    m.brain.bit_at = m.brain.ticks
+    w.herd.mobs.insert(mob, move m)
+}
+
 fn tempt_bit(kind: Kind) -> u8 {
-    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0, .Squid => 0, .Cod => 0, .Salmon => 0, .Rabbit => 16 }
+    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0, .Squid => 0, .Cod => 0, .Salmon => 0, .Rabbit => 16, .Wolf => 0 }
 }
 
 /// The nearest player in range holding what draws this mob.
@@ -461,7 +480,11 @@ fn World.attack_tick(mut w: World, mut m: Mob, players: Vec<Prey>) {
         let body = std.bytes.Bytes.new()
         vascular.Animate { entity_id: m.entity.to_i32(), action: 0 }.encode_out_play_animate(mut body)
         m.news.push(move body)
+        if w.herd.mobs.get_view(p.entity) is .Some(_) {
+            w.wolf_bite(m, p.entity)
+        } else {
         w.bites.push(Bite { mob: m.entity, name: "entity.minecraft.${m.kind.name()}", target: p.entity, damage: m.attack(), x: m.x, z: m.z, arrow: false, punch: 0, flame: false, tip: inventory.Stack.empty() })
+        }
     }
     m.brain.raised += 1
     m.aggressive = m.brain.raised >= 5 && m.brain.hit_wait < ATTACK_EVERY / 2
@@ -549,7 +572,7 @@ fn give_up(mut m: Mob, goal: Goal) {
         m.brain.throw_wait = -1
         m.brain.stop()
     }
-    if goal == .Stroll || goal == .Attack || goal == .Panic || goal == .Tempt || goal == .FleeSun || goal == .Bow || goal == .Breed || goal == .Avoid || goal == .Raid { m.brain.stop() }
+    if goal == .Stroll || goal == .Attack || goal == .Panic || goal == .Tempt || goal == .FleeSun || goal == .Bow || goal == .Breed || goal == .Avoid || goal == .Raid || goal == .Follow { m.brain.stop() }
     // vanilla lets a spider circle where its prey was
     if goal == .Attack { m.brain.climb_to = .None }
     if goal == .Breed { m.brain.court = 0 }
@@ -639,6 +662,8 @@ fn World.can_start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) -> 
         .EatGrass => w.want_grass(m),
         .Avoid => w.want_flight(mut m, players),
         .Raid => w.want_carrots(mut m),
+        .Sit => m.sitting && m.ground && !w.swimming(m),
+        .Follow => trails(m, players, FOLLOW_FROM),
     }
 }
 
@@ -654,6 +679,8 @@ fn World.start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
             let _ = w.walk_to(mut m, to, 2.2)
         }
         .Raid => {}
+        .Sit => m.brain.stop(),
+        .Follow => m.brain.path_wait = 0,
         .Attack => {
             m.brain.path_wait = 0
             m.brain.hit_wait = 0
@@ -724,6 +751,8 @@ fn keeps_on(m: Mob, goal: Goal, players: Vec<Prey>, swimming: bool) -> bool {
         .EatGrass => false,
         .Avoid => m.brain.walking(),
         .Raid => false,
+        .Sit => m.sitting,
+        .Follow => trails(m, players, FOLLOW_TO) && (m.brain.walking() || trails(m, players, TELEPORT_FROM)),
     }
 }
 
@@ -735,6 +764,8 @@ fn World.pursue(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
         .EatGrass => w.graze(mut m),
         .Avoid => {}
         .Raid => w.raid(mut m),
+        .Sit => {}
+        .Follow => w.heel(mut m, players),
         .Attack => w.attack_tick(mut m, players),
         .Panic => {}
         .Tempt => {

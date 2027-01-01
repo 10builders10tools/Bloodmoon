@@ -40,6 +40,7 @@ pub struct BiomeSpawns {
     river: bool = false,
     white_rabbits: bool = false,
     gold_rabbits: bool = false,
+    wolf: u8 = 3,
     /// Chance of one more group of animals in a new chunk.
     at_start: f64,
     /// In the tag for slimes above ground.
@@ -116,7 +117,7 @@ pub fn load_spawns(assets: str, biomes: Map<str, u64>) -> Map<u64, BiomeSpawns> 
         out.insert(biomes.lookup(name.clone()) ?? 0, BiomeSpawns {
             monsters, creatures, water, ambient, at_start, surface_slimes: slimy.contains(biomes.lookup(name.clone()) ?? 0),
             river: rivers.contains(biomes.lookup(name.clone()) ?? 0),
-            white_rabbits: white.contains(biomes.lookup(name.clone()) ?? 0), gold_rabbits: gold.contains(biomes.lookup(name.clone()) ?? 0),
+            white_rabbits: white.contains(biomes.lookup(name.clone()) ?? 0), gold_rabbits: gold.contains(biomes.lookup(name.clone()) ?? 0), wolf: wolf_variant(name),
         })
     }
     out
@@ -180,7 +181,7 @@ fn World.may_stand(mut w: World, kind: Kind, x: i32, y: i32, z: i32) -> bool {
     let ground = w.data.states[below.to_u64()].block.to_u64()
     let sky = w.light.light(solar.SKY, x, y, z) ?? 15
     let block = w.light.light(solar.BLOCK, x, y, z) ?? 0
-    if !kind.monster() { return std.num.max(sky, block) > 8 && tagged(w.data, "block", if kind == .Rabbit { "minecraft:rabbits_spawnable_on" } else { "minecraft:animals_spawnable_on" }, ground) }
+    if !kind.monster() { return std.num.max(sky, block) > 8 && tagged(w.data, "block", if kind == .Rabbit { "minecraft:rabbits_spawnable_on" } else if kind == .Wolf { "minecraft:wolves_spawnable_on" } else { "minecraft:animals_spawnable_on" }, ground) }
     w.data.blocks[ground].name != "bedrock" && w.data.blocks[ground].name != "magma_block" && w.dark_enough(x, y, z)
 }
 
@@ -294,10 +295,10 @@ fn World.spawn_pack(mut w: World, category: u64, at: (i64, i64), players: Vec<Pr
             let .Some(kind) = found.kind else { break }
             if !w.may_stand(kind, x, y, z) { continue }
             let .Some(id) = w.appear_at(kind, cx, y.to_f64(), cz, players) else { continue }
-            if kind == .Rabbit { group = .Some(w.group_rabbit(id, group)) }
+            if kind == .Rabbit || kind == .Wolf { group = .Some(w.group_variant(id, group)) }
             made += 1
             // vanilla's `getMaxSpawnClusterSize`
-            if made >= (if kind == .Cod { 8u64 } else if kind == .Salmon { 5 } else { CLUSTER }) { return made }
+            if made >= (if kind == .Cod { 8u64 } else if kind == .Salmon { 5 } else if kind == .Wolf { 8 } else { CLUSTER }) { return made }
         }
     }
     made
@@ -400,7 +401,7 @@ fn World.settle_animals(mut w: World, at: (i64, i64)) {
                 let fz = std.f64.clamp(z.to_f64(), zo.to_f64() + width, zo.to_f64() + 16.0 - width)
                 if w.may_stand(kind, fx.floor().to_i32(), y, fz.floor().to_i32()) {
                     let .Some(id) = w.appear_at(kind, fx, y.to_f64(), fz, []) else { continue }
-                    if kind == .Rabbit { group = .Some(w.group_rabbit(id, group)) }
+                    if kind == .Rabbit || kind == .Wolf { group = .Some(w.group_variant(id, group)) }
                     success = true
                 }
                 x += w.herd.offset(5)

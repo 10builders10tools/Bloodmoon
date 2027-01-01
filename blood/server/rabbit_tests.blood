@@ -60,8 +60,8 @@ test "the others of a rabbit group take the first one's kind, and are young" {
         let w = survival_world()?
         let first = w.spawn_mob(.Rabbit, 0.5, 0.0, 0.5) ?? -1
         let next = w.spawn_mob(.Rabbit, 2.5, 0.0, 0.5) ?? -1
-        let kind = w.group_rabbit(first, .None)
-        assert w.group_rabbit(next, .Some(2)) == 2
+        let kind = w.group_variant(first, .None)
+        assert w.group_variant(next, .Some(2)) == 2
         assert w.herd.mobs.get_view(first) is .Some(a) && a.color == kind && a.age == 0
         assert w.herd.mobs.get_view(next) is .Some(b) && b.color == 2 && b.age == BABY_AGE && b.width < 0.3
     }

@@ -1,0 +1,70 @@
+namespace server
+
+fn lupus(mut w: World, x: f64, z: f64) -> Mob fails { Bad } {
+    let id = w.spawn_mob(.Wolf, x, 0.0, z) ?? -1
+    let .Some(m) = w.herd.mobs.remove(id) else { fail Bad { why: "no wolf" } }
+    m
+}
+
+fn owner_at(x: f64) -> Prey {
+    let uuid: [u8; 16] = [7; 16]
+    Prey { entity: 1, x, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true, tempts: 0, guard: .None, uuid }
+}
+
+fn tame(mut m: Mob) {
+    m.tame = true
+    m.owner = [7; 16]
+    m.health = TAME_HEALTH
+}
+
+test "a tamed wolf keeps owner, sitting, collar, health and anger through a save" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = lupus(mut w, 0.5, 0.5)?
+        tame(mut m)
+        m.sitting = true
+        m.collar = 3
+        m.anger = 500
+        m.health = 33.0
+        let .Compound(fields) = m.tag(w.names) else { fail Bad { why: "no tag" } }
+        w.fill_mob((0, 0), fields)
+        let ids: Vec<i64> = []
+        for id in w.herd.mobs.keys_view() { ids.push(id) }
+        assert ids.len() == 1
+        let .Some(back) = w.herd.mobs.remove(ids[0]) else { fail Bad { why: "not back" } }
+        let owner: [u8; 16] = [7; 16]
+        assert back.tame && back.owner == owner && back.sitting && back.collar == 3 && back.anger == 500 && back.health == 33.0
+    }
+}
+
+test "a tamed wolf goes to an owner far off, and stays when told to sit" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = lupus(mut w, 0.5, 0.5)?
+        tame(mut m)
+        let far: Vec<Prey> = [owner_at(14.5)]
+        m.order_sit(true)
+        assert !trails(m, far, FOLLOW_FROM)
+        m.order_sit(false)
+        assert trails(m, far, FOLLOW_FROM)
+        for _ in 0..20 { if m.x < 8.0 { w.heel(mut m, far) } }
+        let off = std.f64.abs(m.x - 14.5)
+        assert off <= 3.1 && m.y == 0.0
+    }
+}
+
+test "a tamed wolf fights what struck its owner, but no creeper" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = lupus(mut w, 0.5, 0.5)?
+        tame(mut m)
+        let creeper = w.spawn_mob(.Creeper, 2.5, 0.0, 0.5) ?? -1
+        let zombie = w.spawn_mob(.Zombie, 4.5, 0.0, 0.5) ?? -1
+        w.bitten(creeper, 1)
+        w.bitten(zombie, 1)
+        let seen = w.wolf_senses(mut m, [owner_at(1.5)])
+        assert m.brain.target == zombie && seen.len() == 2 && m.anger >= ANGER_TICKS
+        w.wolf_bite(m, zombie)
+        assert w.herd.mobs.get_view(zombie) is .Some(z) && z.health < 20.0 && z.credit > 0
+    }
+}

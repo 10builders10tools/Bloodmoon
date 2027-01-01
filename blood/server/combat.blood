@@ -372,6 +372,7 @@ pub fn maul(mut clients: Map<i32, Client>, mut w: World) {
         let cause: Cause = if bite.arrow { .Arrow } else { .Mob }
         let hurt = !shield(mut victim.conn, mut w, bite.x, bite.z, bite.damage) && hurt_by(mut victim.conn, mut w, cause, bite.damage, .Some(move by))
         if hurt {
+            w.bitten(bite.mob, bite.target)
             let back = thorns(mut victim.conn, mut w)
             if back > 0.0 { prick(mut clients, mut w, victim.conn, bite.mob, back) }
         }

@@ -47,7 +47,7 @@ pub struct Egg {
 
 /// Width, height and eye height of the young.
 fn baby_size(kind: Kind) -> (f64, f64, f64) {
-    if kind == .Squid { (0.25, 0.5, 0.37) } else if kind == .Rabbit { (0.24, 0.4, 0.39) } else if kind == .Pig { (0.45, 0.45, 0.40625) } else if kind == .Cow { (0.45, 0.7, 0.665) } else if kind == .Sheep { (0.45, 0.65, 0.65625) } else { (0.3, 0.4, 0.28125) }
+    if kind == .Squid { (0.25, 0.5, 0.37) } else if kind == .Rabbit { (0.24, 0.4, 0.39) } else if kind == .Wolf { (0.3, 0.425, 0.34375) } else if kind == .Pig { (0.45, 0.45, 0.40625) } else if kind == .Cow { (0.45, 0.7, 0.665) } else if kind == .Sheep { (0.45, 0.65, 0.65625) } else { (0.3, 0.4, 0.28125) }
 }
 
 /// The size that goes with the age.
@@ -104,6 +104,7 @@ pub fn interact(mut c: Conn, mut w: World, target: i32, hand: i32) {
 
 /// `false` when the held item does nothing for this mob.
 fn World.tend(mut w: World, mut c: Conn, mut m: Mob, hand: i32) -> bool {
+    if m.kind == .Wolf && w.tend_wolf(mut c, mut m, hand) is .Some(done) { return done }
     let held = c.bag.held(hand)
     if held.is_empty() || !m.kind.animal() { return false }
     let item = held.item
@@ -205,6 +206,8 @@ fn World.want_mate(w: World, mut m: Mob) -> bool {
     for id in w.herd.mobs.keys_view() {
         let .Some(o) = w.herd.mobs.get_view(id) else { continue }
         if o.kind != m.kind || !o.alive() || o.love == 0 || o.brain.panic > 0 { continue }
+        // only tamed wolves breed, and not one that sits
+        if m.kind == .Wolf && (!m.tame || !o.tame || o.sitting || o.entity == m.entity) { continue }
         let reach = PARTNER_RANGE + m.width
         if std.f64.abs(o.x - m.x) > reach || std.f64.abs(o.y - m.y) > reach || std.f64.abs(o.z - m.z) > reach { continue }
         let d = distance_to(m, o.x, o.y, o.z)
@@ -290,6 +293,12 @@ fn World.breed(mut w: World, mut m: Mob) {
             baby.age = BABY_AGE
             // one young rabbit in twenty goes by the land instead of a parent
             if m.kind != .Rabbit || w.herd.below(20) != 0 { baby.color = color }
+            if m.kind == .Wolf {
+                baby.tame = m.tame
+                baby.owner = m.owner
+                baby.collar = w.mixed(m.collar, o.collar)
+                baby.health = baby.max_health()
+            }
             w.fit(mut baby)
             w.herd.mobs.insert(id, move baby)
         }
