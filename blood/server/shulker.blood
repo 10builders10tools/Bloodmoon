@@ -24,6 +24,18 @@ fn World.drop_shulker(mut w: World, at: (i32, i32, i32), state: u16, stacks: Vec
     w.unboxed.push(at)
 }
 
+/// What was in a box that burnt or blew up as an item: it stays behind, as with vanilla's
+/// `onContainerDestroyed`.
+fn World.spill_destroyed(mut w: World, item: inventory.Stack, at: (f64, f64, f64)) {
+    if item.is_empty() || !w.is_shulker_item(item.item) { return }
+    for c in item.patch {
+        if c.name != CONTAINER || c.removed { continue }
+        for s in w.items.unpack(c.data, SHULKER_SLOTS) {
+            if !s.is_empty() { w.drop(s.dup(), at, (0.0, 0.2, 0.0), PICKUP_DELAY) }
+        }
+    }
+}
+
 /// Gives a newly placed box what its item carried.
 fn World.fill_shulker(mut w: World, at: (i32, i32, i32), item: inventory.Stack) {
     if w.opens(at) != .Shulker { return }

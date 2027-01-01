@@ -1136,6 +1136,11 @@ pub fn destroy(mut c: Conn, mut w: World, at: (i32, i32, i32)) {
         w.drop_loot(at, state, tool)
         w.mined_experience(at, block.to_u64(), tool)
     }
+    // breaking unstable TNT lights it
+    if survival && w.data.blocks[block.to_u64()].name == "tnt" && property(w.data, state, "unstable") == "true" {
+        w.prime(at, TNT_FUSE)
+        w.claim_tnt(w.ground.tnt.len() - 1)
+    }
     // The other half of a door or plant drops only when the tool was right.
     let half = !property(w.data, state, "half").is_empty() || !property(w.data, state, "part").is_empty()
     if half && !(survival && right) { w.withheld = .Some(block) }

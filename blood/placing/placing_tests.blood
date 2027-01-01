@@ -222,6 +222,12 @@ test "things that hang on walls, floors and ceilings" {
         down.block = k.block("observer")
         assert k.click(down) == 1 && k.prop(16, 0, 0, "facing") == "down"
         assert k.stand("hopper", 17, 0, 0.0) == 1 && k.prop(17, 0, 0, "facing") == "down"
+        // a crafter's front faces the player, its top the way they look when the front is up
+        assert k.stand("crafter", 18, 0, 0.0) == 1 && k.prop(18, 0, 0, "orientation") == "north_up"
+        assert k.stand("crafter", 19, 0, 90.0) == 1 && k.prop(19, 0, 0, "orientation") == "east_up"
+        down.x = 20
+        down.block = k.block("crafter")
+        assert k.click(down) == 1 && k.prop(20, 0, 0, "orientation") == "up_south"
     }
 }
 

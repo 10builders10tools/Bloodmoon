@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.22"
+pub const VERSION: str = "0.0.24"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.

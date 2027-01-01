@@ -128,7 +128,9 @@ fn World.shove_by(w: World, m: pulse.Moving, mut riders: Vec<Ride>) {
             // a base taking its head back lets out what got inside it
             if m.source && !m.extending {
                 let top: [f64; 3] = [cell[0] + 1.0, cell[1] + 1.0, cell[2] + 1.0]
-                if overlaps(r, cell, top) {
+                // not one that sticks out of the far side
+                let within = if forward > 0.0 { r.low[axis] > cell[axis] - 0.01 } else { r.high[axis] < top[axis] + 0.01 }
+                if within && overlaps(r, cell, top) {
                     let out = if forward > 0.0 { top[axis] - r.low[axis] } else { r.high[axis] - cell[axis] }
                     w.shift(mut r, axis, forward * (std.num.min(out, step) + SHOVE_EXTRA))
                 }

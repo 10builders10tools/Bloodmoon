@@ -176,6 +176,7 @@ struct Search {
     open: Vec<u32>,
     kind: Kind,
     /// Blocks the mob is high.
+    wide: i32,
     tall: i32,
     width: f64,
     height: f64,
@@ -204,7 +205,11 @@ fn World.mob_path(w: World, mut s: Search, x: i32, y: i32, z: i32) -> u8 {
     let worst = here
     if s.tall > 1 {
         let found: Vec<u8> = [here]
-        for dy in 1i32..s.tall { found.push(w.path_at(x, y + dy, z)) }
+        for dx in 0i32..s.wide {
+            for dz in 0i32..s.wide {
+                for dy in 0i32..s.tall { if dx + dy + dz > 0 { found.push(w.path_at(x + dx, y + dy, z + dz)) } }
+            }
+        }
         let fence = false
         for t in found { fence = fence || t == FENCE }
         let banned: Option<u8> = .None
@@ -224,7 +229,7 @@ fn World.mob_path(w: World, mut s: Search, x: i32, y: i32, z: i32) -> u8 {
             worst = FENCE
         } else if banned is .Some(t) {
             worst = t
-        } else if here == OPEN && worst != OPEN && high == 0.0 {
+        } else if s.wide == 1 && here == OPEN && worst != OPEN && high == 0.0 {
             worst = OPEN
         }
     }
@@ -379,11 +384,19 @@ fn World.start_height(w: World, m: Mob) -> i32 {
     y
 }
 
+/// How many blocks across the mob counts as when it looks for a way.
+pub fn wide(m: Mob) -> i32 { (m.width + 1.0).floor().to_i32() }
+
+fn World.starts_at(w: World, mut s: Search, x: i32, y: i32, z: i32) -> bool {
+    let path = w.mob_path(mut s, x, y, z)
+    path != OPEN && malus(s.kind, path) >= 0.0
+}
+
 /// The blocks to walk through to get within `within` steps of the target, or as near as the search
 /// got. Empty when there is no way at all.
 pub fn World.find_path(w: World, m: Mob, target: (i32, i32, i32), within: i32, range: f32) -> Vec<(i32, i32, i32)> {
     let s = Search {
-        nodes: [], at: Map.new(), types: Map.new(), open: [], kind: m.kind, tall: (m.height + 1.0).floor().to_i32(), width: m.width,
+        nodes: [], at: Map.new(), types: Map.new(), open: [], kind: m.kind, wide: wide(m), tall: (m.height + 1.0).floor().to_i32(), width: m.width,
         height: m.height,
     }
     // A target in the air means the ground below it, one in a block the space above.
@@ -396,6 +409,18 @@ pub fn World.find_path(w: World, m: Mob, target: (i32, i32, i32), within: i32, r
         while ty < MIN_Y + 384 && w.raw_path(tx, ty, tz) == BLOCKED { ty += 1 }
     }
     let (sx, sy, sz) = (m.x.floor().to_i32(), w.start_height(m), m.z.floor().to_i32())
+    // One that hangs over an edge starts from a corner that stands on something.
+    if !w.starts_at(mut s, sx, sy, sz) {
+        let half = m.width / 2.0
+        for (dx, dz) in [(-half, -half), (-half, half), (half, -half), (half, half)] {
+            let (x, z) = ((m.x + dx).floor().to_i32(), (m.z + dz).floor().to_i32())
+            if w.starts_at(mut s, x, sy, z) {
+                sx = x
+                sz = z
+                break
+            }
+        }
+    }
     let start = s.node(sx, sy, sz)
     let first = w.mob_path(mut s, sx, sy, sz)
     s.nodes[start.to_u64()].path = first

@@ -5,6 +5,7 @@ const ORB_ID: str = "minecraft:experience_orb"
 /// The value in an orb's data.
 const DATA_ORB_VALUE: u8 = 8
 const ORB_SIZE: f64 = 0.5
+const ORB_HEALTH: i32 = 5
 const ORB_GRAVITY: f64 = 0.03
 const ORB_LIFETIME: i32 = 6000
 /// How near a player draws an orb.
@@ -32,6 +33,10 @@ pub struct Orb {
     value: i32,
     /// How many orbs of this value are in the one.
     count: i32,
+    /// Blasts wear it down.
+    health: i32,
+    /// A blast moved it since the players last heard.
+    pushed: bool,
     /// On disk as it is now.
     kept: bool,
     told: (f64, f64, f64),
@@ -73,7 +78,7 @@ fn World.add_orb(mut w: World, at: (f64, f64, f64), speed: (f64, f64, f64), valu
     w.ground.next += 1
     w.ground.orbs.push(Orb {
         entity, x: at.0, y: at.1, z: at.2, vx: speed.0, vy: speed.1, vz: speed.2, ground: false, age: 0, value, count,
-        kept: false, told: at, news: [],
+        health: ORB_HEALTH, pushed: false, kept: false, told: at, news: [],
     })
 }
 
@@ -286,7 +291,7 @@ fn orb_tag(one: Orb) -> marrow.Tag {
     let fields: Vec<marrow.Field> = [
         field("id", .Str(ORB_ID)), field("Pos", .List(place)), field("Motion", .List(speed)),
         field("Value", .Short(one.value.to_i64().to_i16())), field("Count", .Int(one.count)),
-        field("Age", .Short(one.age.to_i64().to_i16())), field("Health", .Short(5)),
+        field("Age", .Short(one.age.to_i64().to_i16())), field("Health", .Short(one.health.to_i64().to_i16())),
     ]
     .Compound(fields)
 }
@@ -298,10 +303,12 @@ fn World.fill_orb(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> bo
     if (chunk_of(place.0), chunk_of(place.2)) != at { return true }
     let value: i32 = 0
     let age: i32 = 0
+    let health = ORB_HEALTH
     for f in fields {
         if f.tag is .Short(n) {
             if f.name == "Value" { value = std.num.clamp(n.to_i32(), 0, MAX_ORB_VALUE) }
             if f.name == "Age" { age = std.num.clamp(n.to_i32(), 0, ORB_LIFETIME) }
+            if f.name == "Health" { health = std.num.clamp(n.to_i32(), 1, ORB_HEALTH) }
         }
     }
     if value == 0 { return true }
@@ -309,6 +316,7 @@ fn World.fill_orb(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> bo
     w.add_orb(place, doubles(fields, "Motion") ?? (0.0, 0.0, 0.0), value, count)
     let last = w.ground.orbs.len() - 1
     w.ground.orbs[last].age = age
+    w.ground.orbs[last].health = health
     w.ground.orbs[last].kept = true
     true
 }
