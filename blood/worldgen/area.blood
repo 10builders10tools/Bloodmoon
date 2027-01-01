@@ -292,6 +292,8 @@ pub struct Write {
     pub flows: bool
     /// One of `HOLDS_*`: the block comes with a block entity.
     pub holds: u8 = 0
+    /// Part of a structure: features of the chunks around may not overwrite it.
+    pub built: bool = false
     pub seed: i64 = 0
 }
 
@@ -305,6 +307,8 @@ struct Area {
     writes: Vec<Write> = []
     // Every block a feature set, changed or not.
     sets: u64 = 0
+    // Set while structure pieces are placed.
+    building: bool = false
 }
 
 fn column_top(p: Palette, blocks: Vec<u16>, column: u64, below: i32, bit: u8) -> i32 {
@@ -394,7 +398,7 @@ fn Area.set(mut a: Area, p: Palette, x: i32, y: i32, z: i32, state: u16) {
         return
     }
     a.blocks[at] = state
-    a.writes.push(Write { x, y, z, state, flows: false })
+    a.writes.push(Write { x, y, z, state, flows: false, built: a.building })
     for map in 0..4u64 {
         let bit = 1u8 << map.to_u32().to_u8()
         if (p.heights[state.to_u64()] & bit) != 0 {

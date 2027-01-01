@@ -23,6 +23,7 @@ pub struct Generator {
     tree: worldgen.BiomeTree,
     carvers: worldgen.Carvers,
     features: worldgen.Features,
+    structures: worldgen.Structures,
     /// Registry id of each biome in the tree.
     biome_ids: Vec<u16>,
     /// `KIND_*` bits per block state.
@@ -256,15 +257,27 @@ fn Generator.carve(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
     columns
 }
 
+/// A write's block within its chunk, in the order of `Made.blocks`.
+fn write_cell(w: worldgen.Write) -> u64 {
+    (w.y - MIN_Y).to_u64() * 256 + ((w.z & 15) * 16 + (w.x & 15)).to_u64()
+}
+
 /// The blocks with everything that grew in this chunk and into it from its neighbours.
 fn Generator.finished(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
     // Empty never happens, `build` sees to it. It would stop the server here, before a hole in the land is saved.
     let columns = known.carved.get_cloned(chunk_key(at)) ?? []
+    // The neighbours did not see this chunk's structures, so their features keep off them.
+    let built: Set<u64> = Set.new()
+    if known.writes.get_view(chunk_key(at)) is .Some(own) {
+        for w in own {
+            if w.built { let _ = built.insert(write_cell(w)) }
+        }
+    }
     for dx in -1i64..2 {
         for dz in -1i64..2 {
             let .Some(writes) = known.writes.get_view(chunk_key((at.0 + dx, at.1 + dz))) else { continue }
             for w in writes {
-                if chunk_at(w.x, w.z) != at { continue }
+                if chunk_at(w.x, w.z) != at || ((dx != 0 || dz != 0) && built.contains(write_cell(w))) { continue }
                 let column = ((w.z & 15) * 16 + (w.x & 15)).to_u64()
                 columns[(w.y - MIN_Y).to_u64() + column * HEIGHT] = w.state
             }
@@ -312,7 +325,7 @@ fn held_entities(at: (i64, i64), known: Known, blocks: Vec<u16>) -> Vec<marrow.T
                     i -= 1
                     let w = writes[i]
                     if w.holds == 0 || chunk_at(w.x, w.z) != at { continue }
-                    let cell = (w.y - MIN_Y).to_u64() * 256 + ((w.z & 15) * 16 + (w.x & 15)).to_u64()
+                    let cell = write_cell(w)
                     if blocks[cell] != w.state || !taken.insert(cell) { continue }
                     if held_entity(w) is .Some(tag) { out.push(tag) }
                 }
@@ -410,7 +423,9 @@ fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, save
     let so_far = known
     let writes = std.tasks.par_map(undecorated, { at =>
         // The sizes are always right, which is all it can refuse.
-        g.features.decorate(at.0.to_i32(), at.1.to_i32(), cells(so_far.carved, at), cells(so_far.climates, at)) catch { _ => [] }
+        let (x, z) = (at.0.to_i32(), at.1.to_i32())
+        let pieces = g.structures.pieces_in(g.router, g.tree, x, z)
+        g.features.decorate(x, z, cells(so_far.carved, at), cells(so_far.climates, at), pieces) catch { _ => [] }
     })
     for i in 0..undecorated.len() { known.writes.insert(chunk_key(undecorated[i]), std.mem.take(mut writes[i])) }
     let so_far = known
@@ -515,6 +530,7 @@ pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Ma
         let surface = worldgen.Surface.load(dir, "overworld", blocks, tree.names, seed)?
         let carvers = worldgen.Carvers.load(dir, blocks, tree, seed)?
         let features = worldgen.Features.load(dir, assets, tree, seed)?
+        let structures = worldgen.Structures.load(dir, tree.names, seed)?
         // the world grows its own trees, so it has a second set away from the generator's workers
         let saplings = load_saplings(worldgen.Features.load(dir, assets, tree, seed)?)?
         let ids: Vec<u16> = []
@@ -523,7 +539,7 @@ pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Ma
             let .Some(id) = biomes.lookup(short) else { fail Bad { why: "no biome $name" } }
             ids.push(id.to_u16())
         }
-        let g = Generator { router, surface, tree, carvers, features, biome_ids: ids, kinds: kinds.clone() }
+        let g = Generator { router, surface, tree, carvers, features, structures, biome_ids: ids, kinds: kinds.clone() }
         let items = load_items(assets)?
         let survival = load_survival(assets, game.data, items)?
         let world = World.new(move light, move kinds, move game.data, move items, dir_world.clone())

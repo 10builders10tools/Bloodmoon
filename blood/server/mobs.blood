@@ -483,7 +483,11 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
     let cooldown = m.cooldown
     let last = m.last_hurt
     let unprovoked = by is .None
-    let .Some((taken, full)) = soak(mut cooldown, mut last, amount) else { return false }
+    let .Some((taken, full)) = soak(mut cooldown, mut last, amount) else {
+        // vanilla's enderman tries to leave even when the damage does not land
+        w.startle(mut m, unprovoked)
+        return false
+    }
     m.cooldown = cooldown
     m.last_hurt = last
     // A witch shrugs off most magic.
@@ -525,9 +529,13 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
     if m.tame { m.news.push(m.state()) }
     if m.kind == .Squid && !unprovoked { w.ink(m) }
     if !m.alive() { w.kill_mob(mut m) }
-    // An enderman mostly leaves what hurts it when nobody did.
-    else if m.kind == .Enderman && unprovoked && w.herd.below(10) != 0 { let _ = w.teleport(mut m) }
+    else { w.startle(mut m, unprovoked) }
     true
+}
+
+/// An enderman mostly leaves what hurts it when nobody did.
+fn World.startle(mut w: World, mut m: Mob, unprovoked: bool) {
+    if m.kind == .Enderman && unprovoked && w.herd.below(10) != 0 { let _ = w.teleport(mut m) }
 }
 
 /// How fast speed and slowness let it walk.

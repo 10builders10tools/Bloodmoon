@@ -228,7 +228,7 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
     for i in 0..out.enchantments.len() {
         if treasure.contains(out.enchantments[i]) { out.random_loot.push(i) }
     }
-    out.loot.insert("chests/simple_dungeon", read_file("$datapack/loot_table/chests/simple_dungeon.json")?)
+    for chest in ["chests/simple_dungeon", "chests/abandoned_mineshaft"] { out.loot.insert(chest.clone(), read_file("$datapack/loot_table/$chest.json")?) }
     out.transforms = load_transforms(datapack, data)?
     out.seeds = read_loot("$datapack/loot_table/carve/pumpkin.json")?
     let kinds = json_names("$datapack/damage_type", false)?
