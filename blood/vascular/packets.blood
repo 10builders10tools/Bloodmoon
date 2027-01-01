@@ -561,8 +561,8 @@ pub fn LightData.sample() -> LightData {
 pub struct SpawnInfo {
     dimension_type: i32,
     dimension: str,
-    gamemode: u8,
-    previous_gamemode: i8,
+    gamemode: i32,
+    previous_gamemode: i32,
     flat: bool,
     death: Option<GlobalPos>,
     portal_cooldown: i32,
@@ -572,8 +572,8 @@ pub struct SpawnInfo {
 pub fn SpawnInfo.put(p: SpawnInfo, mut out: std.bytes.Bytes) {
     put_var(mut out, p.dimension_type)
     put_str(mut out, p.dimension)
-    put_u8(mut out, p.gamemode)
-    put_i8(mut out, p.previous_gamemode)
+    put_var(mut out, p.gamemode)
+    put_var(mut out, p.previous_gamemode)
     put_bool(mut out, p.flat)
     if p.death is .Some(x0) {
         put_bool(mut out, true)
@@ -588,8 +588,8 @@ pub fn SpawnInfo.put(p: SpawnInfo, mut out: std.bytes.Bytes) {
 pub fn SpawnInfo.get(mut r: std.bytes.Reader) -> SpawnInfo fails { Bad } {
     let dimension_type_: i32 = get_var(mut r)?
     let dimension_: str = get_str(mut r, 32767)?
-    let gamemode_: u8 = get_u8(mut r)?
-    let previous_gamemode_: i8 = get_i8(mut r)?
+    let gamemode_: i32 = get_var(mut r)?
+    let previous_gamemode_: i32 = get_var(mut r)?
     let flat_: bool = get_bool(mut r)?
     let death_: Option<GlobalPos> = if get_bool(mut r)? {
         let o0: GlobalPos = GlobalPos.get(mut r)?
@@ -603,7 +603,7 @@ pub fn SpawnInfo.get(mut r: std.bytes.Reader) -> SpawnInfo fails { Bad } {
 }
 
 pub fn SpawnInfo.sample() -> SpawnInfo {
-    SpawnInfo { dimension_type: 300, dimension: "a", gamemode: 3, previous_gamemode: -3, flat: true, death: .Some(GlobalPos.sample()), portal_cooldown: 300, sea_level: 300 }
+    SpawnInfo { dimension_type: 300, dimension: "a", gamemode: 300, previous_gamemode: 300, flat: true, death: .Some(GlobalPos.sample()), portal_cooldown: 300, sea_level: 300 }
 }
 
 pub struct MinecartStep {

@@ -624,7 +624,7 @@ fn send_through(mut c: Conn, mut from: World, to: World, assets: Assets, out: Ex
     let body = std.bytes.Bytes.new()
     let spawn = vascular.SpawnInfo {
         dimension_type: if to.dim == NETHER { assets.nether_type.to_i64().to_i32() } else { assets.dimension_type.to_i64().to_i32() },
-        dimension: dimension_name(to.dim), gamemode: c.vitals.mode.id().to_i64().to_u8(), previous_gamemode: -1,
+        dimension: dimension_name(to.dim), gamemode: c.vitals.mode.id().to_i64().to_i32(), previous_gamemode: 0,
         flat: false, death: .None, portal_cooldown: PLAYER_COOLDOWN, sea_level: if to.dim == NETHER { 32 } else { 63 },
     }
     // keeps the attributes and what is known of the player itself

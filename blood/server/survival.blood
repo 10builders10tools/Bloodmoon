@@ -840,7 +840,7 @@ fn respawn(mut c: Conn, mut w: World) {
     let body = std.bytes.Bytes.new()
     let spawn = vascular.SpawnInfo {
         dimension_type: if dim == NETHER { w.survival.nether_type } else { w.survival.dimension_type }, dimension: dimension_name(dim),
-        gamemode: mode.id().to_i64().to_u8(), previous_gamemode: -1,
+        gamemode: mode.id().to_i64().to_i32(), previous_gamemode: 0,
         flat: false, death: .None, portal_cooldown: 0, sea_level: if dim == NETHER { 32 } else { 63 },
     }
     vascular.Respawn { spawn, data_kept: 0 }.encode_out_play_respawn(mut body)

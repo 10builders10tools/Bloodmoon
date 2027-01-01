@@ -178,3 +178,16 @@ test "a portal whose frame broke while a part was away goes once that is back" {
         assert w.portals.is_empty()
     }
 }
+
+test "a respawn says no previous game mode the way 26.3 and later read it" {
+    let spawn = vascular.SpawnInfo {
+        dimension_type: 3, dimension: dimension_name(NETHER), gamemode: 1, previous_gamemode: 0,
+        flat: false, death: .None, portal_cooldown: 10, sea_level: 32,
+    }
+    let body = std.bytes.Bytes.new()
+    vascular.Respawn { spawn, data_kept: 3 }.encode_out_play_respawn(mut body)
+    // after the name: mode, no previous one, not flat, no death, cooldown, sea level, what is kept
+    let bytes = body.into_vec()
+    let n = bytes.len()
+    assert bytes.slice(n - 7, n) == [1, 0, 0, 0, 10, 32, 3]
+}

@@ -248,7 +248,7 @@ type Velocity x:var y:var z:var
 type Heightmap kind:var data:list<i64,64>
 type ChunkBlockEntity xz:u8 y:i16 kind:var data:nbt
 type LightData sky_mask:bytes(64) block_mask:bytes(64) empty_sky_mask:bytes(64) empty_block_mask:bytes(64) sky:list<bytes(2048),64> block:list<bytes(2048),64>
-type SpawnInfo dimension_type:var dimension:str gamemode:u8 previous_gamemode:i8 flat:bool death:opt<GlobalPos> portal_cooldown:var sea_level:var
+type SpawnInfo dimension_type:var dimension:str gamemode:var previous_gamemode:var flat:bool death:opt<GlobalPos> portal_cooldown:var sea_level:var
 type MinecartStep x:f64 y:f64 z:f64 vx:f64 vy:f64 vz:f64 yaw:u8 pitch:u8 weight:f32
 type MerchantOffer cost:ItemCost output:Slot second_cost:opt<ItemCost> out_of_stock:bool uses:i32 max_uses:i32 xp:i32 special_price:i32 price_multiplier:f32 demand:i32
 type ItemCost item:var count:var components:list<Component,256>
