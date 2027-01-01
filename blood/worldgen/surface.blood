@@ -57,6 +57,7 @@ pub struct Surface {
     base: Base
     positions: Splitter
     mixer: i64
+    realm: Realm
     stone: u16
     water: u16
     snow: u16
@@ -110,17 +111,6 @@ fn integer(c: std.json.Cursor, key: str) -> i32 fails { std.json.Bad, DataError 
 
 fn boolean(c: std.json.Cursor, key: str) -> bool fails { std.json.Bad, DataError } {
     need(c, [key.clone()])?.as_bool()?
-}
-
-// The world is y -64 to 319.
-fn anchor(c: std.json.Cursor) -> i32 fails { std.json.Bad, DataError } {
-    if field(c, ["absolute"])? is .Some(v) {
-        return int_of(v)?.to_i32()
-    }
-    if field(c, ["above_bottom"])? is .Some(v) {
-        return MIN_Y + int_of(v)?.to_i32()
-    }
-    MIN_Y + HEIGHT - 1 - integer(c, "below_top")?
 }
 
 fn Surface.rule(mut s: Surface, l: Loader, c: std.json.Cursor, depth: u64) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
@@ -192,11 +182,11 @@ fn Surface.condition(mut s: Surface, l: Loader, c: std.json.Cursor, depth: u64) 
         let name = need(c, ["random_name"])?.as_str()?
         let named = s.base.named(name)
         out.random = named.next_splitter()
-        out.a = anchor(need(c, ["true_at_and_below"])?)?
-        out.b = anchor(need(c, ["false_at_and_above"])?)?
+        out.a = anchor(need(c, ["true_at_and_below"])?, s.realm)?
+        out.b = anchor(need(c, ["false_at_and_above"])?, s.realm)?
     } else if type_name == "y_above" {
         out.kind = C_Y_ABOVE
-        out.a = anchor(need(c, ["anchor"])?)?
+        out.a = anchor(need(c, ["anchor"])?, s.realm)?
         out.b = integer(c, "surface_depth_multiplier")?
         out.flag = boolean(c, "add_stone_depth")?
     } else if type_name == "water" {
@@ -283,6 +273,7 @@ pub fn Surface.load(dir: str, name: str, blocks_file: str, biomes: Vec<str>, see
         positions: base.positions(),
         base,
         mixer,
+        realm: Realm.load(dir, name)?,
         stone: state_of(l.states, "stone")?,
         water: state_of(l.states, "water")?,
         snow: state_of(l.states, "snow_block")?,
@@ -306,9 +297,10 @@ pub fn Surface.load(dir: str, name: str, blocks_file: str, biomes: Vec<str>, see
     let clay = s.base.named("minecraft:clay_bands")
     s.bands = terracotta_bands(mut clay, l.states)?
 
-    s.eroded_badlands = l.biome("eroded_badlands")?
-    s.frozen_ocean = l.biome("frozen_ocean")?
-    s.deep_frozen_ocean = l.biome("deep_frozen_ocean")?
+    // The Nether has none of these, and no biome has the id they then keep.
+    s.eroded_badlands = l.biome("eroded_badlands") catch { _ => 255 }
+    s.frozen_ocean = l.biome("frozen_ocean") catch { _ => 255 }
+    s.deep_frozen_ocean = l.biome("deep_frozen_ocean") catch { _ => 255 }
     for biome in ["frozen_ocean", "deep_frozen_ocean"] {
         let text = std.sys.Fs.read_text("$dir/biome/$biome.json")?
         let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())

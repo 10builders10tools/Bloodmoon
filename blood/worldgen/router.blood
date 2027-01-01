@@ -22,6 +22,9 @@ pub struct Router {
     climates: Vec<u64>
     aquifer_random: Splitter
     ore_random: Splitter
+    realm: Realm
+    // Without them every hole below the sea holds lava: the Nether.
+    aquifers: bool
 }
 
 fn root(mut t: Tree, settings: str, keys: [str], fallback: str) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
@@ -97,8 +100,10 @@ pub fn Router.load(dir: str, name: str, seed: Seed) -> Router needs { std.sys.Fs
         ("vein_ridged", "overworld/ore_vein/mask"),
         ("vein_gap", "overworld/ore_vein/gap"),
     ]
+    // Only the overworld has aquifers and ore veins.
+    let aquifers = std.json.Cursor.new(std.bytes.of_str(settings).view_of()).opt_field("aquifers")?.is_some()
     for (key, fallback) in vein_roots {
-        let node = root(mut t, settings, [key.clone(), key.clone()], fallback.clone())?
+        let node = root(mut t, settings, [key.clone(), key.clone()], if aquifers { fallback.clone() } else { "" })?
         veins.push(vein.add(t, node, base)?)
     }
 
@@ -120,6 +125,8 @@ pub fn Router.load(dir: str, name: str, seed: Seed) -> Router needs { std.sys.Fs
     let ore_random = ore_named.next_splitter()
 
     Router {
+        realm: Realm.load(dir, name)?,
+        aquifers,
         ore_random,
         aquifer_random,
         noise,

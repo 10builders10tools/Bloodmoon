@@ -1,0 +1,53 @@
+namespace server
+
+const NETHER_BLOCKS: [str; 20] = ["netherrack", "bedrock", "lava", "soul_sand", "soul_soil", "basalt", "blackstone", "crimson_nylium", "warped_nylium",
+    "glowstone", "nether_quartz_ore", "nether_gold_ore", "ancient_debris", "magma_block", "crimson_stem", "warped_stem", "weeping_vines",
+    "twisting_vines", "fire", "shroomlight"]
+
+test "the Nether has its floor, roof, lava sea and what grows in its biomes, the same on every run" {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } {
+        let game = try { bloodmoon_data.generate("../assets")? } catch { _ => { assert false
+            return } }
+        let tree = try { worldgen.BiomeTree.load("../assets/datapack/data/minecraft/worldgen", "../assets/multi_noise_biome_tree.json", "nether")? } catch { _ => { assert false
+            return } }
+        let biomes: Map<str, u64> = []
+        for i in 0..tree.names.len() { biomes.insert(tree.names[i].replace("minecraft:", ""), i) }
+        let seed = worldgen.Seed { value: 5, secret: .Some([3; 32]) }
+        let g = try { nether_generator("../assets", game, seed, biomes)? } catch { _ => { assert false
+            return } }
+        let ids: Vec<u16> = []
+        for name in NETHER_BLOCKS {
+            for block in game.blocks {
+                if block.name == name { ids.push(block.default_state) }
+            }
+        }
+        assert ids.len() == 20
+        let seen = Vec.filled<u64>(20, 0)
+        let block_of: Vec<u16> = []
+        for state in game.states { block_of.push(state.block.to_u64().to_u16()) }
+        // A spread of places, so that every biome comes up.
+        for at in [(0i64, 0i64), (20, 0), (-20, 0), (0, 20), (0, -20), (30, 30), (-30, -30), (30, -30), (-30, 30), (60, 5), (-60, -5), (5, 60), (-29, 29)] {
+            let known = Known.new()
+            let made = g.build(mut known, [at, (at.0 + 1, at.1), (at.0, at.1 + 1)], Map.new())
+            for chunk in made {
+                for i in 0..chunk.blocks.len() {
+                    let y = (i / 256).to_i64() - 64
+                    let state = chunk.blocks[i]
+                    if y < 0 || y > 255 { assert state == 0 }
+                    if y == 0 || y == 127 { assert block_of[state.to_u64()] == block_of[ids[1].to_u64()] }
+                    // air never stands under the lava sea
+                    if y > 0 && y < 31 { assert state != 0 }
+                    for k in 0..20u64 {
+                        if block_of[state.to_u64()] == block_of[ids[k].to_u64()] { seen[k] += 1 }
+                    }
+                }
+            }
+        }
+        for k in 0..20u64 { assert seen[k] > 0 }
+        let (first, second) = (Known.new(), Known.new())
+        let one = g.build(mut first, [(7, 7)], Map.new())
+        let _ = g.build(mut second, [(8, 7), (6, 6)], Map.new())
+        let two = g.build(mut second, [(7, 7)], Map.new())
+        assert one[0].blocks == two[0].blocks
+    } }
+}

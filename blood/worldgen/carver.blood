@@ -5,9 +5,6 @@ namespace worldgen
 const CARVER_RANGE: i32 = 8
 // Tunnels live at most this many steps.
 const CARVER_DISTANCE: i32 = 112
-const CARVE_MIN_Y: i32 = MIN_Y + 1
-// The top seven blocks of the world are never carved.
-const CARVE_MAX_Y: i32 = MIN_Y + HEIGHT - 1 - 7
 const PI: f32 = 3.1415927
 const SIN_SCALE: f64 = 10430.378350470453
 
@@ -51,6 +48,7 @@ pub struct Carvers {
     any_biome: u64 = 0
     sin: Vec<f32> = []
     seed: Seed
+    realm: Realm
     bedrock: u16
     dirt: u16
     grass: u16
@@ -62,6 +60,9 @@ struct Mask {
     chunk_x: i32
     chunk_z: i32
     cut: Vec<bool>
+    // The lowest and highest block that may be cut: not the floor, nor the top seven.
+    low: i32
+    high: i32
     any: bool = false
 }
 
@@ -102,7 +103,7 @@ fn FloatRange.get(f: FloatRange, mut random: LegacyRandom) -> f32 {
     first + random.next_f32() * start
 }
 
-fn carver_config(c: std.json.Cursor) -> CarverConfig fails { std.json.Bad, DataError } {
+fn carver_config(c: std.json.Cursor, realm: Realm) -> CarverConfig fails { std.json.Bad, DataError } {
     let type_name = short(need(c, ["type"])?.as_str()?)
     let y = need(c, ["y"])?
     if short(need(y, ["type"])?.as_str()?) != "uniform" {
@@ -110,8 +111,8 @@ fn carver_config(c: std.json.Cursor) -> CarverConfig fails { std.json.Bad, DataE
     }
     let out = CarverConfig {
         probability: bounded(need(c, ["probability"])?)?,
-        y_min: anchor(need(y, ["min_inclusive"])?)?,
-        y_max: anchor(need(y, ["max_inclusive"])?)?,
+        y_min: anchor(need(y, ["min_inclusive"])?, realm)?,
+        y_max: anchor(need(y, ["max_inclusive"])?, realm)?,
     }
     if type_name == "cave" {
         let count = need(c, ["count"])?
@@ -177,10 +178,15 @@ fn table_sin(sin: Vec<f32>, v: f32) -> f32 {
 
 /// Reads the carvers of every biome `tree` can pick, from `biome` and `carver`.
 pub fn Carvers.load(dir: str, blocks_file: str, tree: BiomeTree, seed: Seed) -> Carvers needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    Carvers.load_in(Realm.overworld(), dir, blocks_file, tree, seed)?
+}
+
+pub fn Carvers.load_in(realm: Realm, dir: str, blocks_file: str, tree: BiomeTree, seed: Seed) -> Carvers needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let states = block_states(blocks_file)?
     let out = Carvers {
         seed: Seed { value: seed.value, secret: seed.secret },
         sin: sine_table(),
+        realm,
         bedrock: state_of(states, "bedrock")?,
         dirt: state_of(states, "dirt")?,
         grass: state_of(states, "grass_block")?,
@@ -216,7 +222,7 @@ pub fn Carvers.load(dir: str, blocks_file: str, tree: BiomeTree, seed: Seed) -> 
                     }
                     if at == names.len() {
                         let file = std.sys.Fs.read_text("$dir/carver/${safe_name(name)?}.json")?
-                        out.configs.push(carver_config(std.json.Cursor.new(std.bytes.of_str(file).view_of()))?)
+                        out.configs.push(carver_config(std.json.Cursor.new(std.bytes.of_str(file).view_of()), realm)?)
                         names.push(name.clone())
                     }
                     list.push(at)
@@ -274,8 +280,8 @@ fn ellipsoid(mut mask: Mask, x: f64, y: f64, z: f64, horizontal: f64, vertical: 
     let high_x = std.num.clamp(std.f64.floor(x + horizontal).to_i32() - start_x, 0, 15)
     let low_z = std.num.max(std.f64.floor(z - horizontal).to_i32() - start_z - 1, 0)
     let high_z = std.num.clamp(std.f64.floor(z + horizontal).to_i32() - start_z, 0, 15)
-    let low_y = std.num.max(std.f64.floor(y - vertical).to_i32() - 1, CARVE_MIN_Y)
-    let high_y = std.num.min(std.f64.floor(y + vertical).to_i32() + 1, CARVE_MAX_Y)
+    let low_y = std.num.max(std.f64.floor(y - vertical).to_i32() - 1, mask.low)
+    let high_y = std.num.min(std.f64.floor(y + vertical).to_i32() + 1, mask.high)
 
     for lx in low_x..=high_x {
         let xd = ((start_x + lx).to_f64() + 0.5 - x) / horizontal
@@ -455,7 +461,10 @@ fn Router.carver_biome(r: Router, tree: BiomeTree, mut s: State, chunk_x: i32, c
 /// The carver stage of one chunk, after the surface stage. `biomes` are those of the chunk,
 /// as `fill_biomes` gives them.
 pub fn Router.carve(r: Router, s: Surface, carvers: Carvers, tree: BiomeTree, chunk_x: i32, chunk_z: i32, biomes: Vec<u8>, mut blocks: Vec<u16>) {
-    let mask = Mask { chunk_x, chunk_z, cut: Vec.filled<bool>(blocks.len(), false) }
+    let mask = Mask {
+        chunk_x, chunk_z, cut: Vec.filled<bool>(blocks.len(), false),
+        low: carvers.realm.low + 1, high: carvers.realm.top - 7,
+    }
     let climate = r.climate.state()
     for dx in -CARVER_RANGE..=CARVER_RANGE {
         for dz in -CARVER_RANGE..=CARVER_RANGE {
@@ -514,14 +523,14 @@ fn Router.apply_mask(r: Router, s: Surface, carvers: Carvers, mask: Mask, biomes
         for lz in 0..16i32 {
             let x = c.start_x + lx
             let z = c.start_z + lz
-            let y = CARVE_MIN_Y
-            while y <= CARVE_MAX_Y {
+            let y = mask.low
+            while y <= mask.high {
                 if !mask.cut[block_at(x, y, z)] {
                     y += 1
                     continue
                 }
                 let top = y
-                while top < CARVE_MAX_Y && mask.cut[block_at(x, top + 1, z)] {
+                while top < mask.high && mask.cut[block_at(x, top + 1, z)] {
                     top += 1
                 }
                 // Each run of marked blocks is cleared from its top down.

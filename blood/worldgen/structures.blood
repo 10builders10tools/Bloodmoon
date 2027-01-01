@@ -156,6 +156,9 @@ pub fn Structures.load(dir: str, names: Vec<str>, f: Features, seed: Seed) -> St
     out
 }
 
+/// For a dimension without structures.
+pub fn Structures.none(seed: Seed) -> Structures { Structures { seed: Seed { value: seed.value, secret: seed.secret }, sets: [] } }
+
 // The random source of one decision about a chunk.
 @overflow(wrap)
 fn Structures.source(s: Structures, label: str, x: i32, z: i32, salt: i64) -> Rand {

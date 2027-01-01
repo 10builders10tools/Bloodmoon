@@ -31,6 +31,8 @@ pub struct Generator {
     rules: placing.Rules,
     /// Fences, panes and walls, which join what stands beside them.
     joins: Vec<bool>,
+    // The Nether cuts its caves first, so the surface rules cover their floors.
+    nether: bool,
 }
 
 /// The blocks around the ones being joined.
@@ -266,8 +268,9 @@ fn cells<V: Clone>(m: Map<u64, Vec<V>>, at: (i64, i64)) -> Vec<Vec<V>> {
 fn Generator.carve(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
     let (x, z) = (at.0.to_i32(), at.1.to_i32())
     let columns = g.router.fill_chunk(x, z)
+    if g.nether { g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns) }
     g.router.build_surface_around(g.surface, cells(known.climates, at), x, z, mut columns)
-    g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns)
+    if !g.nether { g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns) }
     columns
 }
 
@@ -556,27 +559,41 @@ fn Generator.dry(g: Generator, block: |u64| -> u16) -> Option<u64> {
     .Some(y)
 }
 
-/// `biomes` are the registry ids by name.
-pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Map<str, u64>, dir_world: str) -> (Generator, World) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
-    let game = try {
-        bloodmoon_data.load(data_file)?
-    } catch {
-        bloodmoon_data.Bad { what } => fail Bad { why: "$data_file: $what" }
-        _ => ?
-    }
-    let kinds: Vec<u8> = Vec.with_capacity(game.data.states.len())
-    for s in game.data.states {
+// The state kinds of `KIND_*`.
+fn state_kinds(data: bloodmoon_data.Data) -> Vec<u8> {
+    let kinds: Vec<u8> = Vec.with_capacity(data.states.len())
+    for s in data.states {
         let liquid = (s.flags & (bloodmoon_data.FLAG_LIQUID | bloodmoon_data.FLAG_WATERLOGGED)) != 0
         let kind: u8 = 0
         if (s.flags & bloodmoon_data.FLAG_AIR) != 0 { kind = kind | KIND_AIR }
         if liquid { kind = kind | KIND_LIQUID }
         if liquid || (s.flags & bloodmoon_data.FLAG_SOLID) != 0 { kind = kind | KIND_MOTION }
-        if (kind & KIND_MOTION) != 0 && !game.data.blocks[s.block.to_u64()].name.ends_with("_leaves") { kind = kind | KIND_NOT_LEAVES }
+        if (kind & KIND_MOTION) != 0 && !data.blocks[s.block.to_u64()].name.ends_with("_leaves") { kind = kind | KIND_NOT_LEAVES }
         kinds.push(kind)
     }
-    let .Some(light) = solar.Solar.new(light_states(game.data), -64, SECTIONS, true) else {
-        fail Bad { why: "the light tables are invalid" }
+    kinds
+}
+
+fn joining(data: bloodmoon_data.Data) -> Vec<bool> {
+    let joins: Vec<bool> = []
+    for state in data.states {
+        let name = data.blocks[state.block.to_u64()].name
+        joins.push(name.ends_with("_fence") || name.ends_with("_wall") || name.ends_with("_pane") || name.ends_with("_bars"))
     }
+    joins
+}
+
+fn biome_ids(tree: worldgen.BiomeTree, biomes: Map<str, u64>) -> Vec<u16> fails { Bad } {
+    let ids: Vec<u16> = []
+    for name in tree.names {
+        let short = if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() }
+        let .Some(id) = biomes.lookup(short) else { fail Bad { why: "no biome $name" } }
+        ids.push(id.to_u16())
+    }
+    ids
+}
+
+fn load_generator(assets: str, data: bloodmoon_data.Data, seed: worldgen.Seed, biomes: Map<str, u64>) -> Generator needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
     let dir = "$assets/datapack/data/minecraft/worldgen"
     let blocks = "$assets/blocks.json"
     try {
@@ -586,20 +603,70 @@ pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Ma
         let carvers = worldgen.Carvers.load(dir, blocks, tree, seed)?
         let features = worldgen.Features.load(dir, assets, tree, seed)?
         let structures = worldgen.Structures.load(dir, tree.names, features, seed)?
+        let ids = biome_ids(tree, biomes)?
+        Generator { router, surface, tree, carvers, features, structures, biome_ids: ids, kinds: state_kinds(data), rules: placing.Rules.new(data), joins: joining(data), nether: false }
+    } catch {
+        worldgen.DataError { what } => fail Bad { why: "terrain data: $what" }
+        std.json.Bad { .. } => fail Bad { why: "terrain data is not valid JSON" }
+        std.Malformed { .. } => fail Bad { why: "terrain data is not valid text" }
+        _ => ?
+    }
+}
+
+/// The generator of the Nether of the world with `seed`. `Made` keeps the overworld's layout, from
+/// y -64 in 24 sections; the Nether fills y 0 to 255 of it, sections 4 to 19, and air is around that.
+pub fn load_nether(assets: str, data_file: str, seed: worldgen.Seed, biomes: Map<str, u64>) -> Generator needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let game = try {
+        bloodmoon_data.load(data_file)?
+    } catch {
+        bloodmoon_data.Bad { what } => fail Bad { why: "$data_file: $what" }
+        _ => ?
+    }
+    nether_generator(assets, game.data, seed, biomes)?
+}
+
+fn nether_generator(assets: str, data: bloodmoon_data.Data, seed: worldgen.Seed, biomes: Map<str, u64>) -> Generator needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let dir = "$assets/datapack/data/minecraft/worldgen"
+    let blocks = "$assets/blocks.json"
+    let own = seed.nether()
+    try {
+        let realm = worldgen.Realm.load(dir, "nether")?
+        let router = worldgen.Router.load(dir, "nether", own)?
+        let tree = worldgen.BiomeTree.load(dir, "$assets/multi_noise_biome_tree.json", "nether")?
+        let surface = worldgen.Surface.load(dir, "nether", blocks, tree.names, own)?
+        let carvers = worldgen.Carvers.load_in(realm, dir, blocks, tree, own)?
+        let features = worldgen.Features.load_in(realm, dir, assets, tree, own)?
+        let ids = biome_ids(tree, biomes)?
+        Generator {
+            router, surface, tree, carvers, features, structures: worldgen.Structures.none(own), biome_ids: ids,
+            kinds: state_kinds(data), rules: placing.Rules.new(data), joins: joining(data), nether: true,
+        }
+    } catch {
+        worldgen.DataError { what } => fail Bad { why: "terrain data: $what" }
+        std.json.Bad { .. } => fail Bad { why: "terrain data is not valid JSON" }
+        std.Malformed { .. } => fail Bad { why: "terrain data is not valid text" }
+        _ => ?
+    }
+}
+
+/// `biomes` are the registry ids by name.
+pub fn load_terrain(assets: str, data_file: str, seed: worldgen.Seed, biomes: Map<str, u64>, dir_world: str) -> (Generator, World) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let game = try {
+        bloodmoon_data.load(data_file)?
+    } catch {
+        bloodmoon_data.Bad { what } => fail Bad { why: "$data_file: $what" }
+        _ => ?
+    }
+    let kinds = state_kinds(game.data)
+    let .Some(light) = solar.Solar.new(light_states(game.data), -64, SECTIONS, true) else {
+        fail Bad { why: "the light tables are invalid" }
+    }
+    let g = load_generator(assets, game.data, seed, biomes)?
+    try {
         // the world grows its own trees, so it has a second set away from the generator's workers
+        let dir = "$assets/datapack/data/minecraft/worldgen"
+        let tree = worldgen.BiomeTree.load(dir, "$assets/multi_noise_biome_tree.json", "overworld")?
         let saplings = load_saplings(worldgen.Features.load(dir, assets, tree, seed)?)?
-        let ids: Vec<u16> = []
-        for name in tree.names {
-            let short = if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() }
-            let .Some(id) = biomes.lookup(short) else { fail Bad { why: "no biome $name" } }
-            ids.push(id.to_u16())
-        }
-        let joins: Vec<bool> = []
-        for state in game.data.states {
-            let name = game.data.blocks[state.block.to_u64()].name
-            joins.push(name.ends_with("_fence") || name.ends_with("_wall") || name.ends_with("_pane") || name.ends_with("_bars"))
-        }
-        let g = Generator { router, surface, tree, carvers, features, structures, biome_ids: ids, kinds: kinds.clone(), rules: placing.Rules.new(game.data), joins }
         let items = load_items(assets)?
         let survival = load_survival(assets, game.data, items)?
         let world = World.new(move light, move kinds, move game.data, move items, dir_world.clone())

@@ -1,0 +1,403 @@
+namespace worldgen
+
+// The features only the Nether's biomes use, each as vanilla's class of the same name.
+
+const F_OVERLAY: u64 = 25
+const F_SPREAD: u64 = 26
+const F_PILLAR: u64 = 27
+const F_PROJECTED: u64 = 28
+const F_STEPPED: u64 = 29
+const F_DELTA: u64 = 30
+const F_REPLACE: u64 = 31
+const F_SCATTERED: u64 = 32
+const F_FUNGUS: u64 = 33
+
+// One struct for all of them; each kind reads the fields it loaded.
+struct Extra {
+    provider: u64 = 0
+    // The contents of a delta, the target of a blob, the block under a fungus.
+    state: u16 = 0
+    rim: u16 = 0
+    decor: u16 = 0
+    stem: u16 = 0
+    // What may be replaced, and what a column goes on through.
+    fits: u64 = 0
+    through: u64 = 0
+    blocks: Vec<bool> = []
+    ints: Vec<u64> = []
+    chance: f32 = 1.0
+    way: i32 = -1
+    cap: u64 = 0xffffffffffffffff
+}
+
+fn Features.nether_config(mut f: Features, kind: str, c: std.json.Cursor, depth: u64) -> (u64, u64) needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if kind == "overlay" {
+        let out = Selector {}
+        let list = need(c, ["features"])?
+        while list.next_elem()? is .Some(entry) {
+            if out.options.len() > 64 { fail bad("overlay too long") }
+            out.options.push(f.option(entry, depth)?)
+        }
+        f.selectors.push(move out)
+        return (F_OVERLAY, f.selectors.len() - 1)
+    }
+    if kind == "scattered_ore" { return (F_SCATTERED, f.ore(c)?) }
+    let out = Extra {}
+    let made = F_SPREAD
+    if kind == "random_neighbor_spread" {
+        out.provider = f.provider(need(c, ["block"])?, 0)?
+        out.blocks = f.block_set(name_list(need(c, ["accepted_neighbors"])?)?)?
+        out.fits = f.predicate(need(c, ["can_replace"])?, 0)?
+        for key in ["attempts", "xz_offset", "y_offset"] { out.ints.push(f.int(need(c, [key.clone()])?, 0)?) }
+    } else if kind == "single_block_pillar" {
+        made = F_PILLAR
+        out.provider = f.provider(need(c, ["block"])?, 0)?
+        out.fits = f.predicate(need(c, ["can_replace"])?, 0)?
+        out.way = if need(c, ["direction"])?.as_str()? == "up" { 1 } else { -1 }
+        if field(c, ["chance_to_continue"])? is .Some(_) { out.chance = decimal(c, "chance_to_continue")?.to_f32() }
+        if field(c, ["cap_feature"])? is .Some(cap) { out.cap = f.option(cap, depth)? }
+    } else if kind == "projected_random_patchy_square" {
+        made = F_PROJECTED
+        out.provider = f.provider(need(c, ["block"])?, 0)?
+        out.through = f.predicate(need(c, ["project_through"])?, 0)?
+        out.ints.push(f.int(need(c, ["size"])?, 0)?)
+        out.ints.push(f.int(need(c, ["max_projection_height"])?, 0)?)
+    } else if kind == "stepped_column_cluster" {
+        made = F_STEPPED
+        out.provider = f.provider(need(c, ["block"])?, 0)?
+        out.through = f.predicate(need(c, ["continue_through"])?, 0)?
+        out.fits = f.predicate(need(c, ["can_replace"])?, 0)?
+        out.blocks = f.block_set(name_list(need(c, ["cannot_place_on"])?)?)?
+        for key in ["cluster_reach", "column_count", "column_reach", "height"] { out.ints.push(f.int(need(c, [key.clone()])?, 0)?) }
+    } else if kind == "delta_feature" {
+        made = F_DELTA
+        out.state = f.block_state(need(c, ["contents"])?)?
+        out.rim = f.block_state(need(c, ["rim"])?)?
+        out.ints.push(f.int(need(c, ["size"])?, 0)?)
+        out.ints.push(f.int(need(c, ["rim_size"])?, 0)?)
+        out.blocks = f.block_set(["bedrock", "nether_bricks", "nether_brick_fence", "nether_brick_stairs", "nether_wart", "chest", "spawner"])?
+    } else if kind == "netherrack_replace_blobs" {
+        made = F_REPLACE
+        out.state = f.block_state(need(c, ["target"])?)?
+        out.rim = f.block_state(need(c, ["state"])?)?
+        out.ints.push(f.int(need(c, ["radius"])?, 0)?)
+    } else {
+        made = F_FUNGUS
+        out.state = f.palette.state(need(c, ["valid_base_block"])?.as_str()?)?
+        out.stem = f.block_state(need(c, ["stem_state"])?)?
+        out.rim = f.block_state(need(c, ["hat_state"])?)?
+        out.decor = f.block_state(need(c, ["decor_state"])?)?
+        out.fits = f.predicate(need(c, ["replaceable_blocks"])?, 0)?
+    }
+    f.extras.push(move out)
+    (made, f.extras.len() - 1)
+}
+
+fn Features.extra_int(f: Features, mut d: Deco, at: u64, i: u64) -> i32 { f.int_get(f.extras[at].ints[i], mut d.rand) }
+
+fn Features.put_provided(f: Features, mut d: Deco, provider: u64, x: i32, y: i32, z: i32) {
+    if f.provide_state(mut d, provider, x, y, z) is .Some(state) { d.area.set(f.palette, x, y, z, state) }
+}
+
+fn Features.empty_at(f: Features, d: Deco, x: i32, y: i32, z: i32) -> bool { f.palette.is_air(d.area.get(f.palette, x, y, z)) }
+
+fn Features.glow_spread(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    let provider = f.extras[at].provider
+    f.put_provided(mut d, provider, x, y, z)
+    let attempts = std.num.min(f.extra_int(mut d, at, 0), 4096)
+    for i in 0..attempts {
+        let px = x + f.extra_int(mut d, at, 1)
+        let py = y + f.extra_int(mut d, at, 2)
+        let pz = z + f.extra_int(mut d, at, 1)
+        if !f.holds(d.area, f.extras[at].fits, px, py, pz) { continue }
+        let near = 0u64
+        for side in 0..6u64 {
+            let there = d.area.get(p, px + SIDES[side].0, py + SIDES[side].1, pz + SIDES[side].2)
+            if f.extras[at].blocks[p.block[there.to_u64()].to_u64()] { near += 1 }
+            if near > 1 { break }
+        }
+        if near == 1 { f.put_provided(mut d, provider, px, py, pz) }
+    }
+}
+
+fn Features.pillar(f: Features, mut d: Deco, at: u64, top: u64, depth: u64, x: i32, y: i32, z: i32) {
+    let way = f.extras[at].way
+    let py = y
+    while f.holds(d.area, f.extras[at].fits, x, py, z) && d.rand.float() < f.extras[at].chance && inside(py) {
+        f.put_provided(mut d, f.extras[at].provider, x, py, z)
+        py += way
+    }
+    let cap = f.extras[at].cap
+    if cap != NONE && depth < MAX_FEATURE_DEPTH { f.run_placed(mut d, cap, top, depth + 1, x, py - way, z) }
+}
+
+fn Features.projected(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let size = std.num.clamp(f.extra_int(mut d, at, 0), 0, 16)
+    let bound = size * size + 1
+    for dx in -size..=size {
+        for dz in -size..=size {
+            if d.rand.bounded(bound) >= bound - span_of(dx) * span_of(dz) { continue }
+            let py = y
+            let drop = f.extra_int(mut d, at, 1)
+            while f.holds(d.area, f.extras[at].through, x + dx, py - 1, z + dz) && inside(py - 1) {
+                py -= 1
+                drop -= 1
+                if drop <= 0 { break }
+            }
+            f.put_provided(mut d, f.extras[at].provider, x + dx, py, z + dz)
+        }
+    }
+}
+
+// A block that a basalt column may start on: replaceable, with something solid enough below.
+fn Features.column_base(f: Features, d: Deco, at: u64, x: i32, y: i32, z: i32) -> bool {
+    if !f.holds(d.area, f.extras[at].fits, x, y, z) { return false }
+    let below = d.area.get(f.palette, x, y - 1, z)
+    !f.palette.is_air(below) && !f.extras[at].blocks[f.palette.block[below.to_u64()].to_u64()]
+}
+
+fn Features.stepped(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    if !f.column_base(d, at, x, y, z) { return }
+    let height = f.extra_int(mut d, at, 3)
+    let reach = std.num.min(height, f.extra_int(mut d, at, 0))
+    let count = std.num.min(f.extra_int(mut d, at, 1), 256)
+    for i in 0..count {
+        let cx = x - reach + d.rand.bounded(reach * 2 + 1)
+        let cz = z - reach + d.rand.bounded(reach * 2 + 1)
+        let tall = height - span_of(cx - x) - span_of(cz - z)
+        if tall < 0 { continue }
+        let wide = std.num.min(f.extra_int(mut d, at, 2), 8)
+        for pz in cz - wide..=cz + wide {
+            for px in cx - wide..=cx + wide {
+                f.stepped_column(mut d, at, px, y, pz, tall, span_of(px - cx) + span_of(pz - cz))
+            }
+        }
+    }
+}
+
+fn Features.stepped_column(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32, height: i32, away: i32) {
+    let p = f.palette
+    // Down to where a column may stand, or up out of what is in the way.
+    let sinks = f.holds(d.area, f.extras[at].fits, x, y, z)
+    let py = y
+    let limit = away
+    let found = false
+    while limit > 0 && py > f.realm.low + (if sinks { 1 } else { -1 }) && inside(py) {
+        limit -= 1
+        if sinks {
+            if f.column_base(d, at, x, py, z) {
+                found = true
+                break
+            }
+            py -= 1
+        } else {
+            let there = d.area.get(p, x, py, z)
+            if f.extras[at].blocks[p.block[there.to_u64()].to_u64()] { return }
+            if p.is_air(there) {
+                found = true
+                break
+            }
+            py += 1
+        }
+    }
+    if !found { return }
+    let left = height - away / 2
+    while left >= 0 {
+        if f.holds(d.area, f.extras[at].fits, x, py, z) {
+            f.put_provided(mut d, f.extras[at].provider, x, py, z)
+        } else if !f.holds(d.area, f.extras[at].through, x, py, z) {
+            break
+        }
+        py += 1
+        left -= 1
+    }
+}
+
+// Whether a delta may sink into this block: walls all round and a floor, open above.
+fn Features.delta_clear(f: Features, d: Deco, at: u64, x: i32, y: i32, z: i32) -> bool {
+    let p = f.palette
+    let state = d.area.get(p, x, y, z)
+    let block = p.block[state.to_u64()]
+    if block == p.block[f.extras[at].state.to_u64()] || f.extras[at].blocks[block.to_u64()] { return false }
+    for side in 0..6u64 {
+        // SIDES' second is up.
+        if f.empty_at(d, x + SIDES[side].0, y + SIDES[side].1, z + SIDES[side].2) != (side == 1) { return false }
+    }
+    true
+}
+
+fn Features.delta(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let rim = d.rand.double() < 0.9
+    let rim_x = if rim { f.extra_int(mut d, at, 1) } else { 0 }
+    let rim_z = if rim { f.extra_int(mut d, at, 1) } else { 0 }
+    let has_rim = rim && rim_x != 0 && rim_z != 0
+    let wide = std.num.clamp(f.extra_int(mut d, at, 0), 0, 16)
+    let long = std.num.clamp(f.extra_int(mut d, at, 0), 0, 16)
+    // Nearest first, as vanilla walks them: what is placed changes what is clear further out.
+    for away in 0i32..=std.num.max(wide, long) {
+        for dx in -std.num.min(away, wide)..=std.num.min(away, wide) {
+            let dz = away - span_of(dx)
+            if dz > long { continue }
+            for side in 0u64..2 {
+                if side == 1 && dz == 0 { break }
+                let (px, pz) = (x + dx, z + if side == 0 { dz } else { -dz })
+                if !f.delta_clear(d, at, px, y, pz) { continue }
+                if has_rim { d.area.set(f.palette, px, y, pz, f.extras[at].rim) }
+                if f.delta_clear(d, at, px + rim_x, y, pz + rim_z) { d.area.set(f.palette, px + rim_x, y, pz + rim_z, f.extras[at].state) }
+            }
+        }
+    }
+}
+
+fn Features.replace_blobs(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    let target = p.block[f.extras[at].state.to_u64()]
+    let py = std.num.clamp(y, f.realm.low + 1, f.realm.low + 255)
+    while py > f.realm.low + 1 && p.block[d.area.get(p, x, py, z).to_u64()] != target { py -= 1 }
+    if py <= f.realm.low + 1 { return }
+    let rx = std.num.clamp(f.extra_int(mut d, at, 0), 0, 16)
+    let ry = std.num.clamp(f.extra_int(mut d, at, 0), 0, 16)
+    let rz = std.num.clamp(f.extra_int(mut d, at, 0), 0, 16)
+    let most = std.num.max(rx, std.num.max(ry, rz))
+    for dx in -rx..=rx {
+        for dy in -ry..=ry {
+            for dz in -rz..=rz {
+                if span_of(dx) + span_of(dy) + span_of(dz) > most { continue }
+                if p.block[d.area.get(p, x + dx, py + dy, z + dz).to_u64()] == target {
+                    d.area.set(p, x + dx, py + dy, z + dz, f.extras[at].rim)
+                }
+            }
+        }
+    }
+}
+
+fn Features.scattered(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let tries = d.rand.bounded(f.ores[at].size + 1)
+    let discard = f.ores[at].discard
+    for i in 0..tries {
+        let far = std.num.min(i, 7).to_f32()
+        let spot: [i32; 3] = [x, y, z]
+        for k in 0..3u64 {
+            let a = d.rand.float()
+            spot[k] = spot[k] + std.f32.floor((a - d.rand.float()) * far + 0.5).to_i32()
+        }
+        for n in 0..f.ores[at].targets.len() {
+            if !f.holds(d.area, f.ores[at].targets[n].rule, spot[0], spot[1], spot[2]) { continue }
+            let keep = discard <= 0.0 || discard < 1.0 && d.rand.float() >= discard
+            let open = false
+            for side in 0..6u64 { open = open || f.empty_at(d, spot[0] + SIDES[side].0, spot[1] + SIDES[side].1, spot[2] + SIDES[side].2) }
+            if keep || !open { d.area.set(f.palette, spot[0], spot[1], spot[2], f.ores[at].targets[n].state) }
+            break
+        }
+    }
+}
+
+fn Features.fungus(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    if p.block[d.area.get(p, x, y - 1, z).to_u64()] != p.block[f.extras[at].state.to_u64()] { return }
+    let tall = d.rand.between(4, 13)
+    if d.rand.bounded(12) == 0 { tall *= 2 }
+    // The generated height, not the world's.
+    if y + tall + 1 >= f.realm.top - f.realm.low + 1 { return }
+    let huge = d.rand.float() < 0.06
+    d.area.set(p, x, y, z, p.air)
+    let stem = f.extras[at].stem
+    let thick: i32 = if huge { 1 } else { 0 }
+    for dx in -thick..=thick {
+        for dz in -thick..=thick {
+            for dy in 0i32..tall {
+                let (px, py, pz) = (x + dx, y + dy, z + dz)
+                if !p.has(d.area.get(p, px, py, pz), FLAG_REPLACEABLE) && !f.holds(d.area, f.extras[at].fits, px, py, pz) { continue }
+                if huge && dx != 0 && dz != 0 && d.rand.float() >= 0.1 { continue }
+                d.area.set(p, px, py, pz, stem)
+            }
+        }
+    }
+    let hat = f.extras[at].rim
+    let vines = p.is(hat, "nether_wart_block")
+    let cap = std.num.min(d.rand.bounded(1 + tall / 3) + 5, tall)
+    let start = tall - cap
+    for dy in start..=tall {
+        let radius: i32 = if dy < tall - d.rand.bounded(3) { 2 } else { 1 }
+        if cap > 8 && dy < start + 4 { radius = 3 }
+        if huge { radius += 1 }
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                let (edge_x, edge_z) = (span_of(dx) == radius, span_of(dz) == radius)
+                let within = !edge_x && !edge_z && dy != tall
+                let (px, py, pz) = (x + dx, y + dy, z + dz)
+                if !p.has(d.area.get(p, px, py, pz), FLAG_REPLACEABLE) { continue }
+                if dy < start + 3 {
+                    if !within { f.hat_rim(mut d, at, px, py, pz, vines) }
+                } else if within {
+                    f.hat_block(mut d, at, px, py, pz, 0.1, 0.2, if vines { 0.1 } else { 0.0 })
+                } else if edge_x && edge_z {
+                    f.hat_block(mut d, at, px, py, pz, 0.01, 0.7, if vines { 0.083 } else { 0.0 })
+                } else {
+                    f.hat_block(mut d, at, px, py, pz, 0.0005, 0.98, if vines { 0.07 } else { 0.0 })
+                }
+            }
+        }
+    }
+}
+
+fn Features.hat_block(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32, decor: f32, hat: f32, vines: f32) {
+    if d.rand.float() < decor {
+        d.area.set(f.palette, x, y, z, f.extras[at].decor)
+    } else if d.rand.float() < hat {
+        d.area.set(f.palette, x, y, z, f.extras[at].rim)
+        if d.rand.float() < vines { f.hat_vines(mut d, x, y, z) }
+    }
+}
+
+// The fringe of the hat: it hangs on where the hat is above, and here and there elsewhere.
+fn Features.hat_rim(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32, vines: bool) {
+    let p = f.palette
+    let hat = f.extras[at].rim
+    if p.block[d.area.get(p, x, y - 1, z).to_u64()] == p.block[hat.to_u64()] {
+        d.area.set(p, x, y, z, hat)
+    } else if d.rand.float() < 0.15 {
+        d.area.set(p, x, y, z, hat)
+        if vines && d.rand.bounded(11) == 0 { f.hat_vines(mut d, x, y, z) }
+    }
+}
+
+fn Features.hat_vines(f: Features, mut d: Deco, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    let py = y - 1
+    if !f.empty_at(d, x, py, z) { return }
+    let long = d.rand.between(1, 5)
+    if d.rand.bounded(7) == 0 { long *= 2 }
+    for i in 0i32..=long {
+        if f.empty_at(d, x, py, z) {
+            if i == long || !f.empty_at(d, x, py - 1, z) {
+                let age = d.rand.between(23, 25)
+                d.area.set(p, x, py, z, p.parse("weeping_vines[age=$age]"))
+                return
+            }
+            d.area.set(p, x, py, z, p.parse("weeping_vines_plant"))
+        }
+        py -= 1
+    }
+}
+
+// `count_on_every_layer`: the height of the `layer`th floor under the roof of a column, counted down.
+fn Features.floor_of_layer(f: Features, d: Deco, x: i32, z: i32, layer: u64) -> Option<i32> {
+    let p = f.palette
+    let y = d.area.top(H_MOTION, x, z)
+    let current = d.area.get(p, x, y, z)
+    let found = 0u64
+    while y >= f.realm.low + 1 {
+        let below = d.area.get(p, x, y - 1, z)
+        let open = p.is_air(current) || p.is(current, "water") || p.is(current, "lava")
+        let ground = !(p.is_air(below) || p.is(below, "water") || p.is(below, "lava"))
+        if ground && open && !p.is(below, "bedrock") {
+            if found == layer { return .Some(y) }
+            found += 1
+        }
+        current = below
+        y -= 1
+    }
+    .None
+}

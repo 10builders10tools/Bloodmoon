@@ -1,0 +1,37 @@
+namespace worldgen
+
+// What differs between dimensions: where terrain is generated and where its sea lies. Chunks keep
+// the overworld's layout of `HEIGHT` blocks from `MIN_Y`, whatever is used of it.
+
+@derive(Copy)
+pub struct Realm {
+    // The first and the last generated y.
+    low: i32
+    top: i32
+    sea: i32
+    nether: bool
+}
+
+pub fn Realm.overworld() -> Realm { Realm { low: MIN_Y, top: MIN_Y + HEIGHT - 1, sea: 63, nether: false } }
+
+/// The bounds `noise_settings/<name>.json` gives.
+pub fn Realm.load(dir: str, name: str) -> Realm needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("$dir/noise_settings/${safe_name(name)?}.json")?
+    let root = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    let noise = need(root, ["noise"])?
+    let low = int_of(need(noise, ["min_y"])?)?.to_i32()
+    let height = int_of(need(noise, ["height"])?)?.to_i32()
+    let sea = int_of(need(root, ["sea_level"])?)?.to_i32()
+    if low < MIN_Y || height < 1 || height > HEIGHT.to_i64().to_i32() || low + height > MIN_Y + HEIGHT.to_i64().to_i32() {
+        fail DataError { what: "the world of $name does not fit a chunk" }
+    }
+    Realm { low, top: low + height - 1, sea, nether: name == "nether" }
+}
+
+// A height written against the generated world's ends.
+fn anchor(c: std.json.Cursor, realm: Realm) -> i32 fails { std.json.Bad, DataError } {
+    if field(c, ["absolute"])? is .Some(v) { return int_of(v)?.to_i32() }
+    if field(c, ["above_bottom"])? is .Some(v) { return realm.low + int_of(v)?.to_i32() }
+    if field(c, ["relative_to_sea_level"])? is .Some(v) { return realm.sea + int_of(v)?.to_i32() }
+    realm.top - int_of(need(c, ["below_top"])?)?.to_i32()
+}

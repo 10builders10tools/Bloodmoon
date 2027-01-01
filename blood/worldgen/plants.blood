@@ -3,9 +3,10 @@ namespace worldgen
 // Single blocks, block columns and the rules for where a plant survives.
 
 // Block tags the survival rules read, loaded with the features.
-const PLANT_TAGS: [str; 6] = [
+const PLANT_TAGS: [str; 12] = [
     "supports_sugar_cane", "supports_sugar_cane_adjacently", "supports_cactus", "supports_dry_vegetation",
-    "overrides_mushroom_light_requirement", "supports_vegetation",
+    "overrides_mushroom_light_requirement", "supports_vegetation", "supports_crimson_roots", "supports_warped_roots",
+    "supports_nether_sprouts", "supports_crimson_fungus", "supports_warped_fungus", "soul_fire_base_blocks",
 ]
 
 const DOUBLE_PLANTS: [str; 9] = [
@@ -54,6 +55,16 @@ fn Features.survives(f: Features, area: Area, state: u16, x: i32, y: i32, z: i32
     }
     if name == "cactus_flower" {
         return p.is(below, "cactus") || p.is(below, "farmland") || p.sturdy(below, 1)
+    }
+    if name == "crimson_roots" || name == "warped_roots" || name == "nether_sprouts" || name == "crimson_fungus" || name == "warped_fungus" {
+        return f.tagged(below, "supports_$name")
+    }
+    if name == "fire" {
+        // shortcut: vanilla also lets fire hang on a block that burns; no feature sets it there.
+        return p.sturdy(below, 1)
+    }
+    if name == "soul_fire" {
+        return f.tagged(below, "soul_fire_base_blocks")
     }
     if name == "dead_bush" || name == "short_dry_grass" || name == "tall_dry_grass" {
         return f.tagged(below, "supports_dry_vegetation")
