@@ -93,7 +93,7 @@ fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.
                 let most = if (stand && i < INGREDIENT) || (furnace && i == FUEL && w.item_name(stack.item) == "bucket") { 1 } else { stack.max_size(w.items.menus.items) }
                 stacks[i] = stack.split(most)
                 moved = true
-            } else if stacks[i].same(stack) && stacks[i].count < stacks[i].max_size(w.items.menus.items) {
+            } else if !(stand && i < INGREDIENT) && stacks[i].same(stack) && stacks[i].count < stacks[i].max_size(w.items.menus.items) {
                 let n = std.num.min(stack.count, stacks[i].max_size(w.items.menus.items) - stacks[i].count)
                 stacks[i] = stacks[i].with_count(stacks[i].count + n)
                 stack.shrink(n)
