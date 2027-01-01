@@ -103,3 +103,25 @@ test "a respawn at an anchor takes a charge, and an empty one sends the player t
         assert c.respawn_at is .None && !c.respawn_nether
     }
 }
+
+test "commands reach players in both dimensions, and move them between" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let nether = meadow()?
+        nether.dim = NETHER
+        let clients: Map<i32, Client> = Map.new()
+        clients.insert(1, joined(w, 1, "Ann", 10))
+        let below = joined(w, 2, "Bob", 11)
+        below.conn.dim = NETHER
+        clients.insert(2, move below)
+        w.commands.push((CONSOLE, "give @a stone 3"))
+        w.commands.push((CONSOLE, "xp add Bob 5 levels"))
+        w.commands.push((CONSOLE, "tp Bob Ann"))
+        w.commands.push((CONSOLE, "execute in the_nether run tp Ann 1 2 3"))
+        run_commands(mut clients, mut w, mut nether)
+        assert w.dim == OVERWORLD && nether.dim == NETHER
+        assert carried(clients, 1) == 3 && carried(clients, 2) == 3
+        assert clients.get_view(1) is .Some(ann) && ann.conn.dim == NETHER && ann.conn.pose.x == 1.5
+        assert clients.get_view(2) is .Some(bob) && bob.conn.dim == OVERWORLD && bob.conn.vitals.xp_level == 5
+    }
+}

@@ -547,7 +547,7 @@ fn player_exit(mut c: Conn, mut from: World, mut to: World) -> Option<Exit> {
 }
 
 /// Moves a player over. Their client throws its world away and is sent the new one.
-fn send_through(mut c: Conn, mut from: World, to: World, assets: Assets, out: Exit) {
+fn send_through(mut c: Conn, mut from: World, to: World, out: Exit) {
     close_window(mut c, mut from, true)
     from.throw(mut c)
     c.dim = to.dim
@@ -563,7 +563,7 @@ fn send_through(mut c: Conn, mut from: World, to: World, assets: Assets, out: Ex
     c.flying = false
     let body = std.bytes.Bytes.new()
     let spawn = vascular.SpawnInfo {
-        dimension_type: if to.dim == NETHER { assets.nether_type.to_i64().to_i32() } else { assets.dimension_type.to_i64().to_i32() },
+        dimension_type: if to.dim == NETHER { to.survival.nether_type } else { to.survival.dimension_type },
         dimension: dimension_name(to.dim), gamemode: c.vitals.mode.id().to_i64().to_u8(), previous_gamemode: -1,
         flat: false, death: .None, portal_cooldown: PLAYER_COOLDOWN, sea_level: if to.dim == NETHER { 32 } else { 63 },
     }
@@ -574,7 +574,7 @@ fn send_through(mut c: Conn, mut from: World, to: World, assets: Assets, out: Ex
 }
 
 /// The players in `from` whose time in a portal is up.
-fn cross_players(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut from: World, mut to: World, assets: Assets) {
+fn cross_players(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut from: World, mut to: World) {
     for fd in fds(here) {
         let .Some(client) = here.remove(fd) else { continue }
         let spawn_lost = from.dim == NETHER && check_anchor(mut client.conn, mut from, mut to)
@@ -584,7 +584,7 @@ fn cross_players(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut fr
             player_exit(mut client.conn, mut from, mut to)
         }
         if exit is .Some(out) {
-            send_through(mut client.conn, mut from, to, assets, out)
+            send_through(mut client.conn, mut from, to, out)
             there.insert(fd, move client)
         } else {
             here.insert(fd, move client)
@@ -593,15 +593,15 @@ fn cross_players(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut fr
 }
 
 /// Everything that goes through a portal this tick, both ways.
-fn cross_portals(mut overworld: Map<i32, Client>, mut nether_players: Map<i32, Client>, mut world: World, mut nether: World, assets: Assets) {
+fn cross_portals(mut overworld: Map<i32, Client>, mut nether_players: Map<i32, Client>, mut world: World, mut nether: World) {
     world.held.clear()
     nether.held.clear()
     cross_things(mut world, mut nether)
     cross_things(mut nether, mut world)
     // those who just went through are not looked at again this tick
     let arrived: Map<i32, Client> = Map.new()
-    cross_players(mut overworld, mut arrived, mut world, mut nether, assets)
-    cross_players(mut nether_players, mut overworld, mut nether, mut world, assets)
+    cross_players(mut overworld, mut arrived, mut world, mut nether)
+    cross_players(mut nether_players, mut overworld, mut nether, mut world)
     put_back_clients(mut nether_players, mut arrived)
     // a chest cart that left takes its window with it
     for fd in fds(overworld) {
