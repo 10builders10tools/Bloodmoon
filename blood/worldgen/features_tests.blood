@@ -249,3 +249,25 @@ test "snow and ice lie where it is cold and nowhere else" {
         }
     }
 }
+
+test "the big trees grow" {
+    provide { std.sys.Host } {
+        let f = load_features(overworld_tree()?, 0)?
+        let grass = f.palette.state("grass_block")?
+        for name in ["mega_spruce", "mega_pine", "mega_jungle_tree", "cherry"] {
+            let .Some(tree) = f.load_tree(name)? else { assert false
+                return }
+            for random in 0u64..8 {
+                let writes = f.grow_tree(tree, 8, 64, 8, random, |x, y, z| { if y < 64 { grass } else { 0 } })
+                let logs: u64 = 0
+                let leaves: u64 = 0
+                for w in writes {
+                    let block = f.palette.names[f.palette.block[w.state.to_u64()].to_u64()].clone()
+                    if block.ends_with("_log") { logs += 1 }
+                    if block.ends_with("_leaves") { leaves += 1 }
+                }
+                assert logs >= 7 && leaves >= 30
+            }
+        }
+    }
+}
