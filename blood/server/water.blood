@@ -1,0 +1,357 @@
+/// Squid, cod and salmon, as vanilla's `Squid` and `AbstractFish`: how they swim, what air does
+/// to them, and fish in buckets.
+namespace server
+
+const AIR_TICKS: i32 = 300
+/// Out of water this far below no air, vanilla hurts and starts over.
+const AIR_LOW: i32 = -20
+const DATA_FROM_BUCKET: u8 = 16
+const DATA_SALMON_TYPE: u8 = 17
+/// A salmon's sizes, small to large, and what they scale its box by.
+const SALMON_NAMES: [str; 3] = ["small", "medium", "large"]
+const SALMON_SCALE: [f64; 3] = [0.5, 1.0, 1.5]
+const SQUID_TENTACLE_EVENT: i8 = 19
+const SQUID_INK_PARTICLE: i32 = 76
+const BUCKET_DATA: str = "minecraft:bucket_entity_data"
+const SALMON_SIZE: str = "minecraft:salmon/size"
+/// How far a fish looks for its school and follows its leader, squared.
+const SCHOOL_RANGE: f64 = 8.0
+const LEADER_LOST: f64 = 121.0
+
+pub fn Kind.fish(k: Kind) -> bool { k == .Cod || k == .Salmon }
+
+pub fn Kind.swims(k: Kind) -> bool { k == .Squid || k.fish() }
+
+fn World.water_at(w: World, x: f64, y: f64, z: f64) -> bool { w.fluid(x.floor().to_i32(), y.floor().to_i32(), z.floor().to_i32()) == WATER }
+
+/// Vanilla's `finalizeSpawn` of a salmon: 30, 50 and 15 in 95.
+fn World.salmon_size(mut w: World) -> u8 {
+    let r = w.herd.below(95)
+    if r < 30 { 0 } else if r < 80 { 1 } else { 2 }
+}
+
+fn World.size_salmon(w: World, mut m: Mob, size: u8) {
+    let base = w.data.entities[m.type_id.to_i64().to_u64()].size
+    let scale = SALMON_SCALE[size.to_u64()]
+    m.color = size
+    m.width = base.width.to_f64() * scale
+    m.height = base.height.to_f64() * scale
+    m.eyes = base.eye_height.to_f64() * scale
+}
+
+/// One tick of a squid or a fish, in place of goals and walking.
+fn World.tick_swimmer(mut w: World, mut m: Mob, players: Vec<Prey>) {
+    m.brain.ticks += 1
+    let wet = w.water_at(m.x, m.y + 0.1, m.z)
+    if wet {
+        m.brain.air = AIR_TICKS
+        m.fall = 0.0
+    } else {
+        m.brain.air -= 1
+        if m.brain.air <= AIR_LOW {
+            m.brain.air = 0
+            let _ = m.hurt_by(mut w, .Drown, 2.0, .None)
+            if !m.alive() { return }
+        }
+    }
+    if m.kind == .Squid { w.tick_squid(mut m, players, wet) } else { w.tick_fish(mut m, players, wet) }
+    m.head_yaw = m.yaw
+}
+
+fn World.tick_squid(mut w: World, mut m: Mob, players: Vec<Prey>, wet: bool) {
+    let full = (m.brain.ticks + m.entity) % 2 == 0
+    if full {
+        if m.idle > 100 {
+            m.brain.swim = (0.0, 0.0, 0.0)
+        } else if w.herd.below(25) == 0 || !wet || (m.brain.swim.0 == 0.0 && m.brain.swim.2 == 0.0) {
+            let angle = TURN * w.herd.chance()
+            m.brain.swim = (std.f64.cos(angle) * 0.2, -0.1 + w.herd.chance() * 0.2, std.f64.sin(angle) * 0.2)
+        }
+    }
+    // away from who hurt it a moment ago
+    if wet && m.brain.ticks - m.brain.hurt_at < 100 && player_in(players, m.brain.hurt_by) is .Some(p) {
+        let (dx, dy, dz) = (m.x - p.x, m.y - p.y, m.z - p.z)
+        let far = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+        let there = w.block((m.x + dx).floor().to_i32(), (m.y + dy).floor().to_i32(), (m.z + dz).floor().to_i32()) ?? 0
+        if far < 10.0 && far > 0.0 && (there == 0 || w.water_at(m.x + dx, m.y + dy, m.z + dz)) {
+            // vanilla scales the way to the other one, not a unit of it
+            let pace = if far > 5.0 { 3.0 - (far - 5.0) / 5.0 } else { 3.0 }
+            m.brain.swim = (dx * pace / 20.0, if there == 0 { 0.0 } else { dy * pace / 20.0 }, dz * pace / 20.0)
+        }
+    }
+    m.brain.tentacle += m.brain.tentacle_speed
+    if m.brain.tentacle > TURN {
+        m.brain.tentacle -= TURN
+        if w.herd.below(10) == 0 || m.brain.tentacle_speed == 0.0 { m.brain.tentacle_speed = 0.2 / (w.herd.chance() + 1.0) }
+        m.news.push(entity_event(m.entity, SQUID_TENTACLE_EVENT))
+    }
+    if m.brain.tentacle_speed == 0.0 { m.brain.tentacle_speed = 0.2 / (w.herd.chance() + 1.0) }
+    if wet {
+        if m.brain.tentacle >= TURN / 2.0 {
+            m.vx = m.vx * 0.9
+            m.vy = m.vy * 0.9
+            m.vz = m.vz * 0.9
+        } else if m.brain.tentacle > TURN * 0.375 {
+            m.vx = m.brain.swim.0
+            m.vy = m.brain.swim.1
+            m.vz = m.brain.swim.2
+        }
+        if m.vx != 0.0 || m.vz != 0.0 {
+            // a tenth of the way round each tick
+            let off = turned(m.yaw, facing(m.vx, m.vz), 180.0) - m.yaw
+            m.yaw += off * 0.1
+        }
+    } else {
+        m.vx = 0.0
+        m.vz = 0.0
+        m.vy = (m.vy - 0.08) * MOB_DRAG
+    }
+    if !w.walk_mob(mut m) {
+        m.vx = 0.0
+        m.vy = 0.0
+        m.vz = 0.0
+    }
+}
+
+/// Sets a fish off towards a spot, if water leads there.
+// shortcut: they swim in straight lines, add vanilla's water path finder if they get stuck behind things.
+fn World.swim_to(mut w: World, mut m: Mob, x: f64, y: f64, z: f64, pace: f64) -> bool {
+    let (dx, dy, dz) = (x - m.x, y - m.y, z - m.z)
+    let steps = std.f64.sqrt(dx * dx + dy * dy + dz * dz).ceil().to_i32()
+    for i in 1..steps + 1 {
+        let t = i.to_f64() / steps.to_f64()
+        if !w.water_at(m.x + dx * t, m.y + dy * t, m.z + dz * t) { return false }
+    }
+    m.brain.wanted = (x, y, z)
+    m.brain.pace = pace
+    m.brain.moving = 1
+    m.brain.node_ticks = 0
+    true
+}
+
+/// Vanilla's ten tries for somewhere to swim, away from `from` when there is one.
+fn World.swim_off(mut w: World, mut m: Mob, side: f64, up: f64, pace: f64, from: Option<(f64, f64)>) {
+    for _ in 0..10 {
+        let x = m.x + (w.herd.chance() * 2.0 - 1.0) * side
+        let y = m.y + (w.herd.chance() * 2.0 - 1.0) * up
+        let z = m.z + (w.herd.chance() * 2.0 - 1.0) * side
+        if from is .Some(at) && (x - at.0) * (x - at.0) + (z - at.1) * (z - at.1) <= (m.x - at.0) * (m.x - at.0) + (m.z - at.1) * (m.z - at.1) { continue }
+        if w.swim_to(mut m, x, y, z, pace) { return }
+    }
+}
+
+fn World.tick_fish(mut w: World, mut m: Mob, players: Vec<Prey>, wet: bool) {
+    if !wet {
+        m.brain.moving = 0
+        m.brain.swim_speed = 0.0
+        if m.ground {
+            m.vx += (w.herd.chance() * 2.0 - 1.0) * 0.05
+            m.vz += (w.herd.chance() * 2.0 - 1.0) * 0.05
+            m.vy = 0.4
+            m.ground = false
+            w.sound("entity.${m.kind.name()}.flop", m.x, m.y, m.z)
+        }
+        w.travel_mob(mut m, 0.0, false)
+        return
+    }
+    let full = (m.brain.ticks + m.entity) % 2 == 0
+    if full {
+        let scared: Option<Prey> = .None
+        let nearest: f64 = 8.0
+        for p in players {
+            let d = distance_to(m, p.x, p.y, p.z)
+            if p.attackable && d < nearest && w.sees_player(m, p) {
+                nearest = d
+                scared = .Some(p)
+            }
+        }
+        if m.brain.panic > 0 {
+            if m.brain.moving == 0 || m.brain.pace != 1.25 { w.swim_off(mut m, 5.0, 4.0, 1.25, .None) }
+        } else if scared is .Some(p) {
+            if m.brain.moving == 0 || m.brain.pace < 1.4 {
+                w.swim_off(mut m, 16.0, 7.0, if nearest < 7.0 { 1.4 } else { 1.6 }, .Some((p.x, p.z)))
+            }
+        } else {
+            w.school(mut m)
+            if m.brain.leader < 0 && m.brain.moving == 0 && m.idle < 100 && w.herd.below(20) == 0 { w.swim_off(mut m, 10.0, 7.0, 1.0, .None) }
+        }
+    }
+    if w.water_at(m.x, m.y + m.eyes, m.z) { m.vy += 0.005 }
+    if m.brain.moving == 1 {
+        m.brain.swim_speed += (m.brain.pace * m.walking_speed() * m.pace() - m.brain.swim_speed) * 0.125
+        let (dx, dy, dz) = (m.brain.wanted.0 - m.x, m.brain.wanted.1 - m.y, m.brain.wanted.2 - m.z)
+        let far = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+        m.brain.node_ticks += 1
+        if far < 0.5 || m.brain.node_ticks > 200 {
+            m.brain.moving = 0
+        } else {
+            m.vy += m.brain.swim_speed * (dy / far) * 0.1
+            if dx != 0.0 || dz != 0.0 { m.yaw = turned(m.yaw, facing(dx, dz), 90.0) }
+        }
+    } else {
+        m.brain.swim_speed = 0.0
+    }
+    let angle = m.yaw.to_f64() * TURN / 360.0
+    let push = m.brain.swim_speed * 0.01
+    m.vx -= std.f64.sin(angle) * push
+    m.vz += std.f64.cos(angle) * push
+    if !w.walk_mob(mut m) {
+        m.vx = 0.0
+        m.vz = 0.0
+        return
+    }
+    m.vx = m.vx * 0.9
+    m.vy = m.vy * 0.9 - 0.005
+    m.vz = m.vz * 0.9
+}
+
+/// Vanilla's `FollowFlockLeaderGoal`, on the goal ticks.
+fn World.school(mut w: World, mut m: Mob) {
+    let most: i32 = if m.kind == .Salmon { 5 } else { 8 }
+    if m.brain.leader >= 0 {
+        let there: Option<(f64, f64, f64)> = if w.herd.mobs.get_view(m.brain.leader) is .Some(l) && l.alive() { .Some((l.x, l.y, l.z)) } else { .None }
+        if there is .Some(at) && (at.0 - m.x) * (at.0 - m.x) + (at.1 - m.y) * (at.1 - m.y) + (at.2 - m.z) * (at.2 - m.z) <= LEADER_LOST {
+            m.brain.school_wait -= 1
+            if m.brain.school_wait <= 0 {
+                m.brain.school_wait = 5
+                let _ = w.swim_to(mut m, at.0, at.1, at.2, 1.0)
+            }
+        } else {
+            if w.herd.mobs.remove(m.brain.leader) is .Some(l) {
+                l.brain.school -= 1
+                w.herd.mobs.insert(m.brain.leader, move l)
+            }
+            m.brain.leader = -1
+        }
+        return
+    }
+    // A leader now and then finds it has none left.
+    if m.brain.school > 1 {
+        if w.herd.below(100) == 0 && w.school_near(m).is_empty() { m.brain.school = 1 }
+        return
+    }
+    m.brain.school_wait -= 1
+    if m.brain.school_wait > 0 { return }
+    m.brain.school_wait = 100 + w.herd.below(10).to_i64().to_i32()
+    let near = w.school_near(m)
+    let head = m.entity
+    for id in near {
+        if w.herd.mobs.get_view(id) is .Some(o) && o.brain.school > 1 && o.brain.school < most {
+            head = id
+            break
+        }
+    }
+    let size = if head == m.entity { m.brain.school } else if w.herd.mobs.get_view(head) is .Some(l) { l.brain.school } else { most }
+    let joined = 0i32
+    if head != m.entity {
+        m.brain.leader = head
+        joined = 1
+    }
+    for id in near {
+        if size + joined >= most { break }
+        if id == head { continue }
+        let .Some(o) = w.herd.mobs.remove(id) else { continue }
+        if o.brain.leader < 0 && o.brain.school <= 1 {
+            o.brain.leader = head
+            joined += 1
+        }
+        w.herd.mobs.insert(id, move o)
+    }
+    if head == m.entity {
+        m.brain.school += joined
+    } else if w.herd.mobs.remove(head) is .Some(l) {
+        l.brain.school += joined
+        w.herd.mobs.insert(head, move l)
+    }
+}
+
+/// The others of its kind within reach of a school.
+fn World.school_near(w: World, m: Mob) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(o) && o.kind == m.kind && o.alive()
+            && std.f64.abs(o.x - m.x) < SCHOOL_RANGE && std.f64.abs(o.y - m.y) < SCHOOL_RANGE && std.f64.abs(o.z - m.z) < SCHOOL_RANGE { out.push(id) }
+    }
+    out
+}
+
+/// A hurt squid's cloud of ink.
+fn World.ink(mut w: World, m: Mob) {
+    w.sound("entity.squid.squirt", m.x, m.y, m.z)
+    for _ in 0..30 {
+        let body = std.bytes.Bytes.new()
+        vascular.put_var(mut body, vascular.ID_OUT_PLAY_LEVEL_PARTICLES)
+        vascular.put_var(mut body, SQUID_INK_PARTICLE)
+        body.push_byte(0)
+        body.push_byte(0)
+        for v in [m.x, m.y + 0.5, m.z] { put_f64(mut body, v) }
+        let out: [f64; 3] = [w.herd.chance() * 0.6 - 0.3, -1.0, w.herd.chance() * 0.6 - 0.3]
+        let far = 0.3 + w.herd.chance() * 2.0
+        // which way each goes, and no count, so that this is a speed
+        for v in out { body.push_u32_be((v * far).to_f32().to_bits()) }
+        for _ in 0..3 { body.push_u32_be((0.1f32).to_bits()) }
+        vascular.put_i32(mut body, 0)
+        vascular.put_var(mut body, 0)
+        w.tell_near(m.x, m.z, move body, -1)
+    }
+}
+
+// ---- buckets
+
+/// The bucket a fish goes into, with its health and, for a salmon, its size.
+fn World.fish_bucket(w: World, m: Mob) -> Option<inventory.Stack> {
+    let item = w.items.menus.items.find("${m.kind.name()}_bucket") ?? return .None
+    let out = inventory.Stack.of(item, 1)
+    let data = std.bytes.Bytes.new()
+    // a compound with one float, as the protocol writes it
+    for b in [10u8, 5, 0, 6] { data.push_byte(b) }
+    let named = std.bytes.of_str("Health")
+    for i in 0..named.len() { data.push_byte(named[i]) }
+    data.push_u32_be(m.health.to_bits())
+    data.push_byte(0)
+    out.patch.push(inventory.Component { name: BUCKET_DATA.clone(), removed: false, data: std.bytes.Bytes.into_vec(move data) })
+    if m.kind == .Salmon { out.patch.push(inventory.Component { name: SALMON_SIZE.clone(), removed: false, data: [m.color] }) }
+    .Some(out)
+}
+
+/// A water bucket on a fish. `true` when it went in and is no longer in the world.
+fn World.net_fish(mut w: World, mut c: Conn, m: Mob, hand: i32) -> bool {
+    let held = c.bag.held(hand)
+    if !m.kind.fish() || held.is_empty() || w.item_name(held.item) != "water_bucket" { return false }
+    let .Some(full) = w.fish_bucket(m) else { return false }
+    // creative gets one more each time, as vanilla
+    w.trade(mut c, hand, full, false)
+    w.sound("item.bucket.fill_fish", m.x, m.y, m.z)
+    w.touch((chunk_of(m.x), chunk_of(m.z)))
+    true
+}
+
+/// What the bytes of a bucket say about its fish; a client may have written them.
+fn bucket_health(data: Vec<u8>) -> Option<f32> {
+    let head = std.bytes.of_str("Health")
+    if data.len() < 15 || data[0] != 10 || data[1] != 5 || data[2] != 0 || data[3] != 6 { return .None }
+    for i in 0..6u64 { if data[4 + i] != head[i] { return .None } }
+    let bits = 0u32
+    for i in 10..14u64 { bits = (bits << 8u32) | data[i].to_u32() }
+    let health = std.f32.from_bits(bits)
+    if health.is_finite() && health > 0.0 { .Some(health) } else { .None }
+}
+
+/// Lets the fish of a bucket out in the block at `at`.
+fn World.tip_fish(mut w: World, bucket: inventory.Stack, at: (i32, i32, i32)) {
+    let name = w.item_name(bucket.item)
+    if !name.ends_with("_bucket") || w.herd.mobs.len() >= MAX_MOBS { return }
+    let .Some(kind) = kind_named(name[0..name.len() - "_bucket".len()].clone()) else { return }
+    if !kind.fish() { return }
+    let .Some(id) = w.spawn_mob(kind, at.0.to_f64() + 0.5, at.1.to_f64(), at.2.to_f64() + 0.5) else { return }
+    let .Some(m) = w.herd.mobs.remove(id) else { return }
+    m.from_bucket = true
+    for c in bucket.patch {
+        if c.removed { continue }
+        if c.name == BUCKET_DATA && bucket_health(c.data) is .Some(health) { m.health = std.f32.min(health, m.max_health()) }
+        if kind == .Salmon && c.name == SALMON_SIZE && c.data.len() == 1 && c.data[0] < 3 { w.size_salmon(mut m, c.data[0]) }
+    }
+    w.herd.mobs.insert(id, move m)
+    w.touch((chunk_at(at.0, at.2).0, chunk_at(at.0, at.2).1))
+    w.sound("item.bucket.empty_fish", at.0.to_f64() + 0.5, at.1.to_f64(), at.2.to_f64() + 0.5)
+}

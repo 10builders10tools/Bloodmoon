@@ -76,15 +76,26 @@ fn use_bucket(mut c: Conn, mut w: World, hand: i32, pose: Pose) {
     let item = c.bag.held(hand).item
     if item >= w.data.items.len() { return }
     let name = w.data.items[item].name.clone()
-    if name != "bucket" && name != "water_bucket" && name != "lava_bucket" { return }
+    let fish = name == "cod_bucket" || name == "salmon_bucket"
+    if !fish && name != "bucket" && name != "water_bucket" && name != "lava_bucket" { return }
     let reach = if mode == .Creative { CREATIVE_LOOK } else { SURVIVAL_LOOK }
     let .Some((at, face)) = w.looked_at(pose, reach, name == "bucket") else { return }
     let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
     if name == "bucket" {
         let taken = w.pulse.scoop(seen, at)
         if taken is .Some(lava) { w.trade_bucket(mut c, hand, if lava { "lava_bucket" } else { "water_bucket" }) }
-    } else if w.pulse.pour(seen, at, face, name == "lava_bucket", pose.sneaking) && mode == .Survival {
-        w.trade_bucket(mut c, hand, "bucket")
+    } else {
+        let full = c.bag.held(hand)
+        // a fish that cannot be added stays in its bucket
+        if !(fish && w.herd.mobs.len() >= MAX_MOBS) && w.pulse.pour(seen, at, face, name == "lava_bucket", pose.sneaking) {
+            if fish {
+                w.settle()
+                // in the block that was clicked when that took the water, else the one before it
+                let here = w.fluid(at.x, at.y, at.z) == WATER
+                w.tip_fish(full, if here { (at.x, at.y, at.z) } else { beside((at.x, at.y, at.z), face.to_i32()) })
+            }
+            if mode == .Survival { w.trade_bucket(mut c, hand, "bucket") }
+        }
     }
     w.settle()
     // the client guesses on its own, so it hears how both blocks really are
@@ -97,8 +108,12 @@ fn use_bucket(mut c: Conn, mut w: World, hand: i32, pose: Pose) {
 /// creative only adds it when the player has none.
 fn World.trade_bucket(w: World, mut c: Conn, hand: i32, name: str) {
     let .Some(id) = w.items.menus.items.find(name) else { return }
+    w.trade(mut c, hand, inventory.Stack.of(id, 1), true)
+}
+
+fn World.trade(w: World, mut c: Conn, hand: i32, move stack: inventory.Stack, once: bool) {
+    let id = stack.item
     let menu = c.bag.top()
-    let stack = inventory.Stack.of(id, 1)
     if c.vitals.mode == .Survival {
         let slot = c.bag.hand_slot(hand)
         c.bag.menus[menu].stacks[slot].shrink(1)
@@ -110,7 +125,7 @@ fn World.trade_bucket(w: World, mut c: Conn, hand: i32, name: str) {
         }
     } else {
         for s in c.bag.menus[menu].stacks {
-            if !s.is_empty() && s.item == id { return }
+            if once && !s.is_empty() && s.item == id { return }
         }
         // a full creative inventory just does not get one
         c.bag.menus[menu].give(mut stack, w.items.menus)

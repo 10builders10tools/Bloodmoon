@@ -27,6 +27,8 @@ fails { std.sys.IoError, std.json.Bad, BadData } {
         items.list[one.input].bottle = true
         items.list[one.reagent].reagent = true
     }
+    // an empty one fits too, though nothing brews from it
+    if items.find("glass_bottle") is .Some(empty) { items.list[empty].bottle = true }
     Rules { items, recipes }
 }
 

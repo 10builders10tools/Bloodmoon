@@ -1,6 +1,5 @@
 /// Arrows in the air and in blocks, shot by players, mobs and dispensers.
-// shortcut: piercing and the effects of tipped arrows do nothing, a flame arrow lights no blocks but TNT, and the
-// shooter's own speed is not added. Add each with what it needs.
+// shortcut: nothing pierces and a flame arrow lights no blocks but TNT. Add each with what it needs.
 namespace server
 
 const ARROW_GRAVITY: f64 = 0.05

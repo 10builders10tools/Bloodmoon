@@ -49,11 +49,15 @@ fn World.state_named(w: World, name: str) -> Option<u16> {
     .Some(w.data.blocks[block.to_u64()].default_state)
 }
 
-fn World.pour_out(mut w: World, front: (i32, i32, i32), name: str) -> Used {
-    if name == "water_bucket" || name == "lava_bucket" {
+fn World.pour_out(mut w: World, front: (i32, i32, i32), bucket: inventory.Stack) -> Used {
+    let name = w.item_name(bucket.item)
+    let fish = name == "cod_bucket" || name == "salmon_bucket"
+    if fish && w.herd.mobs.len() >= MAX_MOBS { return .Spit }
+    if fish || name == "water_bucket" || name == "lava_bucket" {
         let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
         if !w.pulse.fill(seen, placing.Pos { x: front.0, y: front.1, z: front.2 }, name == "lava_bucket") { return .Spit }
         w.settle()
+        if fish { w.tip_fish(bucket, front) }
     } else if name == "powder_snow_bucket" {
         let .Some(snow) = w.state_named("powder_snow") else { return .Spit }
         if w.block(front.0, front.1, front.2) != .Some(0) { return .Spit }
@@ -189,7 +193,7 @@ fn World.use_item_of(mut w: World, at: (i32, i32, i32), slot: u64, facing: str) 
     if w.block(front.0, front.1, front.2) is .None { return .Spit }
     match kind {
         "shulker_box" => if w.dispense_shulker(at, facing, item) { .One } else { .Failed },
-        "filled_bucket" => w.pour_out(front, name),
+        "filled_bucket" => w.pour_out(front, item),
         "empty_bucket" => w.take_up(front),
         "flint_and_steel" => w.ignite(front, item),
         "tnt" => {

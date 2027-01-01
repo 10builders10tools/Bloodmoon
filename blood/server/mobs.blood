@@ -45,47 +45,58 @@ const DAWN: u64 = 23460
 const EGG_TIME: i32 = 6000
 
 @derive(Copy, Eq)
-pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton, Spider, Creeper, Enderman, Slime, Witch }
+pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton, Spider, Creeper, Enderman, Slime, Witch, Squid, Cod, Salmon, Rabbit, Wolf, CaveSpider }
 
 pub fn Kind.name(k: Kind) -> str {
-    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton", .Spider => "spider", .Creeper => "creeper", .Enderman => "enderman", .Slime => "slime", .Witch => "witch" }
+    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton", .Spider => "spider", .Creeper => "creeper", .Enderman => "enderman", .Slime => "slime", .Witch => "witch", .Squid => "squid", .Cod => "cod", .Salmon => "salmon", .Rabbit => "rabbit", .Wolf => "wolf", .CaveSpider => "cave_spider" }
 }
 
 pub fn kind_named(name: str) -> Option<Kind> {
     if name == "pig" { .Some(.Pig) } else if name == "cow" { .Some(.Cow) } else if name == "sheep" { .Some(.Sheep) }
     else if name == "chicken" { .Some(.Chicken) } else if name == "zombie" { .Some(.Zombie) } else if name == "skeleton" { .Some(.Skeleton) } else if name == "spider" { .Some(.Spider) } else if name == "creeper" { .Some(.Creeper) }
-    else if name == "enderman" { .Some(.Enderman) } else if name == "slime" { .Some(.Slime) } else if name == "witch" { .Some(.Witch) } else { .None }
+    else if name == "enderman" { .Some(.Enderman) } else if name == "slime" { .Some(.Slime) } else if name == "witch" { .Some(.Witch) } else if name == "squid" { .Some(.Squid) }
+    else if name == "cod" { .Some(.Cod) } else if name == "salmon" { .Some(.Salmon) } else if name == "rabbit" { .Some(.Rabbit) } else if name == "wolf" { .Some(.Wolf) } else if name == "cave_spider" { .Some(.CaveSpider) } else { .None }
 }
 
 /// A monster's name for the log, which has no translations.
 fn mob_title(key: str) -> Option<str> {
     if key == "entity.minecraft.zombie" { .Some("Zombie") } else if key == "entity.minecraft.skeleton" { .Some("Skeleton") }
     else if key == "entity.minecraft.spider" { .Some("Spider") } else if key == "entity.minecraft.creeper" { .Some("Creeper") }
-    else if key == "entity.minecraft.enderman" { .Some("Enderman") } else if key == "entity.minecraft.slime" { .Some("Slime") } else if key == "entity.minecraft.witch" { .Some("Witch") } else { .None }
+    else if key == "entity.minecraft.enderman" { .Some("Enderman") } else if key == "entity.minecraft.slime" { .Some("Slime") } else if key == "entity.minecraft.witch" { .Some("Witch") }
+    else if key == "entity.minecraft.cave_spider" { .Some("Cave Spider") } else if key == "entity.minecraft.wolf" { .Some("Wolf") } else { .None }
 }
 
 /// Vanilla's `createAttributes`: health and walking speed.
 pub fn Kind.health(k: Kind) -> f32 {
-    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0, .Spider => 16.0, .Creeper => 20.0, .Enderman => 40.0, .Slime => 1.0, .Witch => 26.0 }
+    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0, .Spider => 16.0, .Creeper => 20.0, .Enderman => 40.0, .Slime => 1.0, .Witch => 26.0, .Squid => 10.0, .Cod => 3.0, .Salmon => 3.0, .Rabbit => 3.0, .Wolf => 8.0, .CaveSpider => 12.0 }
 }
 
 pub fn Kind.speed(k: Kind) -> f64 {
-    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25, .Spider => 0.3, .Creeper => 0.25, .Enderman => 0.3, .Slime => 0.3, .Witch => 0.25 }
+    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25, .Spider => 0.3, .Creeper => 0.25, .Enderman => 0.3, .Slime => 0.3, .Witch => 0.25, .Squid => 0.2, .Cod => 0.7, .Salmon => 0.7, .Rabbit => 0.3, .Wolf => 0.3, .CaveSpider => 0.3 }
 }
 
-pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton || k == .Spider || k == .Creeper || k == .Enderman || k == .Slime || k == .Witch }
+pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton || k == .Spider || k == .Creeper || k == .Enderman || k == .Slime || k == .Witch || k == .CaveSpider }
+
+/// The ones with an age: they are born small, grow, and most breed.
+pub fn Kind.animal(k: Kind) -> bool { !k.monster() && !k.swims() }
+
+/// Vanilla's `MobCategory`, as the number it has in the caps: monsters, creatures, water
+/// creatures and the fish.
+pub fn Kind.category(k: Kind) -> u64 { if k.monster() { 0 } else if k.fish() { 3 } else if k == .Squid { 2 } else { 1 } }
 
 /// Vanilla's entity tags `undead` and `arthropod`.
 pub fn Kind.undead(k: Kind) -> bool { k == .Zombie || k == .Skeleton }
 
-pub fn Kind.arthropod(k: Kind) -> bool { k == .Spider }
+pub fn Kind.spider(k: Kind) -> bool { k == .Spider || k == .CaveSpider }
+
+pub fn Kind.arthropod(k: Kind) -> bool { k.spider() }
 
 /// Vanilla's `canBeAffected`.
-fn Kind.immune(k: Kind, effect: u64) -> bool { (effect == POISON && (k.undead() || k == .Spider)) || (effect == REGENERATION && k.undead()) }
+fn Kind.immune(k: Kind, effect: u64) -> bool { (effect == POISON && (k.undead() || k.spider())) || (effect == REGENERATION && k.undead()) }
 
 /// What a bare hit of it takes, vanilla's `ATTACK_DAMAGE`.
 fn Kind.attack(k: Kind) -> f32 {
-    match k { .Spider => 2.0, .Zombie => 3.0, .Enderman => 7.0, .Pig | .Cow | .Sheep | .Chicken | .Skeleton | .Creeper | .Slime | .Witch => 2.0 }
+    match k { .Spider => 2.0, .Zombie => 3.0, .Enderman => 7.0, .Pig | .Cow | .Sheep | .Chicken | .Skeleton | .Creeper | .Slime | .Witch | .Squid | .Cod | .Salmon | .Rabbit => 2.0, .Wolf => 4.0, .CaveSpider => 2.0 }
 }
 
 /// Vanilla's `MOVEMENT_SPEED` as it is now.
@@ -97,7 +108,7 @@ fn Mob.walking_speed(m: Mob) -> f64 {
 }
 
 /// A slime's health goes by its size.
-fn Mob.max_health(m: Mob) -> f32 { if m.kind == .Slime { (m.size * m.size).to_f64().to_f32() } else { m.kind.health() } }
+fn Mob.max_health(m: Mob) -> f32 { if m.kind == .Slime { (m.size * m.size).to_f64().to_f32() } else if m.tame { TAME_HEALTH } else { m.kind.health() } }
 
 /// What a bare hit of it takes.
 fn Mob.attack(m: Mob) -> f32 {
@@ -151,6 +162,16 @@ pub struct Mob {
     sheared: bool,
     /// A spider that walked into a wall, and so climbs it.
     climbing: bool,
+    /// A fish that was let out of a bucket stays.
+    from_bucket: bool,
+    /// A wolf's: whose it is, whether told to sit, and whom it is angry at for how many ticks.
+    tame: bool,
+    owner: [u8; 16],
+    sitting: bool,
+    collar: u8,
+    anger: i32,
+    anger_end: i64,
+    angry_at: [u8; 16],
     /// The potion a witch is drinking, empty for none.
     drink: inventory.Stack,
     /// A slime's, 1 for the rest.
@@ -228,12 +249,22 @@ pub fn World.spawn_mob(mut w: World, kind: Kind, x: f64, y: f64, z: f64) -> Opti
         entity, uuid, kind, type_id, width: size.width.to_f64(), height: size.height.to_f64(),
         eyes: size.eye_height.to_f64(), x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, yaw, head_yaw: yaw, ground: false,
         health: kind.health(), effects: [], cooldown: 0, last_hurt: 0.0, fire: 0, fall: 0.0, dead_ticks: 0, credit: 0, looting: 0, smelts: false,
-        color, egg, age: 0, love: 0, sheared: false, climbing: false, drink: inventory.Stack.empty(), size: 1, carried: 0, stared: false, swell: 0, swelling: -1, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
+        color, egg, age: 0, love: 0, sheared: false, climbing: false, from_bucket: false, tame: false, owner: [0; 16], sitting: false, collar: RED_COLLAR, anger: 0, anger_end: 0, angry_at: [0; 16], drink: inventory.Stack.empty(), size: 1, carried: 0, stared: false, swell: 0, swelling: -1, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
     }
     if kind == .Slime {
         let size = w.slime_size()
         w.size_slime(mut mob, size)
     }
+    if kind == .Salmon {
+        let size = w.salmon_size()
+        w.size_salmon(mut mob, size)
+    }
+    if kind == .Squid && w.herd.below(20) == 0 {
+        mob.age = BABY_AGE
+        w.fit(mut mob)
+    }
+    if kind == .Rabbit { mob.color = w.rabbit_kind(x.floor().to_i32(), y.floor().to_i32(), z.floor().to_i32()) }
+    if kind == .Wolf { mob.color = w.wolf_variant_at(x.floor().to_i32(), y.floor().to_i32(), z.floor().to_i32()) }
     w.herd.mobs.insert(entity, move mob)
     .Some(entity)
 }
@@ -322,7 +353,7 @@ fn World.walk_mob(w: World, mut m: Mob) -> bool {
     }
     let next: [f64; 3] = [from[0] + got[0], from[1] + got[1], from[2] + got[2]]
     if w.block(next[0].floor().to_i32(), 0, next[2].floor().to_i32()) is .None { return false }
-    m.climbing = m.kind == .Spider && blocked
+    m.climbing = m.kind.spider() && blocked
     m.x = next[0]
     m.y = next[1]
     m.z = next[2]
@@ -455,7 +486,11 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
     let cooldown = m.cooldown
     let last = m.last_hurt
     let unprovoked = by is .None
-    let .Some((taken, full)) = soak(mut cooldown, mut last, amount) else { return false }
+    let .Some((taken, full)) = soak(mut cooldown, mut last, amount) else {
+        // vanilla's enderman tries to leave even when the damage does not land
+        w.startle(mut m, unprovoked)
+        return false
+    }
     m.cooldown = cooldown
     m.last_hurt = last
     // A witch shrugs off most magic.
@@ -469,7 +504,9 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
         damage = damage * std.num.max(25 - 5 * level_in(m.effects, RESISTANCE), 0).to_f64().to_f32() / 25.0
     }
     m.health = std.f32.max(m.health - damage, 0.0)
-    if panics(cause) { m.brain.panic = PANIC_TICKS }
+    // a wolf runs only from what the land does to it, and stands up for anything
+    if panics(cause) && (m.kind != .Wolf || cause == .Cactus || cause == .HotFloor || cause == .InFire || cause == .Lava || cause == .OnFire) { m.brain.panic = PANIC_TICKS }
+    m.sitting = false
     m.kept = false
     m.idle = 0
     if by is .Some(k) {
@@ -491,10 +528,17 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
         m.news.push(move body)
     }
     m.love = 0
+    // a tamed wolf's tail shows its health
+    if m.tame { m.news.push(m.state()) }
+    if m.kind == .Squid && !unprovoked { w.ink(m) }
     if !m.alive() { w.kill_mob(mut m) }
-    // An enderman mostly leaves what hurts it when nobody did.
-    else if m.kind == .Enderman && unprovoked && w.herd.below(10) != 0 { let _ = w.teleport(mut m) }
+    else { w.startle(mut m, unprovoked) }
     true
+}
+
+/// An enderman mostly leaves what hurts it when nobody did.
+fn World.startle(mut w: World, mut m: Mob, unprovoked: bool) {
+    if m.kind == .Enderman && unprovoked && w.herd.below(10) != 0 { let _ = w.teleport(mut m) }
 }
 
 /// How fast speed and slowness let it walk.
@@ -531,7 +575,7 @@ fn World.tick_mob_effects(mut w: World, mut m: Mob) {
 fn World.kill_mob(mut w: World, mut m: Mob) {
     m.news.push(entity_event(m.entity, DEATH_EVENT))
     m.dead_ticks = 0
-    let scene = Scene.mob(m.kind.name(), m.fire > 0, m.credit > 0, m.looting, m.smelts, WOOL[m.color.to_u64()].clone())
+    let scene = Scene.mob(m.kind.name(), m.fire > 0, m.credit > 0, m.looting, m.smelts, if m.kind == .Sheep { WOOL[m.color.to_u64()].clone() } else { "" })
     // The young and the slimes above the smallest leave nothing, and a shorn sheep no wool.
     let drops = if m.age < 0 || m.size > 1 { [] } else { w.survival.entity_drops(w.data, move scene, mut w.ground.random) }
     for (name, count) in drops {
@@ -626,6 +670,9 @@ fn World.sunburns(mut w: World, m: Mob) -> bool {
 
 // ---- the tick
 
+/// Kept whether anyone is near or not, and counted in no cap.
+fn Mob.stays(m: Mob) -> bool { m.kind.category() == 1 || m.carried != 0 || m.from_bucket }
+
 /// Counts how long nobody was near, and says whether a monster is to go.
 fn World.despawns(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
     let nearest: f64 = 1000000000.0
@@ -634,8 +681,9 @@ fn World.despawns(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
         nearest = std.num.min(nearest, std.f64.sqrt(dx * dx + dy * dy + dz * dz))
     }
     if nearest < DESPAWN_NEAR { m.idle = 0 }
-    if !m.kind.monster() || m.carried != 0 { return false }
-    (nearest > DESPAWN_FAR && !players.is_empty()) || (nearest > DESPAWN_NEAR && m.idle > IDLE_TICKS && w.herd.below(800) == 0)
+    if m.stays() { return false }
+    let far: f64 = if m.kind.fish() { 64.0 } else { DESPAWN_FAR }
+    (nearest > far && !players.is_empty()) || (nearest > DESPAWN_NEAR && m.idle > IDLE_TICKS && w.herd.below(800) == 0)
 }
 
 /// One tick of one mob. `false` when it is gone.
@@ -663,12 +711,21 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
             return false
         }
     }
-    if !m.kind.monster() { w.grow(mut m) }
+    if !m.kind.monster() && !m.kind.fish() { w.grow(mut m) }
+    if m.brain.full > 0 { m.brain.full = std.num.max(m.brain.full - w.herd.below(3).to_i64().to_i32(), 0) }
     if m.kind == .Enderman { w.tick_enderman(mut m, players) }
     if !m.alive() { return true }
     if m.kind == .Witch { w.tick_witch(mut m, players) }
-    let (drive, jump) = if m.kind == .Slime { w.hop(mut m, players) } else { w.think(mut m, players) }
-    w.travel_mob(mut m, drive, jump)
+    if m.kind.swims() {
+        w.tick_swimmer(mut m, players)
+        if before.0 != m.x || before.1 != m.y || before.2 != m.z { m.kept = false }
+        return true
+    }
+    let (drive, jump) = if m.kind == .Slime { w.hop(mut m, players) } else if m.kind == .Wolf {
+        let seen = w.wolf_senses(mut m, players)
+        w.think(mut m, seen)
+    } else { w.think(mut m, players) }
+    if m.kind == .Rabbit { w.hop_rabbit(mut m, drive, jump) } else { w.travel_mob(mut m, drive, jump) }
     if m.kind == .Slime { w.slime_touch(m, players) }
     if m.kind == .Chicken && m.age >= 0 {
         m.egg -= 1
@@ -767,6 +824,7 @@ fn Mob.look(m: Mob) -> u16 {
         | (if level_in(m.effects, INVISIBILITY) > 0 { 32 } else { 0 }) | (if level_in(m.effects, GLOWING) > 0 { 64 } else { 0 })
         | (if m.kind == .Enderman { (if m.brain.target >= 0 { 128 } else { 0 }) | (if m.stared { 256 } else { 0 }) | (if m.carried != 0 { 512 } else { 0 }) } else { 0 })
         | (if !m.drink.is_empty() { 1024 } else { 0 })
+        | (if m.sitting { 2048 } else { 0 }) | (if m.anger > 0 { 4096 } else { 0 })
 }
 
 fn Mob.state(m: Mob) -> std.bytes.Bytes {
@@ -789,7 +847,7 @@ fn Mob.state(m: Mob) -> std.bytes.Bytes {
         put_varint(mut body, TYPE_BYTE)
         body.push_byte(if m.aggressive { FLAG_AGGRESSIVE } else { 0 })
     }
-    if m.kind == .Spider {
+    if m.kind.spider() {
         body.push_byte(DATA_CLIMBING)
         put_varint(mut body, TYPE_BYTE)
         body.push_byte(if m.climbing { 1 } else { 0 })
@@ -820,10 +878,26 @@ fn Mob.state(m: Mob) -> std.bytes.Bytes {
         put_varint(mut body, TYPE_INT)
         vascular.put_var(mut body, m.size.to_u32().to_i32())
     }
-    if !m.kind.monster() {
+    if m.kind.fish() {
+        body.push_byte(DATA_FROM_BUCKET)
+        put_varint(mut body, TYPE_BOOLEAN)
+        body.push_byte(if m.from_bucket { 1 } else { 0 })
+    }
+    if m.kind == .Salmon {
+        body.push_byte(DATA_SALMON_TYPE)
+        put_varint(mut body, TYPE_INT)
+        vascular.put_var(mut body, m.color.to_u32().to_i32())
+    }
+    if !m.kind.monster() && !m.kind.fish() {
         body.push_byte(DATA_BABY)
         put_varint(mut body, TYPE_BOOLEAN)
         body.push_byte(if m.age < 0 { 1 } else { 0 })
+    }
+    if m.kind == .Wolf { m.wolf_data(mut body) }
+    if m.kind == .Rabbit {
+        body.push_byte(DATA_RABBIT_TYPE)
+        put_varint(mut body, TYPE_INT)
+        vascular.put_var(mut body, m.color.to_u32().to_i32())
     }
     if m.kind == .Sheep {
         body.push_byte(DATA_WOOL)
@@ -981,6 +1055,14 @@ fn Mob.tag(m: Mob, names: StateNames) -> marrow.Tag {
         for one in m.effects { list.push(effect_tag(one)) }
         fields.push(field("active_effects", .List(list)))
     }
+    if m.kind == .Wolf { m.save_wolf(mut fields) }
+    if m.kind == .Rabbit {
+        fields.push(field("RabbitType", .Int(m.color.to_u32().to_i32())))
+        fields.push(field("MoreCarrotTicks", .Int(m.brain.full)))
+    }
+    if m.kind.swims() { fields.push(field("Air", .Short(m.brain.air.to_i16()))) }
+    if m.kind.fish() { fields.push(field("FromBucket", .Byte(if m.from_bucket { 1 } else { 0 }))) }
+    if m.kind == .Salmon { fields.push(field("type", .Str(SALMON_NAMES[m.color.to_u64()].clone()))) }
     if m.kind == .Slime { fields.push(field("Size", .Int(m.size.to_u32().to_i32() - 1))) }
     if m.carried != 0 { fields.push(field("carriedBlockState", names.to_tag(m.carried))) }
     .Compound(fields)
@@ -1000,12 +1082,23 @@ fn World.fill_mob(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) {
     }
     // The size first, since the health goes by it.
     if kind == .Slime { w.size_slime(mut m, std.num.clamp((marrow.int_field(fields, "Size") ?? 0) + 1, 1, 16).to_i64().to_u64().to_u8()) }
+    if kind == .Wolf {
+        m.load_wolf(fields)
+        m.anger_end = w.pulse.time.to_i64() + m.anger.to_i64()
+    }
     for f in fields {
         if f.name == "Health" && f.tag is .Float(n) && n.is_finite() && n > 0.0 { m.health = std.f32.min(n, m.max_health()) }
         if f.name == "active_effects" && f.tag is .List(saved) {
             for one in saved {
                 if one is .Compound(of) { if saved_effect(of) is .Some(found) { m.give(found) } }
             }
+        }
+        if f.name == "RabbitType" && f.tag is .Int(n) && kind == .Rabbit && n >= 0 && n < 6 { m.color = n.to_i64().to_u64().to_u8() }
+        if f.name == "MoreCarrotTicks" && f.tag is .Int(n) && kind == .Rabbit { m.brain.full = std.num.clamp(n, 0, CARROT_FULL) }
+        if f.name == "Air" && f.tag is .Short(n) { m.brain.air = std.num.clamp(n.to_i32(), AIR_LOW, AIR_TICKS) }
+        if f.name == "FromBucket" && f.tag is .Byte(n) { m.from_bucket = kind.fish() && n != 0 }
+        if f.name == "type" && f.tag is .Str(name) && kind == .Salmon {
+            for i in 0..3u64 { if SALMON_NAMES[i] == name { w.size_salmon(mut m, i.to_u8()) } }
         }
         if f.name == "carriedBlockState" && kind == .Enderman { m.carried = w.names.from_tag(f.tag) catch { _ => 0 } }
         if f.name == "Fire" && f.tag is .Int(n) { m.fire = std.num.clamp(n, 0, 32000) }
@@ -1023,7 +1116,7 @@ fn World.fill_mob(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) {
             }
         }
     }
-    if !kind.monster() {
+    if !kind.monster() && !kind.fish() {
         for f in fields {
             if f.name == "Age" && f.tag is .Int(n) { m.age = std.num.clamp(n, BABY_AGE, -BABY_AGE) }
             if f.name == "InLove" && f.tag is .Int(n) { m.love = std.num.clamp(n, 0, LOVE_TICKS) }

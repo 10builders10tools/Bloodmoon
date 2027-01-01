@@ -1,0 +1,301 @@
+/// Wolves, as vanilla's `Wolf` and `TamableAnimal`: wild and tamed, whom they fight and how they
+/// keep to their owner.
+namespace server
+
+const DATA_WOLF_FLAGS: u8 = 18
+const DATA_WOLF_OWNER: u8 = 19
+const DATA_COLLAR: u8 = 21
+const DATA_ANGER_END: u8 = 22
+const DATA_WOLF_VARIANT: u8 = 23
+const TYPE_OPTIONAL_ENTITY: u64 = 13
+const TYPE_LONG: u64 = 2
+const TYPE_WOLF_VARIANT: u64 = 25
+const SITTING_BIT: u8 = 1
+const TAME_BIT: u8 = 4
+const TAME_FAILED_EVENT: i8 = 6
+const TAMED_EVENT: i8 = 7
+const TAME_HEALTH: f32 = 40.0
+const RED_COLLAR: u8 = 14
+const FOLLOW_FROM: f64 = 10.0
+const FOLLOW_TO: f64 = 2.0
+const TELEPORT_FROM: f64 = 12.0
+const HUNT_RANGE: f64 = 16.0
+const ANGER_TICKS: i32 = 400
+
+/// The registry lists the variants by name: ashen, black, chestnut, pale, rusty, snowy,
+/// spotted, striped, woods.
+fn wolf_variant(biome: str) -> u8 {
+    if biome == "snowy_taiga" { 0 }
+    else if biome == "old_growth_pine_taiga" { 1 }
+    else if biome == "old_growth_spruce_taiga" { 2 }
+    else if biome == "jungle" || biome == "sparse_jungle" || biome == "bamboo_jungle" { 4 }
+    else if biome == "grove" { 5 }
+    else if biome == "savanna" || biome == "savanna_plateau" || biome == "windswept_savanna" { 6 }
+    else if biome == "badlands" || biome == "eroded_badlands" || biome == "wooded_badlands" { 7 }
+    else if biome == "forest" { 8 }
+    else { 3 }
+}
+
+fn World.wolf_variant_at(w: World, x: i32, y: i32, z: i32) -> u8 {
+    if w.biome_at(x, y, z) is .Some(biome) && w.spawns.get_view(biome) is .Some(spawns) { spawns.wolf } else { 3 }
+}
+
+fn owner_of(m: Mob, players: Vec<Prey>) -> Option<Prey> {
+    if !m.tame { return .None }
+    for p in players { if p.uuid == m.owner { return .Some(p) } }
+    .None
+}
+
+/// Vanilla's `wantsToAttack`: no creepers, and none of the same owner.
+fn Mob.would_fight(m: Mob, o: Mob) -> bool {
+    o.alive() && o.entity != m.entity && o.kind != .Creeper && !(m.tame && o.tame && o.owner == m.owner)
+}
+
+/// Picks whom to fight and gives back the players, with that mob among them so the goals that
+/// hunt players hunt it too.
+fn World.wolf_senses(mut w: World, mut m: Mob, players: Vec<Prey>) -> Vec<Prey> {
+    if m.anger > 0 { m.anger -= 1 }
+    w.wolf_target(mut m, players)
+    let seen: Vec<Prey> = []
+    for p in players { seen.push(p) }
+    if w.herd.mobs.get_view(m.brain.target) is .Some(o) {
+        seen.push(Prey { entity: o.entity, x: o.x, y: o.y, z: o.z, eye: o.y + o.eyes, sneaking: false, attackable: true, tempts: 0, guard: .None, uuid: o.uuid })
+    }
+    seen
+}
+
+fn World.wolf_target(mut w: World, mut m: Mob, players: Vec<Prey>) {
+    if m.brain.target >= 0 {
+        let there: Option<(f64, f64, f64)> = if w.herd.mobs.get_view(m.brain.target) is .Some(o) {
+            if o.alive() { .Some((o.x, o.y, o.z)) } else { .None }
+        } else if player_in(players, m.brain.target) is .Some(p) {
+            if p.attackable { .Some((p.x, p.y, p.z)) } else { .None }
+        } else { .None }
+        if there is .Some(at) && distance_to(m, at.0, at.1, at.2) <= HUNT_RANGE {} else { m.brain.target = -1 }
+    }
+    // For its owner: what struck them in the last five seconds, then what they just struck.
+    if !m.sitting && owner_of(m, players) is .Some(owner) {
+        for id in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(id) is .Some(o) && m.would_fight(o) && distance_to(m, o.x, o.y, o.z) <= HUNT_RANGE
+                && ((o.brain.bit == owner.entity && o.brain.ticks - o.brain.bit_at < 100)
+                    || (o.brain.hurt_by == owner.entity && o.brain.ticks - o.brain.hurt_at < 10)) {
+                m.brain.target = id
+                break
+            }
+        }
+    }
+    if m.brain.hurt_by >= 0 && m.brain.hurt_at != m.brain.answered {
+        m.brain.answered = m.brain.hurt_at
+        if player_in(players, m.brain.hurt_by) is .Some(p) && p.attackable && !(m.tame && p.uuid == m.owner) {
+            m.brain.target = p.entity
+            w.rouse(m, p.uuid)
+        }
+    }
+    if m.brain.target < 0 && m.anger > 0 {
+        for p in players {
+            if p.uuid != m.angry_at { continue }
+            // a dead one is forgiven
+            if !p.attackable { m.anger = 0 } else if distance_to(m, p.x, p.y, p.z) <= HUNT_RANGE { m.brain.target = p.entity }
+        }
+        for id in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(id) is .Some(o) && o.uuid == m.angry_at && o.alive() && distance_to(m, o.x, o.y, o.z) <= HUNT_RANGE { m.brain.target = id }
+        }
+    }
+    if m.brain.target < 0 && w.herd.below(10) == 0 {
+        let nearest = HUNT_RANGE
+        for id in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(id) is .Some(o) && m.would_fight(o)
+                && (o.kind == .Skeleton || (!m.tame && (o.kind == .Sheep || o.kind == .Rabbit))) {
+                let d = distance_to(m, o.x, o.y, o.z)
+                if d < nearest && w.sees((m.x, m.y + m.eyes, m.z), (o.x, o.y + o.eyes, o.z)) {
+                    nearest = d
+                    m.brain.target = id
+                }
+            }
+        }
+    }
+    if m.brain.target < 0 { return }
+    if w.herd.mobs.get_view(m.brain.target) is .Some(o) { m.angry_at = o.uuid }
+    else if player_in(players, m.brain.target) is .Some(p) { m.angry_at = p.uuid }
+    if m.anger < ANGER_TICKS {
+        m.anger = ANGER_TICKS + w.herd.below(381).to_i64().to_i32()
+        m.anger_end = w.pulse.time.to_i64() + m.anger.to_i64()
+        m.kept = false
+    }
+}
+
+/// Vanilla's `setAlertOthers`: the wolves around of the same owner, or also wild, turn on them too.
+fn World.rouse(mut w: World, m: Mob, on: [u8; 16]) {
+    let near: Vec<i64> = []
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(o) && o.kind == .Wolf && o.alive() && o.tame == m.tame && o.owner == m.owner && o.brain.target < 0
+            && distance_to(m, o.x, o.y, o.z) <= HUNT_RANGE { near.push(id) }
+    }
+    for id in near {
+        let .Some(o) = w.herd.mobs.remove(id) else { continue }
+        o.angry_at = on
+        o.anger = ANGER_TICKS
+        o.anger_end = w.pulse.time.to_i64() + ANGER_TICKS.to_i64()
+        o.kept = false
+        w.herd.mobs.insert(id, move o)
+    }
+}
+
+/// A wolf's bite on another mob. A tamed one's counts for its owner.
+fn World.wolf_bite(mut w: World, m: Mob, target: i64) {
+    let .Some(o) = w.herd.mobs.remove(target) else { return }
+    let by: Option<Killer> = if m.tame { .Some(Killer { entity: m.entity, name: "entity.minecraft.wolf", looting: 0, smelts: false }) } else { .None }
+    if o.hurt_by(mut w, .Mob, m.attack(), by) {
+        let speed: (f64, f64, f64) = knock((o.vx, o.vy, o.vz), DEFAULT_KNOCKBACK, m.x - o.x, m.z - o.z, o.ground)
+        o.vx = speed.0
+        o.vy = speed.1
+        o.vz = speed.2
+    }
+    w.herd.mobs.insert(target, move o)
+}
+
+/// Whether the owner is `from` or farther off.
+fn trails(m: Mob, players: Vec<Prey>, from: f64) -> bool {
+    if m.sitting { return false }
+    let .Some(p) = owner_of(m, players) else { return false }
+    distance_to(m, p.x, p.y, p.z) >= from
+}
+
+/// Vanilla's `FollowOwnerGoal.tick`: walk to them, or when they are far, be there.
+fn World.heel(mut w: World, mut m: Mob, players: Vec<Prey>) {
+    let .Some(p) = owner_of(m, players) else { return }
+    let far = distance_to(m, p.x, p.y, p.z) >= TELEPORT_FROM
+    if !far { m.brain.look_at(p.x, p.eye, p.z) }
+    m.brain.path_wait -= 1
+    if m.brain.path_wait > 0 { return }
+    m.brain.path_wait = 5
+    if far { w.join_owner(mut m, p) } else { let _ = w.walk_to(mut m, block_of(p), 1.0) }
+}
+
+/// Ten tries at a free place two or three blocks from the owner.
+fn World.join_owner(mut w: World, mut m: Mob, p: Prey) {
+    let at = block_of(p)
+    for _ in 0..10 {
+        let dx = w.herd.below(7).to_i64().to_i32() - 3
+        let dz = w.herd.below(7).to_i64().to_i32() - 3
+        if dx > -2 && dx < 2 && dz > -2 && dz < 2 { continue }
+        let (x, y, z) = (at.0 + dx, at.1 + w.herd.below(3).to_i64().to_i32() - 1, at.2 + dz)
+        let .Some(below) = w.block(x, y - 1, z) else { continue }
+        if !w.has_flag(below, bloodmoon_data.FLAG_SOLID) || w.name_at(x, y - 1, z).ends_with("_leaves") { continue }
+        let (cx, cy, cz) = (x.to_f64() + 0.5, y.to_f64(), z.to_f64() + 0.5)
+        let half = m.width / 2.0
+        let low: [f64; 3] = [cx - half, cy, cz - half]
+        let high: [f64; 3] = [cx + half, cy + m.height, cz + half]
+        if !w.clear_box(low, high) || !w.dry(low, high) { continue }
+        m.x = cx
+        m.y = cy
+        m.z = cz
+        m.vx = 0.0
+        m.vy = 0.0
+        m.vz = 0.0
+        m.fall = 0.0
+        m.brain.stop()
+        m.kept = false
+        m.report()
+        return
+    }
+}
+
+fn Mob.order_sit(mut m: Mob, sit: bool) {
+    m.sitting = sit
+    m.brain.target = -1
+    m.brain.stop()
+    m.kept = false
+}
+
+/// What a click on a wolf does. `.None` leaves it to the feeding of any animal.
+fn World.tend_wolf(mut w: World, mut c: Conn, mut m: Mob, hand: i32) -> Option<bool> {
+    let held = c.bag.held(hand)
+    let name: str = if held.is_empty() { "" } else { w.items.menus.items.list[held.item].name.clone() }
+    if !m.tame {
+        if name != "bone" || m.anger > 0 { return .Some(false) }
+        use_up(mut c, mut w, hand)
+        let won = w.herd.below(3) == 0
+        if won {
+            m.tame = true
+            m.owner = c.uuid
+            m.health = TAME_HEALTH
+            m.order_sit(true)
+        }
+        m.news.push(entity_event(m.entity, if won { TAMED_EVENT } else { TAME_FAILED_EVENT }))
+        m.news.push(m.state())
+        return .Some(true)
+    }
+    let food = !held.is_empty() && tagged(w.data, "item", "minecraft:wolf_food", held.item)
+    if food && m.health < m.max_health() {
+        let points = w.data.items[held.item].nutrition.to_i32()
+        m.health = std.f32.min(m.health + (if points > 0 { 2 * points } else { 2 }).to_f64().to_f32(), m.max_health())
+        use_up(mut c, mut w, hand)
+        w.sound("entity.generic.eat", m.x, m.y, m.z)
+        m.news.push(m.state())
+        return .Some(true)
+    }
+    if food && (m.age < 0 || (m.age == 0 && m.love == 0)) { return .None }
+    if m.owner != c.uuid { return .Some(false) }
+    if name.ends_with("_dye") && color_named(name[0..name.len() - "_dye".len()].clone()) is .Some(color) && color != m.collar {
+        m.collar = color
+        m.kept = false
+        m.news.push(m.state())
+        use_up(mut c, mut w, hand)
+        return .Some(true)
+    }
+    if hand != 0 { return .Some(false) }
+    m.order_sit(!m.sitting)
+    m.news.push(m.state())
+    .Some(true)
+}
+
+/// The wolf's part of the entity data.
+fn Mob.wolf_data(m: Mob, mut body: std.bytes.Bytes) {
+    body.push_byte(DATA_WOLF_FLAGS)
+    put_varint(mut body, TYPE_BYTE)
+    body.push_byte((if m.sitting { SITTING_BIT } else { 0 }) | (if m.tame { TAME_BIT } else { 0 }))
+    body.push_byte(DATA_WOLF_OWNER)
+    put_varint(mut body, TYPE_OPTIONAL_ENTITY)
+    body.push_byte(if m.tame { 1 } else { 0 })
+    if m.tame { for b in m.owner { body.push_byte(b) } }
+    body.push_byte(DATA_COLLAR)
+    put_varint(mut body, TYPE_INT)
+    vascular.put_var(mut body, m.collar.to_u32().to_i32())
+    body.push_byte(DATA_ANGER_END)
+    put_varint(mut body, TYPE_LONG)
+    vascular.put_varlong(mut body, if m.anger > 0 { m.anger_end } else { -1 })
+    body.push_byte(DATA_WOLF_VARIANT)
+    put_varint(mut body, TYPE_WOLF_VARIANT)
+    vascular.put_var(mut body, m.color.to_u32().to_i32())
+}
+
+fn Mob.save_wolf(m: Mob, mut fields: Vec<marrow.Field>) {
+    if m.tame {
+        let owner: Vec<u8> = []
+        for i in 0..16u64 { owner.push(m.owner[i]) }
+        fields.push(field("bloodmoon:owner", .ByteArray(move owner)))
+    }
+    let on: Vec<u8> = []
+    for i in 0..16u64 { on.push(m.angry_at[i]) }
+    fields.push(field("Sitting", .Byte(if m.sitting { 1 } else { 0 })))
+    fields.push(field("CollarColor", .Byte(m.collar.to_i8())))
+    fields.push(field("bloodmoon:anger", .Int(m.anger)))
+    fields.push(field("bloodmoon:angry_at", .ByteArray(move on)))
+}
+
+/// Before the health is read, since a tamed one has more.
+fn Mob.load_wolf(mut m: Mob, fields: Vec<marrow.Field>) {
+    for f in fields {
+        if f.name == "bloodmoon:owner" && f.tag is .ByteArray(b) && b.len() == 16 {
+            m.tame = true
+            for i in 0..16u64 { m.owner[i] = b[i] }
+        }
+        if f.name == "Sitting" && f.tag is .Byte(n) { m.sitting = n != 0 }
+        if f.name == "CollarColor" && f.tag is .Byte(n) && n >= 0 && n < 16 { m.collar = n.to_u8() }
+        if f.name == "bloodmoon:anger" && f.tag is .Int(n) { m.anger = std.num.clamp(n, 0, 2 * ANGER_TICKS) }
+        if f.name == "bloodmoon:angry_at" && f.tag is .ByteArray(b) && b.len() == 16 {
+            for i in 0..16u64 { m.angry_at[i] = b[i] }
+        }
+    }
+}

@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.31"
+pub const VERSION: str = "0.0.35"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -41,7 +41,7 @@ fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
         if clients.get_view(fd) is .Some(client) {
             let c = client.conn
             if c.state == .Play && !c.closing { out.push(Prey {
-                entity: c.entity, x: c.pose.x, y: c.pose.y, z: c.pose.z, eye: c.pose.y + (if c.pose.sneaking { SNEAKING_EYES } else { EYES }),
+                entity: c.entity, uuid: c.uuid, x: c.pose.x, y: c.pose.y, z: c.pose.z, eye: c.pose.y + (if c.pose.sneaking { SNEAKING_EYES } else { EYES }),
                 sneaking: c.pose.sneaking, // The dead still keep monsters from despawning.
                 attackable: c.vitals.mode == .Survival && !c.vitals.dead(),
                 safe: if c.vitals.grace > 0 { std.f32.MAX } else if c.vitals.cooldown > 10 { c.vitals.last_hurt } else { 0.0 },

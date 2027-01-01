@@ -1,0 +1,147 @@
+/// Rabbits, as vanilla's `Rabbit`: their kinds, how they hop, run off and raid carrots.
+namespace server
+
+const DATA_RABBIT_TYPE: u8 = 18
+const HOP_EVENT: i8 = 1
+const MOST_CARROT_AGE: u16 = 7
+/// Ticks a fed rabbit leaves the carrots be.
+const CARROT_FULL: i32 = 40
+const RAID_RANGE: i32 = 16
+const RAID_LIMIT: i32 = 600
+
+/// Vanilla's `getRandomRabbitVariant`: brown, white, black, splotched, gold and salt are 0 to 5.
+fn World.rabbit_kind(mut w: World, x: i32, y: i32, z: i32) -> u8 {
+    let r = w.herd.below(100)
+    let white = false
+    let gold = false
+    if w.biome_at(x, y, z) is .Some(biome) && w.spawns.get_view(biome) is .Some(spawns) {
+        white = spawns.white_rabbits
+        gold = spawns.gold_rabbits
+    }
+    if white { if r < 80 { 1 } else { 3 } } else if gold { 4 } else if r < 50 { 0 } else if r < 90 { 5 } else { 2 }
+}
+
+/// Vanilla's group data: the others of a spawned group are the first one's kind, and young
+/// rabbits are born to it.
+fn World.group_variant(mut w: World, id: i64, group: Option<u8>) -> u8 {
+    let .Some(m) = w.herd.mobs.remove(id) else { return group ?? 0 }
+    if group is .Some(kind) {
+        m.color = kind
+        if m.kind == .Rabbit {
+            m.age = BABY_AGE
+            w.fit(mut m)
+        }
+    }
+    let kind = m.color
+    w.herd.mobs.insert(id, move m)
+    kind
+}
+
+/// Vanilla's rabbit goes nowhere on the ground but by a hop, and rests between two.
+fn World.hop_rabbit(mut w: World, mut m: Mob, drive: f64, jump: bool) {
+    let wet = w.fluid(m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32()) != 0
+    if wet || !m.ground {
+        w.travel_mob(mut m, drive, wet && jump)
+        return
+    }
+    if m.brain.airborne {
+        m.brain.airborne = false
+        m.brain.jump_delay = if drive >= 2.2 { 3 } else { 10 }
+    }
+    if m.brain.jump_delay > 0 || drive <= 0.0 {
+        w.travel_mob(mut m, 0.0, false)
+        return
+    }
+    m.vy = (if jump { 0.5 } else if drive <= 0.6 { 0.2 } else { 0.3 }) + 0.1 * level_in(m.effects, JUMP_BOOST).to_f64()
+    if m.vx * m.vx + m.vz * m.vz < 0.01 {
+        // the push up and ahead of `jumpFromGround`, a young one's lower
+        let (up, ahead): (f64, f64) = if m.age < 0 { (0.0447, 0.0894) } else { (0.0832, 0.0555) }
+        let angle = m.yaw.to_f64() * TURN / 360.0
+        m.vy += up
+        m.vx -= std.f64.sin(angle) * ahead
+        m.vz += std.f64.cos(angle) * ahead
+    }
+    m.ground = false
+    m.brain.airborne = true
+    m.news.push(entity_event(m.entity, HOP_EVENT))
+    w.travel_mob(mut m, drive, false)
+}
+
+/// Who a rabbit runs from: a player close by, else a wolf, else a monster closer still.
+fn World.threat(w: World, m: Mob, players: Vec<Prey>) -> Option<(f64, f64)> {
+    for p in players {
+        if p.attackable && distance_to(m, p.x, p.y, p.z) < 8.0 && w.sees_player(m, p) { return .Some((p.x, p.z)) }
+    }
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(o) && o.alive() && (o.kind == .Wolf || o.kind.monster())
+            && distance_to(m, o.x, o.y, o.z) < (if o.kind == .Wolf { 10.0 } else { 4.0 }) { return .Some((o.x, o.z)) }
+    }
+    .None
+}
+
+fn World.want_flight(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
+    let .Some(from) = w.threat(m, players) else { return false }
+    let near = (m.x - from.0) * (m.x - from.0) + (m.z - from.1) * (m.z - from.1)
+    for _ in 0..5 {
+        let .Some(to) = w.random_spot(m, 16, 7, false) else { continue }
+        let (dx, dz) = (to.0.to_f64() + 0.5 - from.0, to.2.to_f64() + 0.5 - from.1)
+        if dx * dx + dz * dz < near { continue }
+        m.brain.goal = to
+        m.brain.path.clear()
+        return true
+    }
+    false
+}
+
+/// Fully grown carrots on farmland.
+fn World.ripe_carrots(w: World, at: (i32, i32, i32)) -> bool {
+    let .Some(state) = w.block(at.0, at.1, at.2) else { return false }
+    let block = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()]
+    if block.name != "carrots" || state - block.first_state != MOST_CARROT_AGE { return false }
+    let below = w.block(at.0, at.1 - 1, at.2) ?? 0
+    tagged(w.data, "block", "minecraft:supports_crops", w.data.states[below.to_u64()].block.to_u64())
+}
+
+/// Vanilla's `RaidGardenGoal`: now and then a hungry rabbit looks for the nearest carrots.
+fn World.want_carrots(mut w: World, mut m: Mob) -> bool {
+    if m.brain.raid_wait > 0 {
+        m.brain.raid_wait -= 1
+        return false
+    }
+    m.brain.raid_wait = 100 + w.herd.below(100).to_i64().to_i32()
+    if m.brain.full > 0 { return false }
+    let (x, y, z) = (m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32())
+    let best: Option<(i32, i32, i32)> = .None
+    let nearest: i32 = 100000
+    for dx in -RAID_RANGE..RAID_RANGE + 1 {
+        for dz in -RAID_RANGE..RAID_RANGE + 1 {
+            for dy in -1i32..2 {
+                let far = dx * dx + dy * dy + dz * dz
+                if far < nearest && w.ripe_carrots((x + dx, y + dy, z + dz)) {
+                    nearest = far
+                    best = .Some((x + dx, y + dy, z + dz))
+                }
+            }
+        }
+    }
+    let .Some(at) = best else { return false }
+    m.brain.crop = at
+    m.brain.raid_ticks = 0
+    true
+}
+
+fn World.raid(mut w: World, mut m: Mob) {
+    let at = m.brain.crop
+    let (x, y, z) = (at.0.to_f64() + 0.5, at.1.to_f64(), at.2.to_f64() + 0.5)
+    m.brain.look_at(x, y, z)
+    if distance_to(m, x, y, z) >= 1.0 {
+        m.brain.raid_ticks += 2
+        let _ = w.walk_to(mut m, at, 0.7)
+        return
+    }
+    let state = w.at_state(at)
+    w.put_state(at, state - 1)
+    m.brain.full = CARROT_FULL
+    m.brain.raid_wait = 5
+    m.brain.raid_ticks = RAID_LIMIT
+}

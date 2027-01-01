@@ -8,6 +8,7 @@ pub const HOLDS_ZOMBIE: u8 = 2
 pub const HOLDS_SKELETON: u8 = 3
 pub const HOLDS_SPIDER: u8 = 4
 pub const HOLDS_MINE_CHEST: u8 = 5
+pub const HOLDS_CAVE_SPIDER: u8 = 6
 pub const HOLDS_SHIP_MAP: u8 = 7
 const HOLDS_SHIP_TREASURE: u8 = 8
 const HOLDS_SHIP_SUPPLY: u8 = 9

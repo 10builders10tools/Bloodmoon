@@ -51,6 +51,21 @@ test "a hopper fills a stand by its faces, one bottle a slot" {
     }
 }
 
+test "a hopper puts one empty bottle in each place of a stand" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        put(mut w, (0, 0, 0), state_of(w, "brewing_stand", []))
+        w.add_stand((0, 0, 0))
+        let parts: Vec<(i32, i32, i32)> = [(0, 0, 0)]
+        let side = placing.opposite(placing.UP)
+        let glass = item(w, "glass_bottle", 64)
+        assert w.put_in(parts, mut glass, side)
+        assert !w.put_in(parts, mut glass, side) && glass.count == 61
+        let stacks = w.boxes.items.get_cloned(box_key((0, 0, 0))) ?? []
+        for i in 0..3u64 { assert stacks[i].count == 1 }
+    }
+}
+
 test "arrows around a lingering potion take its potion" {
     provide { std.sys.Host } {
         let w = survival_world()?
