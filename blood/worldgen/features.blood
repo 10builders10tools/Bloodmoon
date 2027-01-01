@@ -178,6 +178,12 @@ pub struct Features {
     palette: Palette
     sin: Vec<f32> = []
     foliage: Vec<Simplex> = []
+    // Vanilla's temperature noises, and what each biome of the tree is like.
+    frozen: Vec<Simplex> = []
+    warmth: Vec<Simplex> = []
+    climates: Vec<Climate> = []
+    no_snow: u64 = 0
+    holds_snow: u64 = 0
     ints: Vec<IntRange> = []
     predicates: Vec<Predicate> = []
     providers: Vec<Provider> = []
@@ -918,11 +924,19 @@ pub fn Features.load(dir: str, assets: str, tree: BiomeTree, seed: Seed) -> Feat
         palette: Palette.load(assets)?,
         sin: sine_table(),
         foliage: simplex_octaves(2345, 1),
+        frozen: simplex_octaves(3456, 3),
+        warmth: simplex_octaves(1234, 1),
     }
     f.features.push(Feature { kind: F_NONE })
     for tag in PLANT_TAGS {
         let _ = f.palette.tag(tag)?
     }
     f.order(tree.names)?
+    for name in tree.names {
+        let climate = f.climate_of(name)?
+        f.climates.push(climate)
+    }
+    f.no_snow = f.palette.tag("cannot_support_snow_layer")?
+    f.holds_snow = f.palette.tag("support_override_snow_layer")?
     f
 }

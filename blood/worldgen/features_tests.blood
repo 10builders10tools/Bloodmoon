@@ -224,3 +224,28 @@ test "grass, flowers and cactus stand on their soil" {
         assert grass > 100 && cactus > 0
     }
 }
+
+test "snow and ice lie where it is cold and nowhere else" {
+    provide { std.sys.Host } {
+        let tree = overworld_tree()?
+        let f = load_features(tree, 0)?
+        let p = f.palette
+        let (water, grass) = (p.state("water")?, p.state("grass_block")?)
+        for (name, cold) in [("snowy_plains", true), ("plains", false)] {
+            let blocks = Vec.filled<u16>(98304, p.air)
+            // ground in one column, water in the next, up to y 63
+            blocks[127] = grass
+            blocks[127 + 384] = water
+            let biome: u8 = 0
+            while tree.names[biome.to_u64()] != name { biome += 1 }
+            let around: Vec<Vec<u8>> = []
+            for _ in 0..9 { around.push(Vec.filled<u8>(1536, biome)) }
+            f.freeze(0, 0, mut blocks, around)?
+            assert (blocks[128] == p.state("snow")?) == cold
+            assert blocks[127] == (if cold { p.with(grass, "snowy", "true") } else { grass })
+            assert blocks[127 + 384] == (if cold { p.state("ice")? } else { water })
+            // no snow on the new ice
+            assert blocks[128 + 384] == p.air
+        }
+    }
+}
