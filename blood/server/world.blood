@@ -49,6 +49,8 @@ pub struct World {
     // shortcut: portals already in a world from elsewhere are not known until their chunk loads.
     portals: Map<u64, u8>,
     portals_changed: bool,
+    /// Portal blocks that went with their frame, for `settle` to tell the players.
+    closed: Vec<(i32, i32, i32)>,
     /// Entities that came through a portal, by the tick from which one takes them again.
     cooling: Map<u64, u64>,
     /// The portal block each entity touched, for those still waiting for the other side, and the
@@ -172,7 +174,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        dim: OVERWORLD, portal_block, obsidian, fire_block, portals: Map.new(), portals_changed: false, cooling: Map.new(), entering: Map.new(), held: [], tickets: [], path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
+        dim: OVERWORLD, portal_block, obsidian, fire_block, portals: Map.new(), portals_changed: false, closed: [], cooling: Map.new(), entering: Map.new(), held: [], tickets: [], path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -270,6 +272,9 @@ fn World.settle(mut w: World) {
     w.changed = w.changed.slice(0, first)
     for one in writes {
         if one.told { w.changed.push(solar.Change { x: one.x, y: one.y, z: one.z, state: one.state }) }
+    }
+    for at in std.mem.take(mut w.closed) {
+        if w.block(at.0, at.1, at.2) is .Some(state) { w.changed.push(solar.Change { x: at.0, y: at.1, z: at.2, state }) }
     }
     for c in listed { w.stale.push(chunk_at(c.x, c.z)) }
     let dispensing: Vec<(i32, i32, i32)> = []
