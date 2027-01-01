@@ -105,7 +105,7 @@ fn World.spawn_from(mut w: World, s: Spawner, players: Vec<Prey>) -> bool {
                 && m.y + m.height > y.to_f64() - SPAWN_RANGE && m.y < y.to_f64() + 1.0 + SPAWN_RANGE { near += 1 }
         }
         if near >= NEARBY_MOST { return true }
-        if !w.appear_at(kind, px, py.to_f64(), pz, players) { continue }
+        if w.appear_at(kind, px, py.to_f64(), pz, players) is .None { continue }
         w.level_event(x, y, z, SPAWNED_EVENT, 0, -1)
         any = true
     }

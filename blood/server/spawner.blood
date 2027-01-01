@@ -40,6 +40,7 @@ pub struct BiomeSpawns {
     river: bool = false,
     white_rabbits: bool = false,
     gold_rabbits: bool = false,
+    wolf: u8 = 3,
     /// Chance of one more group of animals in a new chunk.
     at_start: f64,
     /// In the tag for slimes above ground.
@@ -116,7 +117,7 @@ pub fn load_spawns(assets: str, biomes: Map<str, u64>) -> Map<u64, BiomeSpawns> 
         out.insert(biomes.lookup(name.clone()) ?? 0, BiomeSpawns {
             monsters, creatures, water, ambient, at_start, surface_slimes: slimy.contains(biomes.lookup(name.clone()) ?? 0),
             river: rivers.contains(biomes.lookup(name.clone()) ?? 0),
-            white_rabbits: white.contains(biomes.lookup(name.clone()) ?? 0), gold_rabbits: gold.contains(biomes.lookup(name.clone()) ?? 0),
+            white_rabbits: white.contains(biomes.lookup(name.clone()) ?? 0), gold_rabbits: gold.contains(biomes.lookup(name.clone()) ?? 0), wolf: wolf_variant(name),
         })
     }
     out
@@ -180,7 +181,7 @@ fn World.may_stand(mut w: World, kind: Kind, x: i32, y: i32, z: i32) -> bool {
     let ground = w.data.states[below.to_u64()].block.to_u64()
     let sky = w.light.light(solar.SKY, x, y, z) ?? 15
     let block = w.light.light(solar.BLOCK, x, y, z) ?? 0
-    if !kind.monster() { return std.num.max(sky, block) > 8 && tagged(w.data, "block", if kind == .Rabbit { "minecraft:rabbits_spawnable_on" } else { "minecraft:animals_spawnable_on" }, ground) }
+    if !kind.monster() { return std.num.max(sky, block) > 8 && tagged(w.data, "block", if kind == .Rabbit { "minecraft:rabbits_spawnable_on" } else if kind == .Wolf { "minecraft:wolves_spawnable_on" } else { "minecraft:animals_spawnable_on" }, ground) }
     w.data.blocks[ground].name != "bedrock" && w.data.blocks[ground].name != "magma_block" && w.dark_enough(x, y, z)
 }
 
@@ -205,31 +206,31 @@ fn World.dry(w: World, low: [f64; 3], high: [f64; 3]) -> bool {
     true
 }
 
-/// Puts a mob there when its box is free of blocks, water, mobs and players.
-fn World.appear_at(mut w: World, kind: Kind, x: f64, y: f64, z: f64, players: Vec<Prey>) -> bool {
-    if w.herd.mobs.len() >= MAX_MOBS { return false }
-    let .Some(type_id) = w.entity_type(kind.name()) else { return false }
+/// Puts a mob there when its box is free of blocks, water, mobs and players, and says which.
+fn World.appear_at(mut w: World, kind: Kind, x: f64, y: f64, z: f64, players: Vec<Prey>) -> Option<i64> {
+    if w.herd.mobs.len() >= MAX_MOBS { return .None }
+    let .Some(type_id) = w.entity_type(kind.name()) else { return .None }
     let size = w.data.entities[type_id.to_i64().to_u64()].size
     // A slime needs room for the size it is going to have.
     let cube: u8 = if kind == .Slime { w.slime_size() } else { 1 }
     let (half, height) = (size.width.to_f64() * cube.to_f64() / 2.0, size.height.to_f64() * cube.to_f64())
-    if !w.clear_box([x - half, y, z - half], [x + half, y + height, z + half]) { return false }
-    if !kind.swims() && !w.dry([x - half, y, z - half], [x + half, y + height, z + half]) { return false }
+    if !w.clear_box([x - half, y, z - half], [x + half, y + height, z + half]) { return .None }
+    if !kind.swims() && !w.dry([x - half, y, z - half], [x + half, y + height, z + half]) { return .None }
     for p in players {
-        if std.f64.abs(p.x - x) < half + HALF_WIDTH && std.f64.abs(p.z - z) < half + HALF_WIDTH && p.y < y + height && y < p.y + HEIGHT_STANDING { return false }
+        if std.f64.abs(p.x - x) < half + HALF_WIDTH && std.f64.abs(p.z - z) < half + HALF_WIDTH && p.y < y + height && y < p.y + HEIGHT_STANDING { return .None }
     }
     for id in w.herd.mobs.keys_view() {
         if w.herd.mobs.get_view(id) is .Some(m) {
             let reach = half + m.width / 2.0
-            if std.f64.abs(m.x - x) < reach && std.f64.abs(m.z - z) < reach && m.y < y + height && y < m.y + m.height { return false }
+            if std.f64.abs(m.x - x) < reach && std.f64.abs(m.z - z) < reach && m.y < y + height && y < m.y + m.height { return .None }
         }
     }
-    let .Some(id) = w.spawn_mob(kind, x, y, z) else { return false }
+    let .Some(id) = w.spawn_mob(kind, x, y, z) else { return .None }
     if kind == .Slime && w.herd.mobs.remove(id) is .Some(m) {
         w.size_slime(mut m, cube)
         w.herd.mobs.insert(id, move m)
     }
-    true
+    .Some(id)
 }
 
 /// One entry of a list, by weight.
@@ -261,6 +262,7 @@ fn World.spawn_pack(mut w: World, category: u64, at: (i64, i64), players: Vec<Pr
     for _ in 0..3 {
         let (x, z) = (x0, z0)
         let entry: Option<Entry> = .None
+        let group: Option<u8> = .None
         let tries = (w.herd.chance() * 4.0).ceil().to_i32().to_i64().to_u64()
         let done = 0u64
         while done < tries {
@@ -291,10 +293,12 @@ fn World.spawn_pack(mut w: World, category: u64, at: (i64, i64), players: Vec<Pr
             let .Some(found) = entry else { break }
             // Drawn, but not here yet: this pack is over.
             let .Some(kind) = found.kind else { break }
-            if !w.may_stand(kind, x, y, z) || !w.appear_at(kind, cx, y.to_f64(), cz, players) { continue }
+            if !w.may_stand(kind, x, y, z) { continue }
+            let .Some(id) = w.appear_at(kind, cx, y.to_f64(), cz, players) else { continue }
+            if kind == .Rabbit || kind == .Wolf { group = .Some(w.group_variant(id, group)) }
             made += 1
             // vanilla's `getMaxSpawnClusterSize`
-            if made >= (if kind == .Cod { 8u64 } else if kind == .Salmon { 5 } else { CLUSTER }) { return made }
+            if made >= (if kind == .Cod { 8u64 } else if kind == .Salmon { 5 } else if kind == .Wolf { 8 } else { CLUSTER }) { return made }
         }
     }
     made
@@ -384,6 +388,7 @@ fn World.settle_animals(mut w: World, at: (i64, i64)) {
         let .Some(kind) = entry.kind else { continue }
         let .Some(type_id) = w.entity_type(kind.name()) else { continue }
         let width = w.data.entities[type_id.to_i64().to_u64()].size.width.to_f64()
+        let group: Option<u8> = .None
         for _ in 0..count {
             let success = false
             for _ in 0..4 {
@@ -395,7 +400,8 @@ fn World.settle_animals(mut w: World, at: (i64, i64)) {
                 let fx = std.f64.clamp(x.to_f64(), xo.to_f64() + width, xo.to_f64() + 16.0 - width)
                 let fz = std.f64.clamp(z.to_f64(), zo.to_f64() + width, zo.to_f64() + 16.0 - width)
                 if w.may_stand(kind, fx.floor().to_i32(), y, fz.floor().to_i32()) {
-                    if !w.appear_at(kind, fx, y.to_f64(), fz, []) { continue }
+                    let .Some(id) = w.appear_at(kind, fx, y.to_f64(), fz, []) else { continue }
+                    if kind == .Rabbit || kind == .Wolf { group = .Some(w.group_variant(id, group)) }
                     success = true
                 }
                 x += w.herd.offset(5)
