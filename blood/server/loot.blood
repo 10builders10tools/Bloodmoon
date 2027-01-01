@@ -367,6 +367,24 @@ fn Rolls.is_so(r: Rolls, node: std.json.DocNode) -> bool {
 struct Rolls {
     scene: Scene,
     random: u64,
+    marks: Vec<Mark> = [],
+}
+
+/// What a table does to an item besides its count.
+enum Deed {
+    /// One of the enchantments named, or of a tag behind `#`.
+    Enchant { names: Vec<str> }
+    /// What a table would give for that many levels.
+    Levels { levels: i32, names: Vec<str> }
+    /// The part of its life that is left.
+    Worn { left: f64 }
+    Potion { name: str }
+}
+
+/// A deed for the item at `at` of what was rolled.
+struct Mark {
+    at: u64,
+    deed: Deed,
 }
 
 /// From 0 up to 1, the same xorshift that scatters items.
@@ -572,9 +590,38 @@ fn Rolls.entry(mut r: Rolls, data: bloodmoon_data.Data, entry: std.json.DocNode,
     if entry.get("modifier") is .Some(m) {
         count = r.modify(data, m, count)
         if r.smelting(data, m) { item = smelted(item) }
+        r.note(m, out.len())
     }
     out.push((move item, count))
     true
+}
+
+// shortcut: stews get no effect and maps lead nowhere, until there are treasure maps.
+fn Rolls.note(mut r: Rolls, node: std.json.DocNode, at: u64) {
+    if node.is_array() {
+        let list = node.elems()
+        while list.next(node) is .Some(one) { r.note(one, at) }
+        return
+    }
+    let kind = text_at(node, "type")
+    let names: Vec<str> = if node.get("options") is .Some(o) { names_in(o) } else { [] }
+    if kind == "minecraft:enchant_randomly" {
+        r.marks.push(Mark { at, deed: .Enchant { names } })
+    } else if kind == "minecraft:enchant_with_levels" {
+        let .Some(n) = node.get("levels") else { return }
+        r.marks.push(Mark { at, deed: .Levels { levels: r.number(n).to_u32().to_i32(), names } })
+    } else if kind == "minecraft:set_damage" {
+        let .Some(n) = node.get("damage") else { return }
+        let low = float_at(n, "min", 1.0).to_f64()
+        let high = float_at(n, "max", 1.0).to_f64()
+        if n.as_f64() is .Some(fixed) {
+            low = fixed
+            high = fixed
+        }
+        r.marks.push(Mark { at, deed: .Worn { left: std.num.clamp(low + r.chance() * (high - low), 0.0, 1.0) } })
+    } else if kind == "minecraft:set_potion" {
+        r.marks.push(Mark { at, deed: .Potion { name: short_name(text_at(node, "id")) } })
+    }
 }
 
 /// Whether the functions of an entry include a smelting that applies.
@@ -624,7 +671,10 @@ fn Rolls.table(mut r: Rolls, data: bloodmoon_data.Data, table: std.json.DocNode,
             }
         }
         if pool.get("modifier") is .Some(m) {
-            for i in first..out.len() { out[i].1 = r.modify(data, m, out[i].1) }
+            for i in first..out.len() {
+                out[i].1 = r.modify(data, m, out[i].1)
+                r.note(m, i)
+            }
         }
     }
     if table.get("modifier") is .Some(m) {
@@ -653,14 +703,6 @@ pub fn SurvivalData.entity_drops(l: SurvivalData, data: bloodmoon_data.Data, mov
             out.push((name.clone(), count))
         }
     }
-    random = r.random
-    out
-}
-
-/// What a chest table gives.
-fn SurvivalData.loot_of(l: SurvivalData, data: bloodmoon_data.Data, table: str, mut random: u64) -> Vec<(str, u64)> {
-    let r = Rolls { scene: Scene.block(0, 0, 0, "", 0, 0, 0), random }
-    let out = l.roll(data, mut r, table)
     random = r.random
     out
 }

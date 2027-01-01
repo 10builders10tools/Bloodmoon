@@ -138,11 +138,13 @@ fn World.fill_loot(mut w: World, table: str, seed: i64, mut stacks: Vec<inventor
     // never zero, which the dice could not leave
     let bits = if seed < 0 { 0xFFFFFFFFFFFFFFFF - (-(seed + 1)).to_u64() } else { seed.to_u64() }
     let random = (bits ^ 0x9E3779B97F4A7C15) | 1
-    let found = w.survival.loot_of(w.data, without_namespace(table), mut random)
     let free: Vec<u64> = []
     for i in 0..stacks.len() { free.push(i) }
     let r = Rolls { scene: Scene.block(0, 0, 0, "", 0, 0, 0), random }
-    for (name, count) in found {
+    let found = w.survival.roll(w.data, mut r, without_namespace(table))
+    let marks = std.mem.replace(mut r.marks, [])
+    for at in 0..found.len() {
+        let (name, count) = found[at].clone()
         let .Some(item) = w.items.menus.items.find(without_namespace(name)) else { continue }
         // shortcut: at most two shares of a pile, vanilla splits on while there is room.
         let first = if count > 1 { 1 + r.below(count) } else { count }
@@ -153,16 +155,60 @@ fn World.fill_loot(mut w: World, table: str, seed: i64, mut stacks: Vec<inventor
             free[k] = free[free.len() - 1]
             let _ = free.pop() catch { NotFound { .. } => return }
             let stack = inventory.Stack.of(item, share)
-            stacks[slot] = if without_namespace(name) == "book" { w.random_book(stack, mut r) } else { stack }
+            for mark in marks {
+                if mark.at == at { stack = w.treated(stack, mark.deed, mut r) }
+            }
+            stacks[slot] = move stack
         }
     }
 }
 
-/// Vanilla's `enchant_randomly` on a book.
-fn World.random_book(mut w: World, book: inventory.Stack, mut r: Rolls) -> inventory.Stack {
-    let count = w.survival.random_loot.len()
-    if count == 0 { return book.dup() }
-    let id = w.survival.random_loot[r.below(count)]
-    let level = 1 + r.below(w.survival.defs[id].max_level)
-    with_enchants(w.named(book, "enchanted_book"), STORED_PART.clone(), [(id, level)])
+/// The stack after one of its loot table's functions.
+fn World.treated(w: World, s: inventory.Stack, deed: Deed, mut r: Rolls) -> inventory.Stack {
+    match deed {
+        .Enchant { names } => {
+            let book = w.item_name(s.item) == "book"
+            let fitting: Vec<u64> = []
+            for id in w.survival.named_enchants(names) {
+                if book || w.item_in(w.survival.defs[id].supported.clone(), s.item) { fitting.push(id) }
+            }
+            if fitting.is_empty() { return s.dup() }
+            let id = fitting[r.below(fitting.len())]
+            w.enchanted(s, [(id, 1 + r.below(w.survival.defs[id].max_level))])
+        },
+        .Levels { levels, names } => {
+            let random = JavaRandom.of((r.chance() * 4294967296.0).to_u64().to_i64())
+            let list = w.pick_enchants(s, levels, w.survival.named_enchants(names), mut random)
+            if list.is_empty() { s.dup() } else { w.enchanted(s, list) }
+        },
+        .Worn { left } => {
+            let most = w.data.items[s.item].max_damage.to_u64()
+            if most == 0 { s.dup() } else { damaged(s, ((1.0 - left) * most.to_f64()).to_u64()) }
+        },
+        .Potion { name } => {
+            let .Some(id) = w.items.menus.recipes.potion(name) else { return s.dup() }
+            let out = inventory.bottle(s.item, id)
+            out.count = s.count
+            out
+        },
+    }
+}
+
+/// The stack with these enchantments, a book as an enchanted one.
+fn World.enchanted(w: World, s: inventory.Stack, list: Vec<(u64, u64)>) -> inventory.Stack {
+    let made = if w.item_name(s.item) == "book" { w.named(s, "enchanted_book") } else { s.dup() }
+    let part = w.part_of(made)
+    with_enchants(made, part, list)
+}
+
+// Every tag the tables name is the one of random loot.
+fn SurvivalData.named_enchants(l: SurvivalData, names: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for name in names {
+        if name.starts_with("#") { return l.random_loot.clone() }
+        for id in 0..l.enchantments.len() {
+            if l.enchantments[id] == without_namespace(name) { out.push(id) }
+        }
+    }
+    out
 }

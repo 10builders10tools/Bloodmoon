@@ -1522,3 +1522,38 @@ test "a structure's fence joins what stands beside it in the next chunk" {
         assert columns[cell] == joined
     }
 }
+
+test "chest loot is enchanted, worn and filled as its table says" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let (plain, magic, gear, potions) = (0u64, 0u64, 0u64, 0u64)
+        for seed in 1i64..60 {
+            for table in ["chests/stronghold_library", "chests/ruined_portal", "chests/buried_treasure"] {
+                let stacks = Vec.filled<inventory.Stack>(27, inventory.Stack.empty())
+                w.fill_loot(table.clone(), seed * 7919, mut stacks)
+                for s in stacks {
+                    if s.is_empty() { continue }
+                    let name = w.item_name(s.item)
+                    let enchants = enchants_in(s, w.part_of(s)).len()
+                    if name == "book" { plain += 1 }
+                    if name == "enchanted_book" {
+                        assert s.count == 1 && enchants > 0
+                        magic += 1
+                    }
+                    if name.starts_with("golden_") && enchants > 0 { gear += 1 }
+                    if name == "potion" {
+                        assert inventory.potion_of(s).is_some()
+                        potions += 1
+                    }
+                }
+            }
+        }
+        // the library has two plain books to one enchanted
+        assert plain > magic && magic > 10 && gear > 5 && potions > 5
+        // half of a diamond hoe's 1561
+        let mark = Deed.Worn { left: 0.5 }
+        let r = Rolls { scene: Scene.block(0, 0, 0, "", 0, 0, 0), random: 5 }
+        let .Some(hoe) = w.items.menus.items.find("diamond_hoe") else { return }
+        assert damage_of(w.treated(inventory.Stack.of(hoe, 1), mark, mut r)) == 780
+    }
+}

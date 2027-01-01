@@ -414,6 +414,9 @@ fn Recipes.one_item(r: Recipes, c: std.json.Cursor, items: Items) -> u64 fails {
     id
 }
 
+/// The id of a potion, by its name without a namespace.
+pub fn Recipes.potion(r: Recipes, name: str) -> Option<u64> { r.potions.lookup(name) }
+
 /// The potion an item holds, `.None` without one.
 pub fn potion_of(s: Stack) -> Option<u64> {
     for c in s.patch {

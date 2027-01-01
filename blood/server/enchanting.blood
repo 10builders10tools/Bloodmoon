@@ -213,41 +213,55 @@ fn World.shelves(w: World, at: (i32, i32, i32)) -> i32 {
 /// What a table's slot of `cost` levels puts on the item, with the draw after it.
 fn World.table_list(w: World, s: inventory.Stack, seed: i32, slot: i32, cost: i32) -> (Vec<(u64, u64)>, JavaRandom) {
     let random = JavaRandom.of(seed.to_i64() + slot.to_i64())
+    // The enchantments of a table, in its tag's order.
+    let ids: Vec<u64> = []
+    let places: Vec<u64> = []
+    for id in 0..w.survival.defs.len() {
+        let .Some(place) = w.survival.defs[id].table else { continue }
+        ids.push(id)
+        places.push(place)
+        let i = places.len() - 1
+        while i > 0 && places[i - 1] > place {
+            places[i] = places[i - 1]
+            ids[i] = ids[i - 1]
+            i -= 1
+        }
+        places[i] = place
+        ids[i] = id
+    }
+    let results = w.pick_enchants(s, cost, ids, mut random)
+    if w.item_name(s.item) == "book" && results.len() > 1 {
+        let drop = random.below(results.len().to_u32().to_i32()).to_i64().to_u64()
+        let kept: Vec<(u64, u64)> = []
+        for i in 0..results.len() { if i != drop { kept.push(results[i]) } }
+        results = move kept
+    }
+    (results, random)
+}
+
+/// Vanilla's `selectEnchantment`: what `cost` levels put on the item out of `ids`.
+fn World.pick_enchants(w: World, s: inventory.Stack, cost: i32, ids: Vec<u64>, mut random: JavaRandom) -> Vec<(u64, u64)> {
     let results: Vec<(u64, u64)> = []
     let value = w.items.menus.items.list[s.item].enchantable.to_i64().to_i32()
-    if value == 0 { return (results, random) }
+    if value == 0 { return results }
     let power = cost + 1 + random.below(value / 4 + 1) + random.below(value / 4 + 1)
     let span = (random.float() + random.float() - 1.0) * 0.15
     power = std.num.max((power.to_f64().to_f32() + power.to_f64().to_f32() * span + 0.5).floor().to_i32(), 1)
     let book = w.item_name(s.item) == "book"
-    // Every enchantment the power reaches, at its highest such level, in the tag's order.
+    // Every enchantment the power reaches, at its highest such level.
     let pool: Vec<(u64, u64)> = []
-    let places: Vec<u64> = []
-    for id in 0..w.survival.defs.len() {
-        let e = w.survival.defs[id].table
-        let .Some(place) = e else { continue }
+    for id in ids {
         let tag = if w.survival.defs[id].primary.is_empty() { w.survival.defs[id].supported.clone() } else { w.survival.defs[id].primary.clone() }
         if !book && !w.item_in(tag, s.item) { continue }
         for down in 0..w.survival.defs[id].max_level {
             let level = w.survival.defs[id].max_level - down
             if power >= w.survival.defs[id].min_cost(level) && power <= w.survival.defs[id].max_cost(level) {
-                let at = 0u64
-                while at < places.len() && places[at] < place { at += 1 }
-                places.push(place)
                 pool.push((id, level))
-                for k in 0..places.len() - 1 - at {
-                    let i = places.len() - 1 - k
-                    let (p, q) = (places[i - 1], pool[i - 1])
-                    places[i - 1] = places[i]
-                    pool[i - 1] = pool[i]
-                    places[i] = p
-                    pool[i] = q
-                }
                 break
             }
         }
     }
-    if pool.is_empty() { return (results, random) }
+    if pool.is_empty() { return results }
     results.push(w.weighed(pool, mut random))
     while random.below(50) <= power {
         let last = results[results.len() - 1]
@@ -258,13 +272,7 @@ fn World.table_list(w: World, s: inventory.Stack, seed: i32, slot: i32, cost: i3
         results.push(w.weighed(pool, mut random))
         power = power / 2
     }
-    if book && results.len() > 1 {
-        let drop = random.below(results.len().to_u32().to_i32()).to_i64().to_u64()
-        let kept: Vec<(u64, u64)> = []
-        for i in 0..results.len() { if i != drop { kept.push(results[i]) } }
-        results = move kept
-    }
-    (results, random)
+    results
 }
 
 fn World.weighed(w: World, pool: Vec<(u64, u64)>, mut random: JavaRandom) -> (u64, u64) {
