@@ -63,6 +63,15 @@ fn World.entity_tags(w: World) -> Map<u64, Vec<marrow.Tag>> {
         for f in w.moving_fields(m) { fields.push(f.clone()) }
         found.push((m.pos, move fields))
     }
+    for key in w.spawners.keys_view() {
+        let .Some(s) = w.spawners.get_view(key) else { continue }
+        let fields: Vec<marrow.Field> = []
+        for f in s.fields {
+            if f.name != "Delay" { fields.push(f.clone()) }
+        }
+        fields.push(field("Delay", .Short(s.delay.to_i16())))
+        found.push((placing.Pos { x: s.at.0, y: s.at.1, z: s.at.2 }, move fields))
+    }
     let out: Map<u64, Vec<marrow.Tag>> = Map.new()
     for (p, fields) in found {
         let key = chunk_key(chunk_at(p.x, p.z))
@@ -85,6 +94,10 @@ fn World.fill_entity(mut w: World, p: placing.Pos, fields: Vec<marrow.Field>) ->
     let id = text_field(fields, "id")
     if id == "minecraft:comparator" {
         w.pulse.restore_comparator(p, std.num.clamp(marrow.int_field(fields, "OutputSignal") ?? 0, 0, 15).to_u64().to_u8())
+        return true
+    }
+    if id == "minecraft:mob_spawner" {
+        w.add_spawner((p.x, p.y, p.z), fields)
         return true
     }
     if id != "minecraft:piston" { return false }

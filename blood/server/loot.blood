@@ -68,10 +68,12 @@ pub struct SurvivalData {
     transforms: Vec<Transform>,
     /// What carving a pumpkin gives.
     seeds: Vec<(str, u64)>,
+    /// Ids of the enchantments chest books are drawn from.
+    random_loot: Vec<u64>,
 }
 
 pub fn SurvivalData.new() -> SurvivalData {
-    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), potions: [], effect_colors: [], enchantments: [], defs: [], damage_types: Map.new(), transforms: [], seeds: [] }
+    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), potions: [], effect_colors: [], enchantments: [], defs: [], damage_types: Map.new(), transforms: [], seeds: [], random_loot: [] }
 }
 
 /// A name, or a list of names.
@@ -221,6 +223,12 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
     // Registry ids follow the sorted names, as sent to the client.
     out.enchantments = json_names("$datapack/enchantment", false)?
     out.defs = load_enchants(datapack, out.enchantments)?
+    let treasure: Vec<str> = []
+    tag_names(datapack, "on_random_loot", mut treasure, 0)?
+    for i in 0..out.enchantments.len() {
+        if treasure.contains(out.enchantments[i]) { out.random_loot.push(i) }
+    }
+    out.loot.insert("chests/simple_dungeon", read_file("$datapack/loot_table/chests/simple_dungeon.json")?)
     out.transforms = load_transforms(datapack, data)?
     out.seeds = read_loot("$datapack/loot_table/carve/pumpkin.json")?
     let kinds = json_names("$datapack/damage_type", false)?
@@ -643,6 +651,14 @@ pub fn SurvivalData.entity_drops(l: SurvivalData, data: bloodmoon_data.Data, mov
             out.push((name.clone(), count))
         }
     }
+    random = r.random
+    out
+}
+
+/// What a chest table gives.
+fn SurvivalData.loot_of(l: SurvivalData, data: bloodmoon_data.Data, table: str, mut random: u64) -> Vec<(str, u64)> {
+    let r = Rolls { scene: Scene.block(0, 0, 0, "", 0, 0, 0), random }
+    let out = l.roll(data, mut r, table)
     random = r.random
     out
 }

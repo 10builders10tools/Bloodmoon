@@ -1,0 +1,250 @@
+namespace worldgen
+
+// Vanilla's `GeodeFeature`, `BlockBlobFeature` and `MultifaceGrowthFeature`.
+
+// Vanilla's `Direction` order, and each one's opposite.
+const SIDES: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)]
+const SIDE_NAMES: [str; 6] = ["down", "up", "north", "south", "west", "east"]
+const GEODE_REACH: i32 = 16
+const CRACK_OFFSET: f64 = 2.0
+const BUDS: [str; 4] = ["small_amethyst_bud", "medium_amethyst_bud", "large_amethyst_bud", "amethyst_cluster"]
+
+struct Geode {
+    noise: NormalNoise
+    invalid: u64
+    kept: u64
+    // basalt, calcite, amethyst, budding amethyst
+    shell: [u16; 4]
+    buds: [u16; 4]
+    crack_chance: f32
+    alternate_chance: f32
+    invalid_allowed: i32
+}
+
+struct Blob {
+    on: u64
+    state: u16
+}
+
+struct Lichen {
+    state: u16
+    on: Vec<bool>
+    search: i32
+    spread: f32
+    // The sides it may sit against.
+    faces: Vec<u64>
+}
+
+fn Features.geode_config(mut f: Features, c: std.json.Cursor) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    // The noise starts from the world seed in vanilla, which a geode's shape would give away.
+    let seed = if f.seed.hash("geode", []) is .Some(p) { p.lo } else { f.seed.value }
+    let out = Geode {
+        noise: NormalNoise.legacy(seed, -4, parity_base_amplitude(-4, [1.0])),
+        invalid: f.palette.tag("geode_invalid_blocks")?,
+        kept: f.palette.tag("features_cannot_replace")?,
+        shell: [f.palette.state("smooth_basalt")?, f.palette.state("calcite")?, f.palette.state("amethyst_block")?, f.palette.state("budding_amethyst")?],
+        buds: [f.palette.state(BUDS[0])?, f.palette.state(BUDS[1])?, f.palette.state(BUDS[2])?, f.palette.state(BUDS[3])?],
+        crack_chance: decimal(need(c, ["crack"])?, "generate_crack_chance")?.to_f32(),
+        alternate_chance: decimal(c, "use_alternate_layer0_chance")?.to_f32(),
+        invalid_allowed: int_of(need(c, ["invalid_blocks_threshold"])?)?.to_i32(),
+    }
+    f.geodes.push(move out)
+    f.geodes.len() - 1
+}
+
+// `1 / sqrt(distance)`, which the layers are measured in.
+fn near(x: i32, y: i32, z: i32, to: (i32, i32, i32), offset: f64) -> f64 {
+    let (dx, dy, dz) = ((x - to.0).to_f64(), (y - to.1).to_f64(), (z - to.2).to_f64())
+    1.0 / std.f64.sqrt(dx * dx + dy * dy + dz * dz + offset)
+}
+
+fn Features.geode_set(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32, state: u16) {
+    if !f.palette.in_tag(d.area.get(f.palette, x, y, z), f.geodes[at].kept) { d.area.set(f.palette, x, y, z, state) }
+}
+
+// shortcut: water beside a crack does not start to flow until something updates it.
+fn Features.geode(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    // 3 or 4 points, 4 to 6 blocks out on each axis, as the data pack and vanilla's defaults say
+    let count = 3 + d.rand.bounded(2)
+    let size = count.to_f64() / 6.0
+    let filled = 1.0 / std.f64.sqrt(1.7)
+    let inner = 1.0 / std.f64.sqrt(2.2 + size)
+    let middle = 1.0 / std.f64.sqrt(3.2 + size)
+    let outer = 1.0 / std.f64.sqrt(4.2 + size)
+    let crack = 1.0 / std.f64.sqrt(2.0 + d.rand.double() / 2.0 + if count > 3 { size } else { 0.0 })
+    let cracked = d.rand.float() < f.geodes[at].crack_chance
+    let points: Vec<(i32, i32, i32, i32)> = []
+    let bad_points: i32 = 0
+    for _ in 0..count {
+        let px = x + 4 + d.rand.bounded(3)
+        let py = y + 4 + d.rand.bounded(3)
+        let pz = z + 4 + d.rand.bounded(3)
+        let state = d.area.get(p, px, py, pz)
+        if p.is_air(state) || p.in_tag(state, f.geodes[at].invalid) {
+            bad_points += 1
+            if bad_points > f.geodes[at].invalid_allowed { return }
+        }
+        points.push((px, py, pz, 1 + d.rand.bounded(2)))
+    }
+    let cracks: Vec<(i32, i32, i32)> = []
+    if cracked {
+        let side = d.rand.bounded(4)
+        let far = count * 2 + 1
+        let cx = if side == 0 || side == 2 { far } else { 0 }
+        let cz = if side == 1 || side == 2 { far } else { 0 }
+        let heights: [i32; 3] = [7, 5, 1]
+        for cy in heights { cracks.push((x + cx, y + cy, z + cz)) }
+    }
+    let seeds: Vec<(i32, i32, i32)> = []
+    for dz in -GEODE_REACH..=GEODE_REACH {
+        for dy in -GEODE_REACH..=GEODE_REACH {
+            for dx in -GEODE_REACH..=GEODE_REACH {
+                let (bx, by, bz) = (x + dx, y + dy, z + dz)
+                let wobble = f.geodes[at].noise.get(bx.to_f64(), by.to_f64(), bz.to_f64()).to_f64() * 0.05
+                let shell = 0.0
+                for point in points { shell += near(bx, by, bz, (point.0, point.1, point.2), point.3.to_f64()) + wobble }
+                if shell < outer { continue }
+                if shell >= filled {
+                    f.geode_set(mut d, at, bx, by, bz, p.air)
+                    continue
+                }
+                let open = 0.0
+                for point in cracks { open += near(bx, by, bz, point, CRACK_OFFSET) + wobble }
+                if cracked && open >= crack {
+                    f.geode_set(mut d, at, bx, by, bz, p.air)
+                } else if shell >= inner {
+                    let budding = d.rand.float() < f.geodes[at].alternate_chance
+                    f.geode_set(mut d, at, bx, by, bz, f.geodes[at].shell[if budding { 3 } else { 2 }])
+                    if budding && d.rand.float() < 0.35 { seeds.push((bx, by, bz)) }
+                } else {
+                    f.geode_set(mut d, at, bx, by, bz, f.geodes[at].shell[if shell >= middle { 1 } else { 0 }])
+                }
+            }
+        }
+    }
+    for seed in seeds {
+        let bud = f.geodes[at].buds[d.rand.bounded(4).to_i64().to_u64()]
+        for side in 0..6u64 {
+            let (bx, by, bz) = (seed.0 + SIDES[side].0, seed.1 + SIDES[side].1, seed.2 + SIDES[side].2)
+            let there = d.area.get(p, bx, by, bz)
+            let wet = p.is(there, "water") && (p.fluid[there.to_u64()] & FLUID_WATER) != 0
+            if !p.is_air(there) && !wet { continue }
+            let turned = p.with(bud, "facing", SIDE_NAMES[side].clone())
+            f.geode_set(mut d, at, bx, by, bz, p.with(turned, "waterlogged", if wet { "true" } else { "false" }))
+            break
+        }
+    }
+}
+
+fn Features.blob(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let (x, y, z) = (x, y, z)
+    while y > MIN_Y + 3 && !f.holds(d.area, f.blobs[at].on, x, y - 1, z) { y -= 1 }
+    if y <= MIN_Y + 3 { return }
+    for _ in 0..3 {
+        let xr = d.rand.bounded(2)
+        let yr = d.rand.bounded(2)
+        let zr = d.rand.bounded(2)
+        let reach = (xr + yr + zr).to_f64().to_f32() * 0.333 + 0.5
+        for dz in -zr..=zr {
+            for dy in -yr..=yr {
+                for dx in -xr..=xr {
+                    if (dx * dx + dy * dy + dz * dz).to_f64().to_f32() <= reach * reach { d.area.set(f.palette, x + dx, y + dy, z + dz, f.blobs[at].state) }
+                }
+            }
+        }
+        x += d.rand.bounded(2) - 1
+        y -= d.rand.bounded(2)
+        z += d.rand.bounded(2) - 1
+    }
+}
+
+fn shuffled(mut d: Deco, mut list: Vec<u64>) {
+    let i = list.len()
+    while i > 1 {
+        let to = d.rand.bounded(i.to_u32().to_i32()).to_i64().to_u64()
+        let held = list[to]
+        list[to] = list[i - 1]
+        list[i - 1] = held
+        i -= 1
+    }
+}
+
+// Vanilla's `isValidStateForPlacement`: a face the block does not have yet, against a whole block.
+fn Features.clings(f: Features, area: Area, at: u64, state: u16, x: i32, y: i32, z: i32, side: u64) -> bool {
+    let p = f.palette
+    (p.block[state.to_u64()] != p.block[f.lichens[at].state.to_u64()] || p.with(state, SIDE_NAMES[side].clone(), "true") != state)
+        && p.has(area.get(p, x + SIDES[side].0, y + SIDES[side].1, z + SIDES[side].2), FLAG_FULL_CUBE)
+}
+
+/// The block with that face added, water in it kept.
+fn Features.with_face(f: Features, at: u64, old: u16, side: u64) -> u16 {
+    let p = f.palette
+    let lichen = f.lichens[at].state
+    let base = if p.block[old.to_u64()] == p.block[lichen.to_u64()] { old }
+        else if p.is(old, "water") { p.with(lichen, "waterlogged", "true") } else { lichen }
+    p.with(base, SIDE_NAMES[side].clone(), "true")
+}
+
+fn Features.open_to_lichen(f: Features, state: u16) -> bool {
+    f.palette.is_air(state) || (f.palette.is(state, "water") && (f.palette.fluid[state.to_u64()] & FLUID_WATER) != 0)
+}
+
+// Puts a face on the first side of the spot that will hold one.
+fn Features.grow_lichen(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32, sides: Vec<u64>) -> bool {
+    let p = f.palette
+    let old = d.area.get(p, x, y, z)
+    for side in sides {
+        let beside = d.area.get(p, x + SIDES[side].0, y + SIDES[side].1, z + SIDES[side].2)
+        if !f.lichens[at].on[p.block[beside.to_u64()].to_u64()] { continue }
+        if !f.clings(d.area, at, old, x, y, z, side) { return false }
+        let state = f.with_face(at, old, side)
+        d.area.set(p, x, y, z, state)
+        if d.rand.float() < f.lichens[at].spread { f.spread_lichen(mut d, at, state, x, y, z, side) }
+        return true
+    }
+    false
+}
+
+// Vanilla's `spreadFromFaceTowardRandomDirection`.
+fn Features.spread_lichen(f: Features, mut d: Deco, at: u64, state: u16, x: i32, y: i32, z: i32, from: u64) {
+    let p = f.palette
+    let sides: Vec<u64> = [0, 1, 2, 3, 4, 5]
+    shuffled(mut d, mut sides)
+    let (fx, fy, fz) = SIDES[from]
+    for side in sides {
+        // along the same line as the face it grows from, or where there is one already
+        if side / 2 == from / 2 || p.with(state, SIDE_NAMES[side].clone(), "true") == state { continue }
+        let (sx, sy, sz) = SIDES[side]
+        // the same block, the next one over, or around the edge
+        for (bx, by, bz, face) in [(x, y, z, side), (x + sx, y + sy, z + sz, from), (x + sx + fx, y + sy + fy, z + sz + fz, side ^ 1)] {
+            let old = d.area.get(p, bx, by, bz)
+            let ours = p.block[old.to_u64()] == p.block[state.to_u64()]
+            if (ours || f.open_to_lichen(old)) && f.clings(d.area, at, old, bx, by, bz, face) {
+                d.area.set(p, bx, by, bz, f.with_face(at, old, face))
+                return
+            }
+        }
+    }
+}
+
+// Glow lichen and sculk veins.
+fn Features.lichen(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    if !f.open_to_lichen(d.area.get(p, x, y, z)) { return }
+    let sides = f.lichens[at].faces.clone()
+    shuffled(mut d, mut sides)
+    if f.grow_lichen(mut d, at, x, y, z, sides) { return }
+    for toward in sides {
+        let others: Vec<u64> = []
+        for side in f.lichens[at].faces.clone() {
+            if side != (toward ^ 1) { others.push(side) }
+        }
+        shuffled(mut d, mut others)
+        // Vanilla looks only one block out, however far its range says.
+        let (bx, by, bz) = (x + SIDES[toward].0, y + SIDES[toward].1, z + SIDES[toward].2)
+        let there = d.area.get(p, bx, by, bz)
+        if f.lichens[at].search < 1 || (!f.open_to_lichen(there) && p.block[there.to_u64()] != p.block[f.lichens[at].state.to_u64()]) { continue }
+        if f.grow_lichen(mut d, at, bx, by, bz, others) { return }
+    }
+}

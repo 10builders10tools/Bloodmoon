@@ -64,6 +64,7 @@ pub struct World {
     furnaces: Furnaces,
     /// Brewing stands by box key.
     stands: Map<u64, Stand>,
+    spawners: Map<u64, Spawner>,
     /// Potions that broke this tick, and the clouds lingering ones left.
     splashes: Vec<Splash>,
     clouds: Vec<Cloud>,
@@ -150,7 +151,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
+        path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -184,6 +185,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
             }
             w.reset_furnace((c.x, c.y, c.z))
             let _ = w.stands.remove(box_key(at))
+            let _ = w.spawners.remove(box_key(at))
             if w.opens[w.data.states[old.to_u64()].block.to_u64()] == .Crafter { w.forget_crafter(box_key(at)) }
         }
         real.push(c)
@@ -425,6 +427,12 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
             let _ = w.boxes.items.remove(key)
             w.forget_crafter(key)
         }
+        let quiet: Vec<u64> = []
+        for key in w.spawners.keys_view() {
+            let (x, _, z) = unpack_position(key.to_i64())
+            if !w.columns.contains(chunk_key(chunk_at(x, z))) { quiet.push(key) }
+        }
+        for key in quiet { let _ = w.spawners.remove(key) }
         let left: Vec<Item> = []
         let old = std.mem.replace(mut w.ground.items, [])
         for one in move old {

@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.29"
+pub const VERSION: str = "0.0.31"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -421,6 +421,7 @@ fn serve(
             fight(mut clients, mut world)
             world.spawn_naturally(prey(clients, world))
             // After the hits, so a mob that dies and what it drops are saved together.
+            world.tick_spawners(prey(clients, world))
             world.tick_mobs(centers(clients), prey(clients, world))
             maul(mut clients, mut world)
             crush(mut clients, mut world)

@@ -750,6 +750,7 @@ fn death_text(name: str, cause: Cause, fell: f64, killer: str) -> vascular.Text 
     let text = vascular.Text.plain("")
     text.translate = message_of(cause, fell).0.clone()
     if cause == .Explosion && !killer.is_empty() { text.translate = "death.attack.explosion.player" }
+    if cause == .Magic && !killer.is_empty() { text.translate = "death.attack.indirectMagic" }
     text.with.push(vascular.Text.plain(name))
     if !killer.is_empty() {
         // A mob is named by the key of its kind, a player by their name.
@@ -801,7 +802,7 @@ fn die(mut c: Conn, mut w: World, cause: Cause, by: Option<Killer>) {
     if !killer.is_empty() {
         // The log has no translations.
         let who = mob_title(killer) ?? killer
-        line = "$line by $who"
+        line = if cause == .Magic { "${c.name} was killed by $who using magic" } else { "$line by $who" }
     }
     w.talk.push(Talk { body: system_message(death_text(c.name, cause, fell, killer)), line: move line })
     event(mut c, mut w, DEATH_EVENT)

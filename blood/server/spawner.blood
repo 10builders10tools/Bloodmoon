@@ -176,7 +176,13 @@ fn World.may_stand(mut w: World, kind: Kind, x: i32, y: i32, z: i32) -> bool {
     let sky = w.light.light(solar.SKY, x, y, z) ?? 15
     let block = w.light.light(solar.BLOCK, x, y, z) ?? 0
     if !kind.monster() { return std.num.max(sky, block) > 8 && tagged(w.data, "block", "minecraft:animals_spawnable_on", ground) }
-    if w.data.blocks[ground].name == "bedrock" || w.data.blocks[ground].name == "magma_block" || block > 0 { return false }
+    w.data.blocks[ground].name != "bedrock" && w.data.blocks[ground].name != "magma_block" && w.dark_enough(x, y, z)
+}
+
+/// Vanilla's `isDarkEnoughToSpawn`.
+fn World.dark_enough(mut w: World, x: i32, y: i32, z: i32) -> bool {
+    let sky = w.light.light(solar.SKY, x, y, z) ?? 15
+    if (w.light.light(solar.BLOCK, x, y, z) ?? 0) > 0 { return false }
     if sky.to_u64() > w.herd.below(32) { return false }
     let dark = 15 - (15.0 * sky_level(w.day_time() % DAY_TICKS)).floor().to_i32().to_i64().to_u64().to_u8()
     (std.num.max(sky, dark) - dark).to_u64() <= w.herd.below(MONSTER_LIGHT)

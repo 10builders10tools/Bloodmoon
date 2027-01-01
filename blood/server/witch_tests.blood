@@ -38,3 +38,9 @@ test "a hurt witch drinks healing, standing, and magic barely touches it" {
         assert m.drink.is_empty() && m.health == 14.0
     }
 }
+
+test "a death by a thrown potion names the thrower" {
+    let text = death_text("Ann", .Magic, 0.0, "entity.minecraft.witch")
+    assert text.translate == "death.attack.indirectMagic" && text.with.len() == 2 && text.with[1].translate == "entity.minecraft.witch"
+    assert death_text("Ann", .Magic, 0.0, "").translate == "death.attack.magic"
+}

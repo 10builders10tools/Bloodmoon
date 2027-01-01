@@ -1,0 +1,711 @@
+namespace worldgen
+
+// What grows in caves: vanilla's speleothem, vegetation patch, root system, vine and sculk
+// features.
+
+/// A float provider.
+struct Spread {
+    normal: bool = false
+    low: f64 = 0.0
+    high: f64 = 0.0
+    mean: f64 = 0.0
+    deviation: f64 = 0.0
+}
+
+struct Cluster {
+    base: u16
+    pointed: u16
+    replaceable: u64
+    search: i32
+    height: u64
+    radius: u64
+    layer: u64
+    wetness: Spread
+    density: Spread
+    edge_chance: f64
+    edge_reach: f64
+    centre_reach: f64
+    deviation: f64
+    tip_diff: i32
+}
+
+struct Spike {
+    base: u16
+    pointed: u16
+    replaceable: u64
+}
+
+struct Large {
+    base: u16
+    replaceable: u64
+    search: i32
+    least: i32
+    most: i32
+    ratio: f64
+    height_scale: Spread
+    stalactite: Spread
+    stalagmite: Spread
+    wind: Spread
+    wind_radius: i32
+    wind_bluntness: f64
+}
+
+struct Patch {
+    replaceable: u64
+    ground: u64
+    plant: u64
+    ceiling: bool
+    flooded: bool
+    depth: u64
+    radius: u64
+    extra_bottom: f32
+    extra_edge: f32
+    range: i32
+    plant_chance: f32
+}
+
+struct Roots {
+    tree: u64
+    allowed: u64
+    replaceable: u64
+    dirt: u64
+    hanging: u64
+    space: i32
+    water: i32
+    column: i32
+    radius: i32
+    attempts: i32
+    hang_radius: i32
+    hang_span: i32
+    hang_attempts: i32
+}
+
+/// A column of open blocks and the ends that were found for it.
+struct Gap {
+    floor: Option<i32> = .None
+    ceiling: Option<i32> = .None
+}
+
+fn spread_of(c: std.json.Cursor) -> Spread fails { std.json.Bad, DataError } {
+    if !(c.kind()? is .Object) {
+        let v = c.as_f64()?
+        return Spread { low: v, high: v }
+    }
+    let kind = type_of(c)?
+    if kind == "uniform" { return Spread { low: decimal(c, "min_inclusive")?, high: decimal(c, "max_exclusive")? } }
+    if kind != "clamped_normal" { fail bad("float provider $kind") }
+    Spread { normal: true, low: decimal(c, "min")?, high: decimal(c, "max")?, mean: decimal(c, "mean")?, deviation: decimal(c, "deviation")? }
+}
+
+// shortcut: twelve draws summed stand in for vanilla's gaussian, which needs a logarithm.
+fn Rand.gaussian(mut r: Rand) -> f64 {
+    let sum = -6.0
+    for _ in 0..12 { sum += r.double() }
+    sum
+}
+
+fn Spread.sample(s: Spread, mut r: Rand) -> f64 {
+    if s.normal { return std.f64.clamp(s.mean + r.gaussian() * s.deviation, s.low, s.high) }
+    s.low + r.float().to_f64() * (s.high - s.low)
+}
+
+fn map_clamped(at: f64, from: f64, to: f64, low: f64, high: f64) -> f64 {
+    if to == from { return high }
+    low + std.f64.clamp((at - from) / (to - from), 0.0, 1.0) * (high - low)
+}
+
+// Java's cast to `int`.
+fn toward_zero(v: f64) -> i32 {
+    if v < 0.0 { -((-v).floor().to_i32()) } else { v.floor().to_i32() }
+}
+
+// Cube root of a small positive number, by Newton's method.
+fn cube_root(v: f64) -> f64 {
+    let y = 1.0
+    for _ in 0..40 { y = (2.0 * y + v / (y * y)) / 3.0 }
+    y
+}
+
+fn natural_log(v: f64) -> f64 {
+    let bits = std.f64.to_bits(v)
+    let exponent = ((bits >> 52) & 0x7FF).to_i64() - 1023
+    let m = std.f64.from_bits((bits & 0xFFFFFFFFFFFFF) | 0x3FF0000000000000)
+    let t = (m - 1.0) / (m + 1.0)
+    let term = t
+    let sum = 0.0
+    for i in 0..10 {
+        sum += term / (2 * i + 1).to_f64()
+        term *= t * t
+    }
+    2.0 * sum + exponent.to_f64() * 0.6931471805599453
+}
+
+fn Features.wet_or_empty(f: Features, state: u16) -> bool {
+    f.palette.is_air(state) || f.palette.is(state, "water")
+}
+
+// Vanilla's `Column.scan` from an open block. `edges` is set for the large ones, which end on
+// what they can grow from, the others on anything.
+fn Features.gap(f: Features, area: Area, x: i32, y: i32, z: i32, range: i32, base: u16, replaceable: u64, edges: bool) -> Gap {
+    let p = f.palette
+    let out = Gap {}
+    for step in [1i32, -1] {
+        let at = y
+        for _ in 1..range {
+            if !f.wet_or_empty(area.get(p, x, at, z)) { break }
+            at += step
+        }
+        let there = area.get(p, x, at, z)
+        let found = if edges { p.block[there.to_u64()] == p.block[base.to_u64()] || p.in_tag(there, replaceable) || p.is(there, "lava") }
+            else { !f.wet_or_empty(there) }
+        if !found { continue }
+        if step > 0 { out.ceiling = .Some(at) } else { out.floor = .Some(at) }
+    }
+    out
+}
+
+fn Features.base_block(f: Features, mut d: Deco, x: i32, y: i32, z: i32, base: u16, replaceable: u64) -> bool {
+    if !f.palette.in_tag(d.area.get(f.palette, x, y, z), replaceable) { return false }
+    d.area.set(f.palette, x, y, z, base)
+    true
+}
+
+// Vanilla's `SpeleothemUtils.growSpeleothem`, from the block at `y` towards `way`.
+fn Features.grow_spike(f: Features, mut d: Deco, x: i32, y: i32, z: i32, way: i32, height: i32, merged: bool, base: u16, pointed: u16, replaceable: u64) {
+    let p = f.palette
+    let root = d.area.get(p, x, y - way, z)
+    if p.block[root.to_u64()] != p.block[base.to_u64()] && !p.in_tag(root, replaceable) { return }
+    let turned = p.with(pointed, "vertical_direction", if way > 0 { "up" } else { "down" })
+    let at = y
+    let left = height
+    while left > 0 {
+        let thickness = if left == 2 { "frustum" } else if left == 1 { if merged { "tip_merge" } else { "tip" } }
+            else if left == height { "base" } else { "middle" }
+        let wet = p.is(d.area.get(p, x, at, z), "water")
+        let state = p.with(turned, "thickness", thickness)
+        d.area.set(p, x, at, z, p.with(state, "waterlogged", if wet { "true" } else { "false" }))
+        at += way
+        left -= 1
+    }
+}
+
+fn Features.cluster(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    if !f.wet_or_empty(d.area.get(f.palette, x, y, z)) { return }
+    let height = f.int_get(f.clusters[at].height, mut d.rand)
+    let wetness = f.clusters[at].wetness.sample(mut d.rand)
+    let density = f.clusters[at].density.sample(mut d.rand)
+    let xr = f.int_get(f.clusters[at].radius, mut d.rand)
+    let zr = f.int_get(f.clusters[at].radius, mut d.rand)
+    for dx in -xr..=xr {
+        for dz in -zr..=zr {
+            let edge = std.num.min(xr - dx.abs(), zr - dz.abs())
+            let chance = map_clamped(edge.to_f64(), 0.0, f.clusters[at].edge_reach, f.clusters[at].edge_chance, 1.0)
+            let centre = (dx.abs() + dz.abs()).to_f64()
+            f.cluster_column(mut d, at, x + dx, y, z + dz, wetness, chance, height, density, centre)
+        }
+    }
+}
+
+// A height bent towards the middle of the cluster.
+fn Features.spike_height(f: Features, mut d: Deco, at: u64, density: f64, centre: f64, most: i32) -> i32 {
+    if d.rand.float().to_f64() > density { return 0 }
+    let mean = map_clamped(centre, 0.0, f.clusters[at].centre_reach, most.to_f64() / 2.0, 0.0)
+    std.f64.clamp(mean + d.rand.gaussian() * f.clusters[at].deviation, 0.0, most.to_f64()).floor().to_i32()
+}
+
+// Whether water would stay in a floor block.
+fn Features.holds_pool(f: Features, area: Area, at: u64, x: i32, y: i32, z: i32) -> bool {
+    let p = f.palette
+    let state = area.get(p, x, y, z)
+    if p.is(state, "water") || p.block[state.to_u64()] == p.block[f.clusters[at].base.to_u64()]
+        || p.block[state.to_u64()] == p.block[f.clusters[at].pointed.to_u64()] || f.wet(area.get(p, x, y + 1, z)) {
+        return false
+    }
+    for side in [0u64, 2, 3, 4, 5] {
+        let there = area.get(p, x + SIDES[side].0, y + SIDES[side].1, z + SIDES[side].2)
+        if !f.tagged(there, "base_stone_overworld") && !f.wet(there) { return false }
+    }
+    true
+}
+
+fn Features.cluster_column(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32, wetness: f64, chance: f64, height: i32, density: f64, centre: f64) {
+    let p = f.palette
+    if !f.wet_or_empty(d.area.get(p, x, y, z)) { return }
+    let (base, pointed, replaceable) = (f.clusters[at].base, f.clusters[at].pointed, f.clusters[at].replaceable)
+    let gap = f.gap(d.area, x, y, z, f.clusters[at].search, base, replaceable, false)
+    let (ceiling, floor) = (gap.ceiling, gap.floor)
+    if ceiling is .None && floor is .None { return }
+    // the gap as first found limits the heights, the pool lowers only the floor
+    let open: Option<i32> = .None
+    if ceiling is .Some(c) {
+        if floor is .Some(v) { open = .Some(c - v - 1) }
+    }
+    let pool = d.rand.float().to_f64() < wetness
+    if pool && floor is .Some(v) {
+        if f.holds_pool(d.area, at, x, v, z) {
+            d.area.set(p, x, v, z, p.state("water") ?? p.air)
+            floor = .Some(v - 1)
+        }
+    }
+    let most = std.num.min(height, open ?? height)
+    let (down, up): (i32, i32) = (0, 0)
+    let wanted = d.rand.double() < chance
+    if ceiling is .Some(c) {
+        if wanted && !p.is(d.area.get(p, x, c, z), "lava") {
+            let thick = f.int_get(f.clusters[at].layer, mut d.rand)
+            for i in 0..thick {
+                if !f.base_block(mut d, x, c + i, z, base, replaceable) { break }
+            }
+            down = f.spike_height(mut d, at, density, centre, if floor is .Some(v) { std.num.min(height, c - v) } else { most })
+        }
+    }
+    let wanted = d.rand.double() < chance
+    if floor is .Some(v) {
+        if wanted && !p.is(d.area.get(p, x, v, z), "lava") {
+            let thick = f.int_get(f.clusters[at].layer, mut d.rand)
+            for i in 0..thick {
+                if !f.base_block(mut d, x, v - i, z, base, replaceable) { break }
+            }
+            up = if ceiling is .Some(_) { std.num.max(0, down + d.rand.between(-f.clusters[at].tip_diff, f.clusters[at].tip_diff)) }
+                else { f.spike_height(mut d, at, density, centre, most) }
+        }
+    }
+    if ceiling is .Some(c) {
+        if floor is .Some(v) {
+            if c - down <= v + up {
+                // they would meet, so a height to meet at is drawn
+                let lowest = std.num.max(c - down, v + 1)
+                let highest = std.num.min(v + up, c - 1)
+                let bottom = d.rand.between(lowest, std.num.max(lowest, highest + 1))
+                down = c - bottom
+                up = bottom - 1 - v
+            }
+        }
+    }
+    if ceiling is .Some(c) { down = f.room_for(d.area, x, c - 1, z, -1, down) }
+    if floor is .Some(v) { up = f.room_for(d.area, x, v + 1, z, 1, up) }
+    let mut_merge = d.rand.bits(1) != 0
+    let merged = mut_merge && down > 0 && up > 0 && ceiling is .Some(c) && floor is .Some(v) && down + up == c - v - 1
+    if ceiling is .Some(c) { f.grow_spike(mut d, x, c - 1, z, -1, down, merged, base, pointed, replaceable) }
+    if floor is .Some(v) { f.grow_spike(mut d, x, v + 1, z, 1, up, merged, base, pointed, replaceable) }
+}
+
+// How much of a spike fits before something is in the way.
+fn Features.room_for(f: Features, area: Area, x: i32, y: i32, z: i32, way: i32, wanted: i32) -> i32 {
+    for i in 0..wanted {
+        if !f.wet_or_empty(area.get(f.palette, x, y + way * i, z)) { return i }
+    }
+    wanted
+}
+
+// Vanilla's `SpeleothemFeature`: one small spike on a patch of its stone.
+fn Features.spike(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    let (base, pointed, replaceable) = (f.spikes[at].base, f.spikes[at].pointed, f.spikes[at].replaceable)
+    let above = d.area.get(p, x, y + 1, z)
+    let below = d.area.get(p, x, y - 1, z)
+    let hangs = p.block[above.to_u64()] == p.block[base.to_u64()] || p.in_tag(above, replaceable)
+    let stands = p.block[below.to_u64()] == p.block[base.to_u64()] || p.in_tag(below, replaceable)
+    if !hangs && !stands { return }
+    let way: i32 = if hangs && stands { if d.rand.bits(1) != 0 { -1 } else { 1 } } else if hangs { -1 } else { 1 }
+    let root = y - way
+    let _ = f.base_block(mut d, x, root, z, base, replaceable)
+    for side in [2u64, 3, 4, 5] {
+        if d.rand.float() > 0.7 { continue }
+        let (bx, by, bz) = (x + SIDES[side].0, root, z + SIDES[side].2)
+        let _ = f.base_block(mut d, bx, by, bz, base, replaceable)
+        for _ in 0..2 {
+            if d.rand.float() > 0.5 { break }
+            let next = d.rand.bounded(6).to_i64().to_u64()
+            bx += SIDES[next].0
+            by += SIDES[next].1
+            bz += SIDES[next].2
+            let _ = f.base_block(mut d, bx, by, bz, base, replaceable)
+        }
+    }
+    let tall: i32 = if d.rand.float() < 0.2 && f.wet_or_empty(d.area.get(p, x, y + way, z)) { 2 } else { 1 }
+    f.grow_spike(mut d, x, y, z, way, tall, false, base, pointed, replaceable)
+}
+
+struct Cone {
+    y: i32
+    radius: i32
+    bluntness: f64
+    scale: f64
+    way: i32
+}
+
+struct Wind {
+    y: i32
+    dx: f64 = 0.0
+    dz: f64 = 0.0
+    most: i32 = 0
+}
+
+fn Cone.height(c: Cone, out: f64) -> i32 {
+    let radius = c.radius.to_f64()
+    let r = std.f64.max(out, c.bluntness) / radius * 0.384
+    let root = cube_root(r)
+    let relative = c.scale * (0.75 * r * root - root * root - natural_log(r) / 3.0)
+    (std.f64.max(relative, 0.0) / 0.384 * radius).floor().to_i32()
+}
+
+fn Wind.shift(w: Wind, y: i32) -> (i32, i32) {
+    let far = (w.y - y).to_f64()
+    (std.num.clamp((w.dx * far).floor().to_i32(), -w.most, w.most), std.num.clamp((w.dz * far).floor().to_i32(), -w.most, w.most))
+}
+
+// Not air, water or lava at the middle and all round it.
+fn Features.in_stone(f: Features, area: Area, x: i32, y: i32, z: i32, radius: i32) -> bool {
+    let p = f.palette
+    let open = area.get(p, x, y, z)
+    if f.wet_or_empty(open) || p.is(open, "lava") { return false }
+    let angle: f64 = 0.0
+    while angle < 6.283185307179586 {
+        let state = area.get(p, x + toward_zero(std.f64.cos(angle) * radius.to_f64()), y, z + toward_zero(std.f64.sin(angle) * radius.to_f64()))
+        if f.wet_or_empty(state) || p.is(state, "lava") { return false }
+        angle += 6.0 / radius.to_f64()
+    }
+    true
+}
+
+// Moves the base back until stone holds all of it, narrowing when it cannot.
+fn Features.seat(f: Features, area: Area, mut cone: Cone, wind: Wind, x: i32, z: i32) -> bool {
+    while cone.radius > 1 {
+        let y = cone.y
+        for _ in 0..std.num.min(10, cone.height(0.0)) {
+            if f.palette.is(area.get(f.palette, x, y, z), "lava") { return false }
+            let (dx, dz) = wind.shift(y)
+            if f.in_stone(area, x + dx, y, z + dz, cone.radius) {
+                cone.y = y
+                return true
+            }
+            y -= cone.way
+        }
+        cone.radius = cone.radius / 2
+    }
+    false
+}
+
+fn Features.raise(f: Features, mut d: Deco, cone: Cone, wind: Wind, x: i32, z: i32, base: u16) {
+    let p = f.palette
+    for dx in -cone.radius..=cone.radius {
+        for dz in -cone.radius..=cone.radius {
+            let out = std.f64.sqrt((dx * dx + dz * dz).to_f64())
+            if out > cone.radius.to_f64() { continue }
+            let height = cone.height(out)
+            if height <= 0 { continue }
+            if d.rand.float() < 0.2 { height = (height.to_f64() * (0.8 + d.rand.float().to_f64() * 0.2)).floor().to_i32() }
+            let (bx, bz) = (x + dx, z + dz)
+            let y = cone.y
+            let seen_open = false
+            let top: i32 = if cone.way > 0 { d.area.top(H_SURFACE_WG, bx, bz) } else { MIN_Y + HEIGHT }
+            for _ in 0..height {
+                if y >= top { break }
+                let (sx, sz) = wind.shift(y)
+                let state = d.area.get(p, bx + sx, y, bz + sz)
+                if f.wet_or_empty(state) || p.is(state, "lava") {
+                    seen_open = true
+                    d.area.set(p, bx + sx, y, bz + sz, base)
+                } else if seen_open && f.tagged(state, "base_stone_overworld") {
+                    break
+                }
+                y += cone.way
+            }
+        }
+    }
+}
+
+// Vanilla's `LargeSpeleothemFeature`.
+fn Features.large(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    if !f.wet_or_empty(d.area.get(f.palette, x, y, z)) { return }
+    let base = f.larges[at].base
+    let gap = f.gap(d.area, x, y, z, f.larges[at].search, base, f.larges[at].replaceable, true)
+    let .Some(ceiling) = gap.ceiling else { return }
+    let .Some(floor) = gap.floor else { return }
+    let tall = ceiling - floor - 1
+    if tall < 4 { return }
+    let (least, most) = (f.larges[at].least, f.larges[at].most)
+    let widest = std.num.clamp((tall.to_f64() * f.larges[at].ratio).floor().to_i32(), least, most)
+    let radius = d.rand.between(least, widest)
+    let upper = Cone { y: ceiling - 1, radius, bluntness: f.larges[at].stalactite.sample(mut d.rand), scale: f.larges[at].height_scale.sample(mut d.rand), way: -1 }
+    let lower = Cone { y: floor + 1, radius, bluntness: f.larges[at].stalagmite.sample(mut d.rand), scale: f.larges[at].height_scale.sample(mut d.rand), way: 1 }
+    let wind = Wind { y }
+    let windy = radius >= f.larges[at].wind_radius && upper.bluntness >= f.larges[at].wind_bluntness && lower.bluntness >= f.larges[at].wind_bluntness
+    if windy {
+        let speed = f.larges[at].wind.sample(mut d.rand)
+        let angle = d.rand.float().to_f64() * 3.141592653589793
+        wind = Wind { y, dx: std.f64.cos(angle) * speed, dz: std.f64.sin(angle) * speed, most: 16 - radius }
+    }
+    let hangs = f.seat(d.area, mut upper, wind, x, z)
+    let stands = f.seat(d.area, mut lower, wind, x, z)
+    if hangs { f.raise(mut d, upper, wind, x, z, base) }
+    if stands { f.raise(mut d, lower, wind, x, z, base) }
+}
+
+// Vanilla's `VegetationPatchFeature`, and its waterlogged form.
+fn Features.cave_patch(f: Features, mut d: Deco, at: u64, top: u64, depth: u64, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    let xr = f.int_get(f.patches_grown[at].radius, mut d.rand) + 1
+    let zr = f.int_get(f.patches_grown[at].radius, mut d.rand) + 1
+    let ceiling = f.patches_grown[at].ceiling
+    let inwards: i32 = if ceiling { 1 } else { -1 }
+    let range = f.patches_grown[at].range
+    let surface: Vec<(i32, i32, i32)> = []
+    for dx in -xr..=xr {
+        for dz in -zr..=zr {
+            let (x_edge, z_edge) = (dx.abs() == xr, dz.abs() == zr)
+            if x_edge && z_edge { continue }
+            if x_edge || z_edge {
+                let chance = f.patches_grown[at].extra_edge
+                if chance == 0.0 || d.rand.float() > chance { continue }
+            }
+            let (bx, bz) = (x + dx, z + dz)
+            let by = y
+            for _ in 0..range {
+                if !p.is_air(d.area.get(p, bx, by, bz)) { break }
+                by += inwards
+            }
+            for _ in 0..range {
+                if p.is_air(d.area.get(p, bx, by, bz)) { break }
+                by -= inwards
+            }
+            let ground = by + inwards
+            // the face towards the open block: down from a ceiling, up from a floor
+            if !p.is_air(d.area.get(p, bx, by, bz)) || !p.sturdy(d.area.get(p, bx, ground, bz), if ceiling { 0 } else { 1 }) { continue }
+            let deep = f.int_get(f.patches_grown[at].depth, mut d.rand)
+            let extra = f.patches_grown[at].extra_bottom
+            if extra > 0.0 && d.rand.float() < extra { deep += 1 }
+            if f.lay_ground(mut d, at, bx, ground, bz, deep, inwards) { surface.push((bx, ground, bz)) }
+        }
+    }
+    if f.patches_grown[at].flooded {
+        let water = p.state("water") ?? p.air
+        let wet: Vec<(i32, i32, i32)> = []
+        for spot in surface {
+            let closed = true
+            for side in [2u64, 5, 3, 4, 0] {
+                let there = d.area.get(p, spot.0 + SIDES[side].0, spot.1 + SIDES[side].1, spot.2 + SIDES[side].2)
+                // the face of it that looks back at the water
+                closed = closed && p.sturdy(there, (side ^ 1).to_u8())
+            }
+            if closed { wet.push(spot) }
+        }
+        for spot in wet { d.area.set(p, spot.0, spot.1, spot.2, water) }
+        surface = wet
+    }
+    let chance = f.patches_grown[at].plant_chance
+    for spot in surface {
+        if chance <= 0.0 || d.rand.float() >= chance || depth >= MAX_FEATURE_DEPTH { continue }
+        // into the water of a pool, else just off the ground
+        let by = if f.patches_grown[at].flooded { spot.1 } else { spot.1 - inwards }
+        let before = d.area.sets
+        f.run_placed(mut d, f.patches_grown[at].plant, top, depth + 1, spot.0, by, spot.2)
+        if f.patches_grown[at].flooded && d.area.sets != before {
+            let placed = d.area.get(p, spot.0, by, spot.2)
+            let soaked = p.with(placed, "waterlogged", "true")
+            if soaked != placed { d.area.set(p, spot.0, by, spot.2, soaked) }
+        }
+    }
+}
+
+fn Features.lay_ground(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32, deep: i32, inwards: i32) -> bool {
+    let p = f.palette
+    let by = y
+    for i in 0..deep {
+        let .Some(state) = f.provide_state(mut d, f.patches_grown[at].ground, x, by, z) else { return i != 0 }
+        let there = d.area.get(p, x, by, z)
+        if p.block[state.to_u64()] != p.block[there.to_u64()] {
+            if !p.in_tag(there, f.patches_grown[at].replaceable) { return i != 0 }
+            d.area.set(p, x, by, z, state)
+            by += inwards
+        }
+    }
+    true
+}
+
+// Vanilla's `RootSystemFeature`: a tree above a cave and its roots through the ceiling.
+fn Features.roots(f: Features, mut d: Deco, at: u64, top: u64, depth: u64, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    if !p.is_air(d.area.get(p, x, y, z)) || depth >= MAX_FEATURE_DEPTH { return }
+    let radius = f.roots_grown[at].radius
+    let tree: Option<i32> = .None
+    for up in 1..=f.roots_grown[at].column {
+        let by = y + up
+        if d.area.top(H_SURFACE, x, z) < by { return }
+        if !f.holds(d.area, f.roots_grown[at].allowed, x, by, z) { continue }
+        let room = true
+        for i in 1..=f.roots_grown[at].space {
+            let state = d.area.get(p, x, by + i, z)
+            room = room && (p.is_air(state) || (i + 1 <= f.roots_grown[at].water && f.wet(state)))
+        }
+        if !room { continue }
+        let below = d.area.get(p, x, by - 1, z)
+        if p.is(below, "lava") || !p.has(below, FLAG_SOLID) { return }
+        let before = d.area.sets
+        f.run_placed(mut d, f.roots_grown[at].tree, top, depth + 1, x, by, z)
+        if d.area.sets != before {
+            tree = .Some(by)
+            break
+        }
+    }
+    let .Some(height) = tree else { return }
+    for by in y..height - 1 {
+        for _ in 0..f.roots_grown[at].attempts {
+            let bx = x + d.rand.bounded(radius) - d.rand.bounded(radius)
+            let bz = z + d.rand.bounded(radius) - d.rand.bounded(radius)
+            if !p.in_tag(d.area.get(p, bx, by, bz), f.roots_grown[at].replaceable) { continue }
+            if f.provide_state(mut d, f.roots_grown[at].dirt, bx, by, bz) is .Some(state) { d.area.set(p, bx, by, bz, state) }
+        }
+    }
+    let (wide, span) = (f.roots_grown[at].hang_radius, f.roots_grown[at].hang_span)
+    for _ in 0..f.roots_grown[at].hang_attempts {
+        let bx = x + d.rand.bounded(wide) - d.rand.bounded(wide)
+        let by = y + d.rand.bounded(span) - d.rand.bounded(span)
+        let bz = z + d.rand.bounded(wide) - d.rand.bounded(wide)
+        if !p.is_air(d.area.get(p, bx, by, bz)) { continue }
+        if f.provide_state(mut d, f.roots_grown[at].hanging, bx, by, bz) is .Some(state) {
+            if f.survives(d.area, state, bx, by, bz) { d.area.set(p, bx, by, bz, state) }
+        }
+    }
+}
+
+// Vanilla's `VinesFeature`: one face of vine on the first wall or ceiling that holds it.
+fn Features.vines(f: Features, mut d: Deco, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    if !p.is_air(d.area.get(p, x, y, z)) { return }
+    let vine = p.state("vine") ?? p.air
+    for side in 1..6u64 {
+        if p.has(d.area.get(p, x + SIDES[side].0, y + SIDES[side].1, z + SIDES[side].2), FLAG_FULL_CUBE) {
+            d.area.set(p, x, y, z, p.with(vine, SIDE_NAMES[side].clone(), "true"))
+            return
+        }
+    }
+}
+
+// shortcut: sculk is only blocks here. Each charge wanders and turns the open faces it passes
+// into sculk; vanilla's spreader, veins and growths are not ported.
+fn Features.sculk(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    let start = d.area.get(p, x, y, z)
+    if !f.wet_or_empty(start) { return }
+    let beside = false
+    for side in SIDES { beside = beside || p.has(d.area.get(p, x + side.0, y + side.1, z + side.2), FLAG_FULL_CUBE) }
+    if !beside { return }
+    let (sculk, tag) = (f.sculks[at].0, f.sculks[at].1)
+    for _ in 0..f.sculks[at].2 {
+        let (bx, by, bz) = (x, y, z)
+        for _ in 0..f.sculks[at].3 {
+            let side = d.rand.bounded(6).to_i64().to_u64()
+            let (nx, ny, nz) = (bx + SIDES[side].0, by + SIDES[side].1, bz + SIDES[side].2)
+            let there = d.area.get(p, nx, ny, nz)
+            if f.wet_or_empty(there) {
+                // along the surface, never out into the middle of the cave
+                let touches = false
+                for near in SIDES { touches = touches || p.has(d.area.get(p, nx + near.0, ny + near.1, nz + near.2), FLAG_SOLID) }
+                if !touches { continue }
+                bx = nx
+                by = ny
+                bz = nz
+            } else if p.in_tag(there, tag) {
+                d.area.set(p, nx, ny, nz, sculk)
+            }
+        }
+    }
+}
+
+fn Features.cave_config(mut f: Features, kind: str, c: std.json.Cursor, depth: u64) -> (u64, u64) needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if kind == "speleothem_cluster" {
+        // shortcut: clusters with placement options (the sulfur ones) are left out.
+        if field(c, ["placement_options"])? is .Some(_) { fail bad("speleothem placement options") }
+        let out = Cluster {
+            base: f.block_state(need(c, ["base_block"])?)?,
+            pointed: f.block_state(need(c, ["pointed_block"])?)?,
+            replaceable: f.palette.tag(need(c, ["replaceable_blocks"])?.as_str()?)?,
+            search: small(c, "floor_to_ceiling_search_range", 64)?.to_u32().to_i32(),
+            height: f.int(need(c, ["height"])?, 0)?,
+            radius: f.int(need(c, ["radius"])?, 0)?,
+            layer: f.int(need(c, ["speleothem_block_layer_thickness"])?, 0)?,
+            wetness: spread_of(need(c, ["wetness"])?)?,
+            density: spread_of(need(c, ["density"])?)?,
+            edge_chance: decimal(c, "chance_of_speleothem_at_max_distance_from_center")?,
+            edge_reach: decimal(c, "max_distance_from_edge_affecting_chance_of_speleothem")?,
+            centre_reach: decimal(c, "max_distance_from_center_affecting_height_bias")?,
+            deviation: decimal(c, "height_deviation")?,
+            tip_diff: small(c, "max_stalagmite_stalactite_height_diff", 64)?.to_u32().to_i32(),
+        }
+        f.clusters.push(move out)
+        return (F_CLUSTER, f.clusters.len() - 1)
+    }
+    if kind == "speleothem" {
+        let out = Spike {
+            base: f.block_state(need(c, ["base_block"])?)?,
+            pointed: f.block_state(need(c, ["pointed_block"])?)?,
+            replaceable: f.palette.tag(need(c, ["replaceable_blocks"])?.as_str()?)?,
+        }
+        f.spikes.push(move out)
+        return (F_SPIKE, f.spikes.len() - 1)
+    }
+    if kind == "large_speleothem" {
+        let radius = need(c, ["column_radius"])?
+        let out = Large {
+            base: f.block_state(need(c, ["base_block"])?)?,
+            replaceable: f.palette.tag(need(c, ["replaceable_blocks"])?.as_str()?)?,
+            search: if field(c, ["floor_to_ceiling_search_range"])? is .Some(_) { small(c, "floor_to_ceiling_search_range", 512)?.to_u32().to_i32() } else { 30 },
+            least: small(radius, "min_inclusive", 60)?.to_u32().to_i32(),
+            most: small(radius, "max_inclusive", 60)?.to_u32().to_i32(),
+            ratio: decimal(c, "max_column_radius_to_cave_height_ratio")?,
+            height_scale: spread_of(need(c, ["height_scale"])?)?,
+            stalactite: spread_of(need(c, ["stalactite_bluntness"])?)?,
+            stalagmite: spread_of(need(c, ["stalagmite_bluntness"])?)?,
+            wind: spread_of(need(c, ["wind_speed"])?)?,
+            wind_radius: small(c, "min_radius_for_wind", 100)?.to_u32().to_i32(),
+            wind_bluntness: decimal(c, "min_bluntness_for_wind")?,
+        }
+        f.larges.push(move out)
+        return (F_LARGE, f.larges.len() - 1)
+    }
+    if kind == "vegetation_patch" || kind == "waterlogged_vegetation_patch" {
+        let out = Patch {
+            replaceable: f.palette.tag(need(c, ["replaceable"])?.as_str()?)?,
+            ground: f.provider(need(c, ["ground_state"])?, 0)?,
+            plant: f.option(need(c, ["vegetation_feature"])?, depth)?,
+            ceiling: need(c, ["surface"])?.as_str()? == "ceiling",
+            flooded: kind == "waterlogged_vegetation_patch",
+            depth: f.int(need(c, ["depth"])?, 0)?,
+            radius: f.int(need(c, ["xz_radius"])?, 0)?,
+            extra_bottom: decimal(c, "extra_bottom_block_chance")?.to_f32(),
+            extra_edge: decimal(c, "extra_edge_column_chance")?.to_f32(),
+            range: small(c, "vertical_range", 256)?.to_u32().to_i32(),
+            plant_chance: decimal(c, "vegetation_chance")?.to_f32(),
+        }
+        f.patches_grown.push(move out)
+        return (F_PATCH, f.patches_grown.len() - 1)
+    }
+    if kind == "root_system" {
+        // shortcut: the ground level test of the sulfur springs is left out.
+        if small(c, "level_test_distance", 64)? != 0 { fail bad("root system level test") }
+        let out = Roots {
+            tree: f.option(need(c, ["feature"])?, depth)?,
+            allowed: f.predicate(need(c, ["allowed_tree_position"])?, 0)?,
+            replaceable: f.palette.tag(need(c, ["root_replaceable"])?.as_str()?)?,
+            dirt: f.provider(need(c, ["root_state_provider"])?, 0)?,
+            hanging: f.provider(need(c, ["hanging_root_state_provider"])?, 0)?,
+            space: small(c, "required_vertical_space_for_tree", 64)?.to_u32().to_i32(),
+            water: small(c, "allowed_vertical_water_for_tree", 64)?.to_u32().to_i32(),
+            column: small(c, "root_column_max_height", 256)?.to_u32().to_i32(),
+            radius: std.num.max(small(c, "root_radius", 64)?.to_u32().to_i32(), 1),
+            attempts: small(c, "root_placement_attempts", 256)?.to_u32().to_i32(),
+            hang_radius: std.num.max(small(c, "hanging_root_radius", 64)?.to_u32().to_i32(), 1),
+            hang_span: std.num.max(small(c, "hanging_roots_vertical_span", 16)?.to_u32().to_i32(), 1),
+            hang_attempts: small(c, "hanging_root_placement_attempts", 256)?.to_u32().to_i32(),
+        }
+        f.roots_grown.push(move out)
+        return (F_ROOTS, f.roots_grown.len() - 1)
+    }
+    if kind == "vines" { return (F_VINES, 0) }
+    let sculk = f.palette.state("sculk")?
+    let tag = f.palette.tag("sculk_replaceable_world_gen")?
+    f.sculks.push((sculk, tag, small(c, "charge_count", 32)?.to_u32().to_i32(), small(c, "amount_per_charge", 500)?.to_u32().to_i32()))
+    (F_SCULK, f.sculks.len() - 1)
+}

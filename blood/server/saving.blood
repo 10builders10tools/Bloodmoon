@@ -281,7 +281,13 @@ fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         let size = w.opens((x, y, z)).size()
         if chunk_at(x, z) != at || size == 0 { continue }
         let stacks = Vec.filled(size, inventory.Stack.empty())
-        if marrow.find_field(fields, "Items") is .Some(i) { w.items.read_list(fields[i].tag, mut stacks, size, false) ?? () }
+        if marrow.find_field(fields, "Items") is .Some(i) {
+            w.items.read_list(fields[i].tag, mut stacks, size, false) ?? ()
+        } else if marrow.find_field(fields, "LootTable") is .Some(i) && fields[i].tag is .Str(table) {
+            let seed: i64 = 0
+            if marrow.find_field(fields, "LootTableSeed") is .Some(j) && fields[j].tag is .Long(v) { seed = v }
+            w.fill_loot(table.clone(), seed, mut stacks)
+        }
         w.boxes.items.insert(box_key((x, y, z)), move stacks)
         if w.opens((x, y, z)) == .Hopper { w.add_hopper((x, y, z), marrow.int_field(fields, "TransferCooldown") ?? 0) }
         if w.is_furnace((x, y, z)) { w.fill_furnace((x, y, z), fields) }

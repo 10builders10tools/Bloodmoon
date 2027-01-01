@@ -1432,3 +1432,50 @@ test "a dispenser shears the sheep before it and throws eggs" {
         assert w.boxes.items.get_view(box_key(at)) is .Some(after) && after[1].count == 1
     }
 }
+
+test "a dungeon chest rolls its loot once by its seed, and a spawner spawns and is saved" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let mut_at: (i32, i32, i32) = (3, 1, 3)
+        put(mut w, mut_at, state_of(w, "chest", []))
+        let chest = held_entity(worldgen.Write { x: 3, y: 1, z: 3, state: 0, flows: false, holds: worldgen.HOLDS_CHEST, seed: -12345 })
+        let .Some(tag) = chest else { assert false
+            return }
+        w.fill_boxes((0, 0), [tag.clone()])
+        let first: Vec<(u64, u64)> = []
+        if w.boxes.items.get_view(box_key(mut_at)) is .Some(stacks) {
+            for s in stacks { first.push((s.item, s.count)) }
+        }
+        let full: u64 = 0
+        for one in first { if one.1 > 0 { full += 1 } }
+        assert full >= 3
+        w.fill_boxes((0, 0), [tag])
+        if w.boxes.items.get_view(box_key(mut_at)) is .Some(stacks) {
+            for i in 0..27u64 { assert (stacks[i].item, stacks[i].count) == first[i] }
+        }
+        // the spawner, in the dark under a roof
+        let stone = state_of(w, "stone", [])
+        for x in 0i32..13 {
+            for z in 0i32..13 { put(mut w, (x, 4, z), stone) }
+        }
+        put(mut w, (6, 1, 6), state_of(w, "spawner", []))
+        let .Some(cage) = held_entity(worldgen.Write { x: 6, y: 1, z: 6, state: 0, flows: false, holds: worldgen.HOLDS_ZOMBIE, seed: 0 }) else { assert false
+            return }
+        w.fill_boxes((0, 0), [cage])
+        let players: Vec<Prey> = [Prey { entity: 1, x: 6.5, y: 1.0, z: 12.5, eye: 2.6, sneaking: false, attackable: true, guard: .None, tempts: 0 }]
+        w.pulse.time = 18000
+        for _ in 0..400 {
+            w.tick_spawners(players)
+            if !w.herd.mobs.is_empty() { break }
+        }
+        assert !w.herd.mobs.is_empty()
+        assert w.boxes.changed.contains(box_key((6, 1, 6)))
+        let saved = w.entity_tags()
+        let .Some(tags) = saved.get_view(chunk_key((0, 0))) else { assert false
+            return }
+        let .Compound(fields) = tags[0] else { assert false
+            return }
+        assert (marrow.int_field(fields, "Delay") ?? 0) >= MIN_DELAY - 400
+        assert spawned_kind(fields.clone()) == .Some(.Zombie)
+    }
+}

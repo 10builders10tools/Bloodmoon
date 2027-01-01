@@ -1,0 +1,169 @@
+namespace worldgen
+
+// Vanilla's `LakeFeature` and `MonsterRoomFeature`.
+
+/// What a written block keeps besides its state.
+pub const HOLDS_CHEST: u8 = 1
+pub const HOLDS_ZOMBIE: u8 = 2
+pub const HOLDS_SKELETON: u8 = 3
+pub const HOLDS_SPIDER: u8 = 4
+
+const FOUR_WAYS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]
+const FACING_BACK: [str; 4] = ["south", "west", "north", "east"]
+
+struct Lake {
+    fluid: u64
+    barrier: u64
+    place: u64
+    open: u64
+    wall: u64
+}
+
+fn Area.hold(mut a: Area, x: i32, y: i32, z: i32, state: u16, holds: u8, seed: i64) {
+    a.writes.push(Write { x, y, z, state, flows: false, holds, seed })
+}
+
+fn in_grid(grid: Vec<bool>, x: i32, y: i32, z: i32) -> bool {
+    x >= 0 && x < 16 && y >= 0 && y < 8 && z >= 0 && z < 16 && grid[((x * 16 + z) * 8 + y).to_i64().to_u64()]
+}
+
+// Not in the shape, but against it.
+fn rim(grid: Vec<bool>, x: i32, y: i32, z: i32) -> bool {
+    !in_grid(grid, x, y, z)
+        && (in_grid(grid, x + 1, y, z) || in_grid(grid, x - 1, y, z) || in_grid(grid, x, y, z + 1)
+            || in_grid(grid, x, y, z - 1) || in_grid(grid, x, y + 1, z) || in_grid(grid, x, y - 1, z))
+}
+
+// shortcut: no ice on a water lake, no lake of the data pack has water.
+fn Features.lake(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
+    if y <= MIN_Y + 4 { return }
+    let (ox, oy, oz) = (x - 8, y - 4, z - 8)
+    let grid = Vec.filled<bool>(2048, false)
+    let spots = d.rand.bounded(4) + 4
+    for _ in 0..spots {
+        let xr = d.rand.double() * 6.0 + 3.0
+        let yr = d.rand.double() * 4.0 + 2.0
+        let zr = d.rand.double() * 6.0 + 3.0
+        let xp = d.rand.double() * (16.0 - xr - 2.0) + 1.0 + xr / 2.0
+        let yp = d.rand.double() * (8.0 - yr - 4.0) + 2.0 + yr / 2.0
+        let zp = d.rand.double() * (16.0 - zr - 2.0) + 1.0 + zr / 2.0
+        for xx in 1i32..15 {
+            for zz in 1i32..15 {
+                for yy in 1i32..7 {
+                    let xd = (xx.to_f64() - xp) / (xr / 2.0)
+                    let yd = (yy.to_f64() - yp) / (yr / 2.0)
+                    let zd = (zz.to_f64() - zp) / (zr / 2.0)
+                    if xd * xd + yd * yd + zd * zd < 1.0 { grid[((xx * 16 + zz) * 8 + yy).to_i64().to_u64()] = true }
+                }
+            }
+        }
+    }
+    let p = f.palette
+    let .Some(fluid) = f.provide_state(mut d, f.lakes[at].fluid, ox, oy, oz) else { return }
+    // Nothing is placed unless the rim holds all of it in.
+    for xx in 0i32..16 {
+        for zz in 0i32..16 {
+            for yy in 0i32..8 {
+                if !rim(grid, xx, yy, zz) { continue }
+                let (bx, by, bz) = (ox + xx, oy + yy, oz + zz)
+                let here = d.area.get(p, bx, by, bz)
+                if yy >= 4 && p.has(here, FLAG_LIQUID) { return }
+                if yy < 4 && !p.has(here, FLAG_SOLID) && here != fluid { return }
+                if !f.holds(d.area, f.lakes[at].place, bx, by, bz) { return }
+            }
+        }
+    }
+    for xx in 0i32..16 {
+        for zz in 0i32..16 {
+            for yy in 0i32..8 {
+                if !in_grid(grid, xx, yy, zz) { continue }
+                let (bx, by, bz) = (ox + xx, oy + yy, oz + zz)
+                if f.holds(d.area, f.lakes[at].open, bx, by, bz) { d.area.set(p, bx, by, bz, if yy >= 4 { p.air } else { fluid }) }
+            }
+        }
+    }
+    let .Some(barrier) = f.provide_state(mut d, f.lakes[at].barrier, ox, oy, oz) else { return }
+    if p.is_air(barrier) { return }
+    for xx in 0i32..16 {
+        for zz in 0i32..16 {
+            for yy in 0i32..8 {
+                if !rim(grid, xx, yy, zz) || (yy >= 4 && d.rand.bounded(2) == 0) { continue }
+                let (bx, by, bz) = (ox + xx, oy + yy, oz + zz)
+                if p.has(d.area.get(p, bx, by, bz), FLAG_SOLID) && f.holds(d.area, f.lakes[at].wall, bx, by, bz) { d.area.set(p, bx, by, bz, barrier) }
+            }
+        }
+    }
+}
+
+// Writes unless the block is one features leave alone.
+fn Features.room_block(f: Features, mut d: Deco, x: i32, y: i32, z: i32, state: u16) {
+    if !f.palette.in_tag(d.area.get(f.palette, x, y, z), f.kept_tag) { d.area.set(f.palette, x, y, z, state) }
+}
+
+fn Features.monster_room(f: Features, mut d: Deco, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    let (.Some(cobble), .Some(mossy), .Some(chest), .Some(spawner)) = (p.ids.lookup("cobblestone"), p.ids.lookup("mossy_cobblestone"), p.ids.lookup("chest"), p.ids.lookup("spawner")) else { return }
+    let (cobble, mossy) = (p.blocks[cobble.to_u64()].default, p.blocks[mossy.to_u64()].default)
+    let (chest, spawner) = (p.blocks[chest.to_u64()].default, p.blocks[spawner.to_u64()].default)
+    let xr = d.rand.bounded(2) + 2
+    let zr = d.rand.bounded(2) + 2
+    let holes: i32 = 0
+    for dx in -xr - 1..=xr + 1 {
+        for dy in -1i32..=4 {
+            for dz in -zr - 1..=zr + 1 {
+                let solid = p.has(d.area.get(p, x + dx, y + dy, z + dz), FLAG_SOLID)
+                if (dy == -1 || dy == 4) && !solid { return }
+                if (dx.abs() == xr + 1 || dz.abs() == zr + 1) && dy == 0
+                    && p.is_air(d.area.get(p, x + dx, y, z + dz)) && p.is_air(d.area.get(p, x + dx, y + 1, z + dz)) {
+                    holes += 1
+                }
+            }
+        }
+    }
+    if holes < 1 || holes > 5 { return }
+    for dx in -xr - 1..=xr + 1 {
+        let dy: i32 = 3
+        while dy >= -1 {
+            for dz in -zr - 1..=zr + 1 {
+                let (bx, by, bz) = (x + dx, y + dy, z + dz)
+                let here = d.area.get(p, bx, by, bz)
+                if dx.abs() == xr + 1 || dz.abs() == zr + 1 || dy == -1 || dy == 4 {
+                    if by >= MIN_Y && !p.has(d.area.get(p, bx, by - 1, bz), FLAG_SOLID) {
+                        d.area.set(p, bx, by, bz, p.air)
+                    } else if p.has(here, FLAG_SOLID) && !p.is(here, "chest") {
+                        let stone = if dy == -1 && d.rand.bounded(4) != 0 { mossy } else { cobble }
+                        f.room_block(mut d, bx, by, bz, stone)
+                    }
+                } else if !p.is(here, "chest") && !p.is(here, "spawner") {
+                    f.room_block(mut d, bx, by, bz, p.air)
+                }
+            }
+            dy -= 1
+        }
+    }
+    for _ in 0..2 {
+        for _ in 0..3 {
+            let cx = x + d.rand.bounded(xr * 2 + 1) - xr
+            let cz = z + d.rand.bounded(zr * 2 + 1) - zr
+            if !p.is_air(d.area.get(p, cx, y, cz)) { continue }
+            let walls: i32 = 0
+            let wall: u64 = 0
+            for way in 0..4u64 {
+                if p.has(d.area.get(p, cx + FOUR_WAYS[way].0, y, cz + FOUR_WAYS[way].1), FLAG_SOLID) {
+                    walls += 1
+                    wall = way
+                }
+            }
+            if walls != 1 { continue }
+            // It faces away from its wall.
+            let turned = p.with(chest, "facing", FACING_BACK[wall].clone())
+            f.room_block(mut d, cx, y, cz, turned)
+            let seed = d.rand.long()
+            if d.area.get(p, cx, y, cz) == turned { d.area.hold(cx, y, cz, turned, HOLDS_CHEST, seed) }
+            break
+        }
+    }
+    f.room_block(mut d, x, y, z, spawner)
+    let mob: u8 = [HOLDS_SKELETON, HOLDS_ZOMBIE, HOLDS_ZOMBIE, HOLDS_SPIDER][d.rand.bounded(4).to_i64().to_u64()]
+    if d.area.get(p, x, y, z) == spawner { d.area.hold(x, y, z, spawner, mob, 0) }
+}
