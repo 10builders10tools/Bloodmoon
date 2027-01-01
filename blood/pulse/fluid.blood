@@ -5,6 +5,7 @@ const WATER: u64 = 0
 const LAVA: u64 = 1
 const WATER_DELAY: u64 = 5
 const LAVA_DELAY: u64 = 30
+const NETHER_LAVA_DELAY: u64 = 10
 /// How far each looks for a way down, and how much it loses a block.
 const WATER_REACH: i32 = 4
 const LAVA_REACH: i32 = 2
@@ -39,9 +40,12 @@ fn flowing(kind: u64, amount: u8, falling: bool) -> Fluid { Fluid { kind, amount
 
 fn source(kind: u64) -> Fluid { Fluid { kind, amount: 8, falling: false, source: true } }
 
-fn fluid_delay(kind: u64) -> u64 { if kind == WATER { WATER_DELAY } else { LAVA_DELAY } }
+// Lava in the Nether is vanilla's fast lava: three times as often, twice as far.
+fn Engine.fluid_delay(e: Engine, kind: u64) -> u64 { if kind == WATER { WATER_DELAY } else if e.nether { NETHER_LAVA_DELAY } else { LAVA_DELAY } }
 
-fn drop_off(kind: u64) -> u8 { if kind == WATER { 1 } else { 2 } }
+fn Engine.drop_off(e: Engine, kind: u64) -> u8 { if kind == WATER || e.nether { 1 } else { 2 } }
+
+fn Engine.reach(e: Engine, kind: u64) -> i32 { if kind == WATER || e.nether { WATER_REACH } else { LAVA_REACH } }
 
 fn Engine.fluid(e: Engine, state: u16) -> Fluid {
     let block = e.rules.block(state)
@@ -95,7 +99,7 @@ fn Engine.liquid_update<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, st
             }
         }
     }
-    e.schedule_fluid(p, f.kind, fluid_delay(f.kind))
+    e.schedule_fluid(p, f.kind, e.fluid_delay(f.kind))
 }
 
 fn Engine.harden<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, block: u64) {
@@ -111,7 +115,7 @@ fn Engine.fizz(mut e: Engine, p: placing.Pos) {
 fn Engine.fluid_shape(mut e: Engine, p: placing.Pos, state: u16, neighbor: u16) {
     let f = e.fluid(state)
     if f.amount == 0 { return }
-    if !e.is_liquid(state) || f.source || e.fluid(neighbor).source { e.schedule_fluid(p, f.kind, fluid_delay(f.kind)) }
+    if !e.is_liquid(state) || f.source || e.fluid(neighbor).source { e.schedule_fluid(p, f.kind, e.fluid_delay(f.kind)) }
 }
 
 fn Engine.full_cube(e: Engine, boxes: [bloodmoon_data.Box3]) -> bool {
@@ -208,8 +212,8 @@ fn Engine.new_liquid<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u1
     }
     let above = e.get(l, p.to(placing.UP))
     if e.fluid(above).is(kind) && e.passes(placing.UP, state, above) { return flowing(kind, 8, true) }
-    if highest <= drop_off(kind) { return DRY }
-    flowing(kind, highest - drop_off(kind), false)
+    if highest <= e.drop_off(kind) { return DRY }
+    flowing(kind, highest - e.drop_off(kind), false)
 }
 
 /// Vanilla `canBeReplacedWith`, of the fluid already there.
@@ -244,7 +248,7 @@ fn Engine.slope<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, pass: i32, fro
         let there = e.get(l, q)
         if !e.maybe_passes(kind, state, d, there) || !e.holds(there, flowing(kind, 8, false)) { continue }
         if e.hole(l, q, kind) { return pass }
-        if pass < (if kind == WATER { WATER_REACH } else { LAVA_REACH }) {
+        if pass < e.reach(kind) {
             lowest = std.num.min(lowest, e.slope(l, q, pass + 1, placing.opposite(d), there, kind))
         }
     }
@@ -276,7 +280,7 @@ fn Engine.spread_to<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, dir: u
 }
 
 fn Engine.spread_sides<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, f: Fluid, state: u16) {
-    if !f.falling && f.amount <= drop_off(f.kind) { return }
+    if !f.falling && f.amount <= e.drop_off(f.kind) { return }
     let kind = f.kind
     let lowest = 1000
     let found: [Fluid; 4] = [DRY, DRY, DRY, DRY]
@@ -325,7 +329,7 @@ fn Engine.fluid_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, kind:
     if !f.is(kind) { return }
     if !f.source {
         let new = e.new_liquid(l, p, state, kind)
-        let delay = fluid_delay(kind)
+        let delay = e.fluid_delay(kind)
         // rising lava mostly takes four times as long
         if kind == LAVA && new.amount > f.amount && !f.falling && !new.falling && !e.fluid(e.get(l, p.to(placing.UP))).is(LAVA)
             && e.next_random() % 4 != 0 {
@@ -426,6 +430,11 @@ pub fn Engine.pour<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, face: u
 
 fn Engine.empty_at<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, kind: u64, face: u8, clicked: bool, sneaking: bool) -> bool {
     if !e.loaded(l, p) { return false }
+    // the Nether boils water away, bucket emptied and nothing left
+    if e.nether && kind == WATER {
+        e.fizz(p)
+        return true
+    }
     let state = e.get(l, p)
     let replaceable = e.rules.flag(state, bloodmoon_data.FLAG_REPLACEABLE) || !e.solid_ground(state)
     let container = e.info[e.rules.block(state)].holds == WATERLOGGABLE && kind == WATER

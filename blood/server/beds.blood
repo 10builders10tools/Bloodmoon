@@ -153,6 +153,12 @@ fn by_bed(p: Pose, at: (i32, i32, i32)) -> bool {
 pub fn use_bed(mut c: Conn, mut w: World, clicked: (i32, i32, i32)) -> bool {
     let .Some(bed) = w.bed_at(clicked) else { return false }
     if c.vitals.sleeping is .Some(_) || c.vitals.dead() { return true }
+    // A bed in the Nether blows up.
+    if w.dim == NETHER {
+        w.set([solar.Change { x: bed.head.0, y: bed.head.1, z: bed.head.2, state: 0 }, solar.Change { x: bed.foot.0, y: bed.foot.1, z: bed.foot.2, state: 0 }])
+        w.blow_at(bed.head)
+        return true
+    }
     // Only someone here can hold a bed, whatever the block says after a hard stop.
     if w.sleepers.contains(box_key(bed.head)) {
         overlay(mut c, "block.minecraft.bed.occupied")
@@ -170,10 +176,11 @@ pub fn use_bed(mut c: Conn, mut w: World, clicked: (i32, i32, i32)) -> bool {
     }
     // The spawn point is set by day too.
     let same = false
-    if c.respawn_at is .Some(old) { same = !c.respawn_forced && old.0 == bed.head.0 && old.1 == bed.head.1 && old.2 == bed.head.2 }
+    if c.respawn_at is .Some(old) { same = !c.respawn_forced && !c.respawn_nether && old.0 == bed.head.0 && old.1 == bed.head.1 && old.2 == bed.head.2 }
     if !same {
         c.respawn_at = .Some(bed.head)
         c.respawn_forced = false
+        c.respawn_nether = false
         send(mut c, system_message(translated("block.minecraft.set_spawn", [])))
         w.keep(c)
         w.save_soon = true
@@ -218,6 +225,8 @@ pub fn wake(mut c: Conn, mut w: World) {
 
 /// After a death by a bed: the land under it is here now, so it can be looked at.
 fn settle_at_bed(mut c: Conn, mut w: World) {
+    // an anchor is looked at by `check_anchor`, which can send the player on
+    if c.respawn_nether { return }
     let .Some(at) = c.respawn_at else {
         c.vitals.check_bed = false
         return

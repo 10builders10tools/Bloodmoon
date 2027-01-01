@@ -127,7 +127,7 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
     for f in c.vitals.fields() { root.push(field(f.name, f.tag.clone())) }
     if c.respawn_at is .Some(at) {
         let pos: Vec<i32> = [at.0, at.1, at.2]
-        let respawn: Vec<marrow.Field> = [field("dimension", .Str("minecraft:overworld")), field("pos", .IntArray(pos)), field("forced", .Byte(if c.respawn_forced { 1 } else { 0 }))]
+        let respawn: Vec<marrow.Field> = [field("dimension", .Str(dimension_name(if c.respawn_nether { NETHER } else { OVERWORLD }))), field("pos", .IntArray(pos)), field("forced", .Byte(if c.respawn_forced { 1 } else { 0 }))]
         root.push(field("respawn", .Compound(respawn)))
     }
     // Nothing here is nested or long enough to be refused.
@@ -154,6 +154,7 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
         } else if f.name == "respawn" && f.tag is .Compound(fields) {
             for one in fields {
                 if one.name == "forced" && one.tag is .Byte(b) { c.respawn_forced = b != 0 }
+                if one.name == "dimension" && one.tag is .Str(dim) { c.respawn_nether = dim == dimension_name(NETHER) }
                 if one.name == "pos" && one.tag is .IntArray(p) && p.len() == 3 && inside(p[0].to_f64()) && inside(p[2].to_f64()) {
                     c.respawn_at = .Some((p[0], p[1], p[2]))
                 }

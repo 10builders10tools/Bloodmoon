@@ -156,6 +156,8 @@ pub struct Conn {
     respawn_at: Option<(i32, i32, i32)>,
     /// Set by command: it holds without a bed.
     respawn_forced: bool,
+    /// `respawn_at` is an anchor in the Nether, not a bed.
+    respawn_nether: bool,
 }
 
 pub fn Conn.new(now: u64) -> Conn {
@@ -205,7 +207,7 @@ pub fn Conn.new(now: u64) -> Conn {
         sealed: 0,
         skin: .None,
         level: 0,
-        respawn_at: .None, respawn_forced: false,
+        respawn_at: .None, respawn_forced: false, respawn_nether: false,
     }
 }
 

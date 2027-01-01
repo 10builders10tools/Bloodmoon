@@ -1,0 +1,79 @@
+/// Respawn anchors, vanilla's `RespawnAnchorBlock`.
+namespace server
+
+const ANCHOR_CHARGES: u16 = 4
+const BAD_BED_RADIUS: f32 = 5.0
+
+/// The blast of a bed or an anchor where it does not work.
+// shortcut: no fire, and the death message is a plain explosion's.
+fn World.blow_at(mut w: World, at: (i32, i32, i32)) {
+    w.blasts.push(Blast { mob: -1, name: "", x: at.0.to_f64() + 0.5, y: at.1.to_f64() + 0.5, z: at.2.to_f64() + 0.5, radius: BAD_BED_RADIUS, decay: false, by_player: false })
+}
+
+/// The charges in the anchor at `at`, `.None` when it is not one.
+fn World.charges(w: World, at: (i32, i32, i32)) -> Option<u16> {
+    let state = w.block(at.0, at.1, at.2) ?? 0
+    let block = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()]
+    if block.name != "respawn_anchor" { return .None }
+    .Some(state - block.first_state)
+}
+
+fn World.set_charges(mut w: World, at: (i32, i32, i32), charges: u16) {
+    let state = w.block(at.0, at.1, at.2) ?? 0
+    let first = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].first_state
+    w.set([solar.Change { x: at.0, y: at.1, z: at.2, state: first + charges }])
+}
+
+/// A click on an anchor. `false` when it is not one or nothing happens.
+fn use_anchor(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32)) -> bool {
+    let .Some(charges) = w.charges(clicked) else { return false }
+    let held = c.bag.held(hand).item
+    if held < w.data.items.len() && w.data.items[held].name == "glowstone" && charges < ANCHOR_CHARGES {
+        w.set_charges(clicked, charges + 1)
+        use_up(mut c, mut w, hand)
+        w.sound("block.respawn_anchor.charge", clicked.0.to_f64() + 0.5, clicked.1.to_f64() + 0.5, clicked.2.to_f64() + 0.5)
+        return true
+    }
+    if charges == 0 { return false }
+    if w.dim != NETHER {
+        w.set([solar.Change { x: clicked.0, y: clicked.1, z: clicked.2, state: 0 }])
+        w.blow_at(clicked)
+        return true
+    }
+    let same = false
+    if c.respawn_at is .Some(old) { same = c.respawn_nether && old.0 == clicked.0 && old.1 == clicked.1 && old.2 == clicked.2 }
+    if !same {
+        c.respawn_at = .Some(clicked)
+        c.respawn_forced = false
+        c.respawn_nether = true
+        send(mut c, system_message(translated("block.minecraft.set_spawn", [])))
+        w.sound("block.respawn_anchor.set_spawn", clicked.0.to_f64() + 0.5, clicked.1.to_f64() + 0.5, clicked.2.to_f64() + 0.5)
+        w.keep(c)
+        w.save_soon = true
+    }
+    true
+}
+
+/// After a respawn at an anchor: takes a charge once its chunk is here. True when the anchor is
+/// gone or empty, and the player belongs at the world's spawn instead.
+// shortcut: comes back on top of the anchor, vanilla looks for a free spot beside it.
+fn check_anchor(mut c: Conn, mut w: World, mut over: World) -> bool {
+    if c.state != .Play || !c.vitals.check_bed || !c.respawn_nether || c.vitals.dead() { return false }
+    let .Some(at) = c.respawn_at else { return false }
+    if !w.hold_chunks(at, 0) { return false }
+    if w.charges(at) is .Some(charges) && charges > 0 {
+        c.vitals.check_bed = false
+        w.set_charges(at, charges - 1)
+        w.sound("block.respawn_anchor.deplete", at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5)
+        return false
+    }
+    if !over.hold_chunks((over.survival.spawn.0.floor().to_i32(), 0, over.survival.spawn.2.floor().to_i32()), 0) { return false }
+    c.vitals.check_bed = false
+    c.respawn_at = .None
+    c.respawn_nether = false
+    let body = packet(vascular.ID_OUT_PLAY_GAME_EVENT.to_i64().to_u64())
+    body.push_byte(NO_RESPAWN_EVENT)
+    body.push_u32_be(0)
+    send(mut c, body)
+    true
+}

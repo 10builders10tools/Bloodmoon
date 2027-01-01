@@ -828,18 +828,20 @@ fn respawn(mut c: Conn, mut w: World) {
     c.vitals.mode = mode
     c.vitals.moving = true
     // A bed may be far away in land that is not here yet, it is looked at once it is.
-    c.vitals.check_bed = c.respawn_at is .Some(_) && !c.respawn_forced
-    let up = if c.vitals.check_bed { BED_HEIGHT } else { 0.0 }
+    c.vitals.check_bed = c.respawn_at is .Some(_) && (!c.respawn_forced || c.respawn_nether)
+    // beds and the world's spawn are in the overworld, anchors in the Nether
+    let dim = if c.respawn_at is .Some(_) && c.respawn_nether { NETHER } else { OVERWORLD }
+    if w.dim != dim { c.travel = .Some(dim) }
+    let up = if dim == NETHER { 1.0 } else if c.vitals.check_bed { BED_HEIGHT } else { 0.0 }
     let (x, y, z) = if c.respawn_at is .Some(p) { (p.0.to_f64() + 0.5, p.1.to_f64() + up, p.2.to_f64() + 0.5) } else { w.survival.spawn }
-    // the bed and the world's spawn are in the overworld
-    if w.dim != OVERWORLD { c.travel = .Some(OVERWORLD) }
     c.pose = Pose { x, y, z, yaw: 0.0, pitch: 0.0, sneaking: false }
     c.flying = false
     c.riding = 0
     let body = std.bytes.Bytes.new()
     let spawn = vascular.SpawnInfo {
-        dimension_type: w.survival.dimension_type, dimension: "minecraft:overworld", gamemode: mode.id().to_i64().to_u8(), previous_gamemode: -1,
-        flat: false, death: .None, portal_cooldown: 0, sea_level: 63,
+        dimension_type: if dim == NETHER { w.survival.nether_type } else { w.survival.dimension_type }, dimension: dimension_name(dim),
+        gamemode: mode.id().to_i64().to_u8(), previous_gamemode: -1,
+        flat: false, death: .None, portal_cooldown: 0, sea_level: if dim == NETHER { 32 } else { 63 },
     }
     vascular.Respawn { spawn, data_kept: 0 }.encode_out_play_respawn(mut body)
     send(mut c, body)

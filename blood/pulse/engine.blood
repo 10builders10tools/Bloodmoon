@@ -86,6 +86,8 @@ struct BlockEvent {
 
 pub struct Engine {
     pub rules: placing.Rules
+    /// The Nether's fluid rules.
+    pub nether: bool
     /// Where the players are this tick, as fire only spreads near them.
     pub players: Vec<(f64, f64, f64)>
     info: Vec<Info>
@@ -195,7 +197,7 @@ pub fn Engine.new(data: bloodmoon_data.Data) -> Engine {
         fire: maybe_named(data, "fire"), soul_fire: maybe_named(data, "soul_fire"), dragon_egg: maybe_named(data, "dragon_egg"),
         anvils: [maybe_named(data, "anvil"), maybe_named(data, "chipped_anvil"), maybe_named(data, "damaged_anvil")],
         cobblestone: block_named(data, "cobblestone"), obsidian: block_named(data, "obsidian"), basalt: block_named(data, "basalt"),
-        rules, info: block_table(data), piston_head: block_named(data, "piston_head"),
+        nether: false, rules, info: block_table(data), piston_head: block_named(data, "piston_head"),
         moving_piston: block_named(data, "moving_piston"), wire: block_named(data, "redstone_wire"), water,
         iron_door: block_named(data, "iron_door"), iron_trapdoor: block_named(data, "iron_trapdoor"),
         light_plate: block_named(data, "light_weighted_pressure_plate"), bodies: [],

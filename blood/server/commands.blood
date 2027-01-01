@@ -711,6 +711,7 @@ fn spawnpoint(mut clients: Map<i32, Client>, mut w: World, s: Source, words: Vec
         let .Some(client) = clients.remove(fd) else { continue }
         client.conn.respawn_at = .Some(at)
         client.conn.respawn_forced = true
+        client.conn.respawn_nether = false
         w.keep(client.conn)
         clients.insert(fd, move client)
     }

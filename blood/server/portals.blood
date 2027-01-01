@@ -577,7 +577,13 @@ fn send_through(mut c: Conn, mut from: World, to: World, assets: Assets, out: Ex
 fn cross_players(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut from: World, mut to: World, assets: Assets) {
     for fd in fds(here) {
         let .Some(client) = here.remove(fd) else { continue }
-        if player_exit(mut client.conn, mut from, mut to) is .Some(out) {
+        let spawn_lost = from.dim == NETHER && check_anchor(mut client.conn, mut from, mut to)
+        let exit: Option<Exit> = if spawn_lost {
+            .Some(Exit { x: to.survival.spawn.0, y: to.survival.spawn.1, z: to.survival.spawn.2, turned: false })
+        } else {
+            player_exit(mut client.conn, mut from, mut to)
+        }
+        if exit is .Some(out) {
             send_through(mut client.conn, mut from, to, assets, out)
             there.insert(fd, move client)
         } else {

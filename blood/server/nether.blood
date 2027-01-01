@@ -28,9 +28,11 @@ fn share(mut from: World, mut to: World) {
 /// The nether's world, over the overworld's settings.
 pub fn World.become_nether(mut w: World, over: World) {
     w.dim = NETHER
+    w.pulse.nether = true
     w.survival.mode = over.survival.mode
     w.survival.spawn = over.spawn_point
     w.survival.dimension_type = over.survival.dimension_type
+    w.survival.nether_type = over.survival.nether_type
     w.spawn_point = over.spawn_point
     w.seed = worldgen.Seed { value: over.seed.value, secret: over.seed.secret }
     w.pulse.start_at(over.pulse.time)

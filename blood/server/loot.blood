@@ -53,6 +53,7 @@ pub struct SurvivalData {
     mode: GameMode,
     spawn: (f64, f64, f64),
     dimension_type: i32,
+    nether_type: i32,
     traits: Map<u64, Traits>,
     /// Loot tables by block name, as they are on disk.
     loot: Map<str, std.bytes.Bytes>,
@@ -73,7 +74,7 @@ pub struct SurvivalData {
 }
 
 pub fn SurvivalData.new() -> SurvivalData {
-    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), potions: [], effect_colors: [], enchantments: [], defs: [], damage_types: Map.new(), transforms: [], seeds: [], random_loot: [] }
+    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, nether_type: 0, traits: Map.new(), loot: Map.new(), potions: [], effect_colors: [], enchantments: [], defs: [], damage_types: Map.new(), transforms: [], seeds: [], random_loot: [] }
 }
 
 /// A name, or a list of names.

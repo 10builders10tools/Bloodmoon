@@ -47,3 +47,59 @@ test "the nether keeps blocks in its own height and a player's data names it" {
         assert text_field(doc.root, "Dimension") == "minecraft:the_nether"
     }
 }
+
+test "in the nether water boils away and lava runs fast and far" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        w.dim = NETHER
+        w.pulse.nether = true
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        assert w.pulse.fill(seen, placing.Pos { x: 2, y: 0, z: 2 }, false)
+        w.settle()
+        assert w.block(2, 0, 2) == .Some(0)
+        assert w.pulse.fill(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, placing.Pos { x: 8, y: 0, z: 8 }, true)
+        w.settle()
+        let lava = state_of(w, "lava", [])
+        // 10 ticks a block, six blocks out; overworld lava has not left the first by then
+        for _ in 0..80 {
+            w.pulse.time += 1
+            w.pulse.scheduled_ticks(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
+            w.settle()
+        }
+        assert (w.block(13, 0, 8) ?? 0) > lava && w.block(13, 0, 8) != .Some(0)
+    }
+}
+
+test "an anchor sets the spawn in the nether and blows up elsewhere" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let anchor = state_of(w, "respawn_anchor", [("charges", "1")])
+        put(mut w, (1, 0, 1), anchor)
+        assert w.charges((1, 0, 1)) == .Some(1)
+        let c = survivor()
+        w.dim = NETHER
+        assert use_anchor(mut c, mut w, 0, (1, 0, 1))
+        assert c.respawn_nether && c.respawn_at is .Some(_) && w.blasts.is_empty()
+        w.dim = OVERWORLD
+        assert use_anchor(mut c, mut w, 0, (1, 0, 1))
+        assert w.block(1, 0, 1) == .Some(0) && w.blasts.len() == 1
+    }
+}
+
+test "a respawn at an anchor takes a charge, and an empty one sends the player to the spawn" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let over = meadow()?
+        w.dim = NETHER
+        put(mut w, (1, 0, 1), state_of(w, "respawn_anchor", [("charges", "1")]))
+        let c = survivor()
+        c.respawn_at = .Some((1, 0, 1))
+        c.respawn_nether = true
+        c.vitals.check_bed = true
+        assert !check_anchor(mut c, mut w, mut over)
+        assert w.charges((1, 0, 1)) == .Some(0) && !c.vitals.check_bed
+        c.vitals.check_bed = true
+        assert check_anchor(mut c, mut w, mut over)
+        assert c.respawn_at is .None && !c.respawn_nether
+    }
+}
