@@ -403,6 +403,7 @@ fn pass_ticks(mut w: World, ticks: u64) {
     for _ in 0..ticks {
         w.advance([])
         w.tick_items([(0, 0)])
+        w.move_pistons()
     }
 }
 
@@ -723,7 +724,8 @@ test "a dispenser uses buckets, flint and steel, bone meal, armor and eggs" {
         assert dispense_one(mut w, "bone_meal") == 1
         assert dispense_one(mut w, "pig_spawn_egg") == 0 && w.herd.mobs.len() == 1
         assert dispense_one(mut w, "arrow") == 0 && w.herd.arrows.len() == 1 && w.herd.arrows[0].pickup == PICKUP_YES && w.ground.items.is_empty()
-        assert dispense_one(mut w, "egg") == 0 && w.ground.items.len() == 1
+        assert dispense_one(mut w, "egg") == 0 && w.herd.eggs.len() == 1 && w.ground.items.is_empty()
+        assert dispense_one(mut w, "snowball") == 0 && w.ground.items.len() == 1
         w.herd.arrows.clear()
         w.ground.items.clear()
         assert dispense_one(mut w, "iron_helmet") == 0 && w.ground.items.len() == 1
@@ -1357,5 +1359,54 @@ test "a player's TNT gets experience out of ores, and unstable TNT lights when b
         destroy(mut c, mut w, (7, 1, 7))
         assert w.ground.tnt.len() >= 1 && w.ground.tnt[w.ground.tnt.len() - 1].by_player
         assert w.ground.items.len() == before
+    }
+}
+
+test "honey leaves what is in the air above it" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        push_with(mut w, "east", "honey_block")
+        w.drop(item(w, "diamond", 1), (4.5, 2.4, 3.5), (0.0, 0.0, 0.0), 100)
+        power_from_west(mut w)
+        pass_ticks(mut w, 2)
+        assert w.ground.items[0].x == 4.5
+    }
+}
+
+test "honey carries a pig that ticks before the block has left its cell" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        push_with(mut w, "east", "honey_block")
+        let .Some(pig) = w.spawn_mob(.Pig, 4.5, 1.9375, 3.5) else { assert false
+            return }
+        power_from_west(mut w)
+        for _ in 0..8 {
+            w.advance([])
+            w.tick_items([(0, 0)])
+            w.tick_mobs([(0, 0)], [])
+            w.move_pistons()
+        }
+        let .Some(m) = w.herd.mobs.remove(pig) else { assert false
+            return }
+        assert m.y > 1.9 && m.x > 5.0
+    }
+}
+
+test "a dispenser shears the sheep before it and throws eggs" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let at: (i32, i32, i32) = (3, 1, 3)
+        put(mut w, at, state_of(w, "dispenser", [("facing", "east")]))
+        let .Some(sheep) = w.spawn_mob(.Sheep, 4.5, 1.0, 3.5) else { assert false
+            return }
+        let stacks: Vec<inventory.Stack> = [item(w, "shears", 1), item(w, "egg", 2)]
+        for _ in 0..7 { stacks.push(inventory.Stack.empty()) }
+        w.boxes.items.insert(box_key(at), move stacks)
+        w.use_dispenser(at, 0, "east")
+        assert w.herd.mobs.get_view(sheep) is .Some(m) && m.sheared
+        assert w.boxes.items.get_view(box_key(at)) is .Some(left) && damage_of(left[0]) == 1
+        w.use_dispenser(at, 1, "east")
+        assert w.herd.eggs.len() == 1 && w.herd.eggs[0].vx > 0.5
+        assert w.boxes.items.get_view(box_key(at)) is .Some(after) && after[1].count == 1
     }
 }

@@ -276,8 +276,14 @@ pub fn World.advance(mut w: World, players: Vec<Pose>) {
     for one in w.ground.tnt { bodies.push(pulse.Body { x: one.x, y: one.y, z: one.z, item: false }) }
     w.pulse.entities(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, bodies)
     w.settle()
+}
+
+/// The blocks in motion go on and push, after everything else has ticked, as vanilla's block
+/// entities do. A block that arrives does so in the same step.
+pub fn World.move_pistons(mut w: World) {
     w.pulse.move_tick(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
     w.settle()
+    w.shove_entities()
 }
 
 /// Takes in a generated chunk.
