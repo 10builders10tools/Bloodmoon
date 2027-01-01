@@ -132,3 +132,27 @@ test "bookshelves two out count, up to fifteen, and raise the third offer" {
         assert w.shelves((0, 0, 0)) == 15 && w.offers(item(w, "iron_sword", 1), 99, 0)[2] <= 8
     }
 }
+
+test "mending takes the orb before the bar, and the enchantments of armor and weapons count" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let c = joined(w, 1, "a", 1)
+        c.conn.vitals.mode = .Survival
+        let pick = with_number(with_enchants(item(w, "diamond_pickaxe", 1), ENCHANTMENTS_PART, [(enchant_id(w, "mending"), 1)]), DAMAGE_PART, 7)
+        c.conn.bag.menus[0].stacks[c.conn.bag.selected()] = pick.dup()
+        assert mend(mut c.conn, mut w, 2) == 0
+        assert damage_of(c.conn.bag.menus[0].stacks[c.conn.bag.selected()].dup()) == 3
+        // 3 damage costs 1 of 5, as vanilla rounds it down
+        assert mend(mut c.conn, mut w, 5) == 4
+        assert damage_of(c.conn.bag.menus[0].stacks[c.conn.bag.selected()].dup()) == 0
+
+        let sword = with_enchants(item(w, "diamond_sword", 1), ENCHANTMENTS_PART, [(enchant_id(w, "smite"), 2)])
+        let zombie = w.spawn_mob(.Zombie, 0.5, 0.0, 0.5) ?? -1
+        let .Some(mob) = w.herd.mobs.remove(zombie) else { fail Bad { why: "no zombie" } }
+        assert mob.weak_to(w, sword) == 5.0
+
+        c.conn.bag.menus[0].stacks[FIRST_ARMOR + 2] = with_enchants(item(w, "diamond_chestplate", 1), ENCHANTMENTS_PART, [(enchant_id(w, "thorns"), 7)])
+        let back = thorns(mut c.conn, mut w)
+        assert back >= 1.0 && back <= 5.0 && damage_of(c.conn.bag.menus[0].stacks[FIRST_ARMOR + 2].dup()) >= 1
+    }
+}
