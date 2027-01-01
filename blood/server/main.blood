@@ -425,6 +425,7 @@ fn serve(
             world.tick_mobs(centers(clients), prey(clients, world))
             maul(mut clients, mut world)
             crush(mut clients, mut world)
+            tick_carts(mut clients, mut world, centers(clients))
             tick_tnt(mut clients, mut world, centers(clients))
             explosions(mut clients, mut world)
             world.move_pistons()

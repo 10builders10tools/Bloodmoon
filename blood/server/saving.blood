@@ -392,6 +392,14 @@ pub fn World.take_changes(mut w: World) -> Batch {
         ground.insert(chunk, move list)
         w.ground.tnt[i].kept = true
     }
+    for i in 0..w.ground.carts.len() {
+        let chunk = chunk_key(w.ground.carts[i].chunk())
+        let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
+        if !edited { continue }
+        let list = ground.remove(chunk) ?? []
+        list.push(w.cart_tag(w.ground.carts[i]))
+        ground.insert(chunk, move list)
+    }
     w.save_arrows(mut ground)
     w.save_clouds(mut ground)
     w.save_mobs(mut ground)

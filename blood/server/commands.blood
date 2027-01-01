@@ -559,6 +559,11 @@ fn decimal(v: f64) -> str {
 
 /// The client says where it is until it has answered, which is not believed.
 fn move_player(mut c: Conn, x: f64, y: f64, z: f64) {
+    // a client ignores a move while it still sits on something
+    if c.riding != 0 {
+        send(mut c, passengers(c.riding, 0))
+        c.riding = 0
+    }
     c.pose.x = x
     c.pose.y = y
     c.pose.z = z

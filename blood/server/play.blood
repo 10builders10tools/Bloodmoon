@@ -114,7 +114,8 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             c.stirred = false
             return true
         } else if id == vascular.ID_IN_PLAY_PLAYER_INPUT {
-            c.pose.sneaking = (vascular.PlayerInput.get(mut r)?.flags & SNEAK_FLAG) != 0
+            c.input = vascular.PlayerInput.get(mut r)?.flags
+            c.pose.sneaking = (c.input & SNEAK_FLAG) != 0
             return true
         } else if read_request(id, mut r)? is .Some(ask) {
             Action.Survival { ask }
@@ -219,7 +220,7 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
         return
     }
     // After the block's own use, so an egg in hand still opens a chest.
-    if use_egg(mut c, mut w, hand, clicked, next) || use_on_block(mut c, mut w, hand, clicked, next) { return }
+    if use_egg(mut c, mut w, hand, clicked, next) || use_on_block(mut c, mut w, hand, clicked, next) || use_cart(mut c, mut w, hand, clicked) { return }
     let block = if item < w.data.items.len() { w.data.items[item].block } else { bloodmoon_data.NONE }
     if block != bloodmoon_data.NONE && block != 0 {
         let context = placing.Context {

@@ -1,0 +1,51 @@
+/// What any ridden entity shares: who sits on it, and where one who gets off is put.
+namespace server
+
+const INPUT_FORWARD: i8 = 1
+const INPUT_BACKWARD: i8 = 2
+const INPUT_LEFT: i8 = 4
+const INPUT_RIGHT: i8 = 8
+
+/// Who rides `vehicle`, nobody when `rider` is 0.
+fn passengers(vehicle: i64, rider: i64) -> std.bytes.Bytes {
+    let list: Vec<i32> = []
+    if rider != 0 { list.push(rider.to_i32()) }
+    let body = std.bytes.Bytes.new()
+    vascular.Passengers { vehicle: vehicle.to_i32(), passengers: move list }.encode_out_play_set_passengers(mut body)
+    body
+}
+
+/// The way the rider's keys point over the ground, not of any length when none is held.
+fn steering(input: i8, yaw: f32) -> (f64, f64) {
+    let side = (if (input & INPUT_LEFT) != 0 { 1.0 } else { 0.0 }) - (if (input & INPUT_RIGHT) != 0 { 1.0 } else { 0.0 })
+    let on = (if (input & INPUT_FORWARD) != 0 { 1.0 } else { 0.0 }) - (if (input & INPUT_BACKWARD) != 0 { 1.0 } else { 0.0 })
+    let length = std.f64.sqrt(side * side + on * on)
+    if length == 0.0 { return (0.0, 0.0) }
+    let turn = yaw.to_f64() / 360.0 * TURN
+    let (sin, cos) = (std.f64.sin(turn), std.f64.cos(turn))
+    ((side * cos - on * sin) / length, (on * cos + side * sin) / length)
+}
+
+/// A place to stand beside a vehicle at `at` that moves along x or not, else on top of it.
+// shortcut: whole blocks of height only, slabs and the crouching poses are not tried.
+fn World.dismount_spot(w: World, at: (f64, f64, f64), along_x: bool, top: f64) -> (f64, f64, f64) {
+    let (bx, by, bz) = (at.0.floor().to_i32(), at.1.floor().to_i32(), at.2.floor().to_i32())
+    let sides: [(i32, i32); 8] = if along_x {
+        [(0, 1), (0, -1), (-1, 1), (-1, -1), (1, 1), (1, -1), (-1, 0), (1, 0)]
+    } else {
+        [(1, 0), (-1, 0), (1, -1), (-1, -1), (1, 1), (-1, 1), (0, -1), (0, 1)]
+    }
+    let rises: [i32; 3] = [0, 1, -1]
+    for up in rises {
+        for (dx, dz) in sides {
+            let (x, y, z) = (bx + dx, by + up, bz + dz)
+            let .Some(below) = w.block(x, y - 1, z) else { continue }
+            if !w.has_flag(below, bloodmoon_data.FLAG_SOLID) { continue }
+            let (cx, cy, cz) = (x.to_f64() + 0.5, y.to_f64(), z.to_f64() + 0.5)
+            let low: [f64; 3] = [cx - HALF_WIDTH, cy, cz - HALF_WIDTH]
+            let high: [f64; 3] = [cx + HALF_WIDTH, cy + HEIGHT_STANDING, cz + HALF_WIDTH]
+            if w.clear_box(low, high) { return (cx, cy, cz) }
+        }
+    }
+    (at.0, at.1 + top, at.2)
+}

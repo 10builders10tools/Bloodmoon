@@ -134,6 +134,7 @@ fn Engine.on_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u
         .Lamp => e.lamp_tick(l, p, state),
         .Button => e.button_tick(l, p, state),
         .Plate | .WeightedPlate => if e.plate_output(state) > 0 { e.plate_check(l, p, state) },
+        .DetectorRail => if e.powered(state) { e.detector_check(l, p, state) },
         .Target => e.target_tick(l, p, state),
         .Observer => e.observer_tick(l, p, state),
         .Tripwire => if e.powered(state) { e.tripwire_check(l, p, state) },
@@ -148,6 +149,7 @@ fn Engine.entity_inside<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos) {
     let state = e.get(l, p)
     match e.what(state) {
         .Plate | .WeightedPlate => if e.plate_output(state) == 0 { e.plate_check(l, p, state) },
+        .DetectorRail => if !e.powered(state) { e.detector_check(l, p, state) },
         .Tripwire => {
             if !e.powered(state) && !e.has_tick(p, e.rules.block(state)) && e.tripped(p, state) { e.tripwire_check(l, p, state) }
         },

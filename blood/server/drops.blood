@@ -65,13 +65,14 @@ pub struct Ground {
     falling: Vec<Falling>,
     orbs: Vec<Orb>,
     tnt: Vec<Tnt>,
+    carts: Vec<Cart>,
     next: i64,
     random: u64,
     /// Items that a player took this tick, with the packet that shows it.
     taken: Vec<(i64, std.bytes.Bytes)>,
 }
 
-pub fn Ground.new() -> Ground { Ground { items: [], falling: [], orbs: [], tnt: [], next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
+pub fn Ground.new() -> Ground { Ground { items: [], falling: [], orbs: [], tnt: [], carts: [], next: FIRST_ITEM_ID, random: 88172645463325252, taken: [] } }
 
 /// From 0 up to 1. How items scatter is not a secret, so a xorshift will do.
 fn Ground.chance(mut g: Ground) -> f64 {
@@ -437,6 +438,7 @@ fn World.merge_items(mut w: World, due: Vec<u64>) {
 pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     w.ground.taken.clear()
     for i in 0..w.ground.tnt.len() { w.ground.tnt[i].news.clear() }
+    for i in 0..w.ground.carts.len() { w.ground.carts[i].news.clear() }
     // here and not in their own tick, which comes after a piston's push
     for i in 0..w.ground.orbs.len() { w.ground.orbs[i].news.clear() }
     for i in 0..w.ground.falling.len() { w.ground.falling[i].news.clear() }
@@ -596,6 +598,16 @@ pub fn show_items(mut c: Conn, w: World) {
             for body in one.news { send(mut c, body) }
         }
     }
+    for one in w.ground.carts {
+        if !near((chunk_of(one.x), chunk_of(one.z)), here) { continue }
+        let _ = present.insert(one.entity)
+        if c.items_shown.insert(one.entity) {
+            send(mut c, one.appear(w.cart_kind))
+            if one.rider != 0 { send(mut c, passengers(one.entity, one.rider)) }
+        } else {
+            for body in one.news { send(mut c, body) }
+        }
+    }
     let gone: Vec<i64> = []
     for entity in c.items_shown.items_view() {
         if !present.contains(entity) { gone.push(entity) }
@@ -636,7 +648,7 @@ fn World.fill_ground(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         let .Compound(fields) = tag else { continue }
         if marrow.find_field(fields, "id") is .Some(_) {
             if w.fill_orb(at, fields) || w.fill_cloud(at, fields) { continue }
-            if !w.fill_arrow(at, fields) && !w.fill_tnt(at, fields) { w.fill_mob(at, fields) }
+            if !w.fill_arrow(at, fields) && !w.fill_tnt(at, fields) && !w.fill_cart(at, fields) { w.fill_mob(at, fields) }
             continue
         }
         let .Some(place) = doubles(fields, "Pos") else { continue }
