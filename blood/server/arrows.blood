@@ -165,6 +165,13 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
     } else {
         .Some(Killer { entity: one.owner, name: one.shooter.clone(), looting: 0, smelts: false })
     }
+    // An enderman is not there when it arrives.
+    if m.kind == .Enderman {
+        w.escape(mut m)
+        w.herd.mobs.insert(found, move m)
+        w.bounce(mut one)
+        return true
+    }
     // on fire before the blow, so what dies of it burns, and back when it bounces
     let burning = m.fire
     if one.flame { m.fire = std.num.max(m.fire, FLAME_TICKS) }

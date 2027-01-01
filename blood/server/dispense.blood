@@ -204,10 +204,11 @@ fn World.use_item_of(mut w: World, at: (i32, i32, i32), slot: u64, facing: str) 
         },
         "equipment" => w.equip(front, item),
         "spawn_egg" => w.hatch(front, name),
-        // eggs, potions and the rest of what vanilla shoots are thrown out
+        "thrown_potion" => if w.shoot_egg(at, toward(facing), item.with_count(1)) { .One } else { .Spit },
+        // eggs and the rest of what vanilla shoots are thrown out
         "default_projectile" => if w.is_arrow(item) && w.shoot_arrow(at, toward(facing), item) {
             .One
-        } else if name == "egg" && w.shoot_egg(at, toward(facing)) {
+        } else if name == "egg" && w.shoot_egg(at, toward(facing), inventory.Stack.empty()) {
             .One
         } else {
             .Spit

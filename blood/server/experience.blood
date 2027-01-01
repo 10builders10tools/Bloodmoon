@@ -412,7 +412,8 @@ fn drop_experience(mut c: Conn, mut w: World) {
 // ---- where it comes from
 
 /// What a mob leaves to the player who killed it, vanilla's `getBaseExperienceReward`.
-fn World.mob_reward(mut w: World, kind: Kind) -> u64 {
+fn World.mob_reward(mut w: World, kind: Kind, size: u8) -> u64 {
+    if kind == .Slime { return size.to_u64() }
     if !kind.monster() { return 1 + w.herd.below(3) }
     // The skeleton's bow counts as equipment.
     if kind == .Skeleton { 6 + w.herd.below(3) } else { 5 }

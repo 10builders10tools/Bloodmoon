@@ -125,3 +125,9 @@ pub fn simplex_sum(octaves: Vec<Simplex>, x: f64, y: f64) -> f64 {
     }
     total
 }
+
+/// Whether the first draw below `n` of Java's random with this seed is 0.
+pub fn chance_in(seed: u64, n: i32) -> bool {
+    let r = legacy(seed)
+    r.next_bounded(n) == 0
+}

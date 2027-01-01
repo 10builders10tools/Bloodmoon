@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.28"
+pub const VERSION: str = "0.0.31"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -47,10 +47,24 @@ fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
                 safe: if c.vitals.grace > 0 { std.f32.MAX } else if c.vitals.cooldown > 10 { c.vitals.last_hurt } else { 0.0 },
                 tempts: tempting(w.data, w.items.menus.items, c.bag.held(0), c.bag.held(1)),
                 guard: guard_of(c, w),
+                yaw: c.pose.yaw, pitch: c.pose.pitch, disguised: disguised(c, w),
+                health: c.vitals.health, ails: ails(c),
             }) }
         }
     }
     out
+}
+
+/// A carved pumpkin on the head.
+fn disguised(c: Conn, w: World) -> bool {
+    let head = c.bag.menus[c.bag.top()].stacks[FIRST_ARMOR].dup()
+    !head.is_empty() && tagged(w.data, "item", "minecraft:gaze_disguise_equipment", head.item)
+}
+
+/// What a witch has already thrown at them.
+fn ails(c: Conn) -> u8 {
+    (if c.vitals.level(SLOWNESS) > 0 { AILS_SLOWNESS } else { 0 }) | (if c.vitals.level(POISON) > 0 { AILS_POISON } else { 0 })
+        | (if c.vitals.level(WEAKNESS) > 0 { AILS_WEAKNESS } else { 0 })
 }
 
 /// The players orbs fly to.
@@ -410,6 +424,7 @@ fn serve(
             world.tick_spawners(prey(clients, world))
             world.tick_mobs(centers(clients), prey(clients, world))
             maul(mut clients, mut world)
+            crush(mut clients, mut world)
             tick_tnt(mut clients, mut world, centers(clients))
             explosions(mut clients, mut world)
             world.move_pistons()

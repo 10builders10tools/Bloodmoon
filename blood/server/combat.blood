@@ -98,6 +98,8 @@ pub trait Victim {
     fn ignite(mut v: Self, ticks: i32)
     /// What a weapon's enchantments add against this kind of victim.
     fn weak_to(v: Self, w: World, weapon: inventory.Stack) -> f32
+    /// What a weapon's enchantments leave on one it hurt.
+    fn afflict(mut v: Self, mut w: World, weapon: inventory.Stack)
     /// Whether a shield takes a hit from `(x, z)`; an axe lowers it.
     fn block(mut v: Self, mut w: World, x: f64, z: f64, amount: f32, axe: bool) -> bool
 }
@@ -122,6 +124,7 @@ impl Victim for Conn {
     fn resist(v: Conn, w: World) -> f64 { resistance(v, w) }
     fn harm(mut v: Conn, mut w: World, amount: f32, move by: Killer) -> bool { hurt_by(mut v, mut w, .Player, amount, .Some(by)) }
     fn weak_to(v: Conn, w: World, weapon: inventory.Stack) -> f32 { 0.0 }
+    fn afflict(mut v: Conn, mut w: World, weapon: inventory.Stack) {}
     fn block(mut v: Conn, mut w: World, x: f64, z: f64, amount: f32, axe: bool) -> bool {
         if !shield(mut v, mut w, x, z, amount) { return false }
         if axe { disable_shield(mut v, mut w) }
@@ -151,12 +154,16 @@ impl Victim for Mob {
     }
     fn ignite(mut v: Mob, ticks: i32) { v.fire = std.num.max(v.fire, ticks) }
     fn block(mut v: Mob, mut w: World, x: f64, z: f64, amount: f32, axe: bool) -> bool { false }
+    fn afflict(mut v: Mob, mut w: World, weapon: inventory.Stack) {
+        if weapon.is_empty() || !v.kind.arthropod() { return }
+        let level = w.survival.level(weapon, "bane_of_arthropods")
+        // Slowness IV for a second and a half, and up to half a second more for each level past I.
+        if level > 0 { v.give(effect(SLOWNESS, 3, 30 + (w.ground.chance() * (10 * (level - 1)).to_f64()).floor().to_i32())) }
+    }
     fn weak_to(v: Mob, w: World, weapon: inventory.Stack) -> f32 {
         if weapon.is_empty() { return 0.0 }
-        // The undead and arthropods among the mobs there are.
-        // shortcut: bane of arthropods does not slow, mobs have no effects yet.
-        let level = if v.kind == .Zombie || v.kind == .Skeleton { w.survival.level(weapon, "smite") }
-            else if v.kind == .Spider { w.survival.level(weapon, "bane_of_arthropods") }
+        let level = if v.kind.undead() { w.survival.level(weapon, "smite") }
+            else if v.kind.arthropod() { w.survival.level(weapon, "bane_of_arthropods") }
             else { 0u64 }
         2.5 * level.to_f64().to_f32()
     }
@@ -235,6 +242,7 @@ pub fn strike<T: Victim>(mut a: Conn, mut t: T, mut w: World, blow: Blow) -> boo
         w.sound("entity.player.attack.nodamage", x, y, z)
         return false
     }
+    t.afflict(mut w, a.bag.held(0))
     let weight = t.resist(w)
     let angle = blow.yaw.to_f64() * TURN / 360.0
     let (sin, cos) = (std.f64.sin(angle), std.f64.cos(angle))
@@ -276,6 +284,7 @@ pub fn sweep<T: Victim>(mut a: Conn, mut t: T, mut w: World, blow: Blow, around:
     let damage = (1.0 + ratio * blow.base + sharpness(w.survival.level(held, "sharpness"))) * blow.scale
     let total = damage + t.weak_to(w, held) * blow.scale
     if t.block(mut w, a.pose.x, a.pose.z, total, false) || !t.harm(mut w, total, killer(a, w)) { return }
+    t.afflict(mut w, held)
     let angle = blow.yaw.to_f64() * TURN / 360.0
     t.shove(mut w, [(SWEEP_KNOCKBACK * t.resist(w), std.f64.sin(angle), -std.f64.cos(angle))])
 }

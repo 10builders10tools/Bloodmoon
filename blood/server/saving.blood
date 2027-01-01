@@ -314,6 +314,9 @@ fn World.mark_boxes(mut w: World) {
     for one in w.herd.arrows {
         if !one.kept { let _ = lying.insert(chunk_key((chunk_of(one.x), chunk_of(one.z)))) }
     }
+    for one in w.clouds {
+        if !one.kept { let _ = lying.insert(chunk_key((chunk_of(one.x), chunk_of(one.z)))) }
+    }
     for key in lying.items_view() {
         if w.columns.remove(key) is .Some(column) {
             column.edited = true
@@ -390,6 +393,7 @@ pub fn World.take_changes(mut w: World) -> Batch {
         w.ground.tnt[i].kept = true
     }
     w.save_arrows(mut ground)
+    w.save_clouds(mut ground)
     w.save_mobs(mut ground)
     let out = std.mem.replace(mut w.leaving, Batch.new())
     out.time = w.pulse.time

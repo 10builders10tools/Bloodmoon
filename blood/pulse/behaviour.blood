@@ -183,3 +183,8 @@ fn Engine.forget_entity(mut e: Engine, p: placing.Pos, old: u16) {
         e.touch(p)
     }
 }
+
+/// Whether `state` may be put down at `p`, on `below`.
+pub fn Engine.stays<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, below: u16) -> bool {
+    e.rules.shape(e.look(l), p, state, placing.DOWN, below) != 0
+}

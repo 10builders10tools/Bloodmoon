@@ -635,7 +635,7 @@ fn World.fill_ground(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
     for tag in tags {
         let .Compound(fields) = tag else { continue }
         if marrow.find_field(fields, "id") is .Some(_) {
-            if w.fill_orb(at, fields) { continue }
+            if w.fill_orb(at, fields) || w.fill_cloud(at, fields) { continue }
             if !w.fill_arrow(at, fields) && !w.fill_tnt(at, fields) { w.fill_mob(at, fields) }
             continue
         }
