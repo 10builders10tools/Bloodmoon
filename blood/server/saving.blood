@@ -125,6 +125,8 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
         field(LOOSE, .List(loose)),
     ]
     for f in c.vitals.fields() { root.push(field(f.name, f.tag.clone())) }
+    // leaving before the anchor's land is here does not save its charge
+    if c.vitals.check_bed && c.respawn_nether && !c.respawn_forced { root.push(field(ANCHOR_DUE, .Byte(1))) }
     if c.respawn_at is .Some(at) {
         let pos: Vec<i32> = [at.0, at.1, at.2]
         let respawn: Vec<marrow.Field> = [field("dimension", .Str(dimension_name(if c.respawn_nether { NETHER } else { OVERWORLD }))), field("pos", .IntArray(pos)), field("forced", .Byte(if c.respawn_forced { 1 } else { 0 }))]
@@ -163,6 +165,8 @@ fn World.restore(w: World, mut c: Conn, data: Vec<u8>) fails { Bad, marrow.Error
             for one in fields {
                 if one.name == "flying" && one.tag is .Byte(b) { c.flying = b != 0 }
             }
+        } else if f.name == ANCHOR_DUE {
+            c.vitals.check_bed = true
         } else if f.name == "PortalCooldown" && f.tag is .Int(left) {
             // or someone who left standing in a portal would be sent back on joining
             c.portal_cool = std.num.clamp(left, 0, PLAYER_COOLDOWN)

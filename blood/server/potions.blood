@@ -331,7 +331,7 @@ fn World.save_clouds(mut w: World, mut ground: Map<u64, Vec<marrow.Tag>>) {
             field("id", .Str("minecraft:area_effect_cloud")), field("Pos", .List(place)), field("Age", .Int(one.age)),
             field("Radius", .Float(one.radius)), field("bloodmoon:potion", .Compound(w.items.item_fields(one.potion))),
         ]
-        list.push(.Compound(fields))
+        list.push(w.cooled(one.entity, .Compound(fields)))
         ground.insert(chunk, move list)
         w.clouds[i].kept = true
     }

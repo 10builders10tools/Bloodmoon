@@ -20,8 +20,8 @@ fn test_item(id: u16) -> bloodmoon_data.Item {
     }
 }
 
-/// Air, stone, and a loaded 3x3 of chunks with stone below y 0. Item 1 places stone.
-fn small_world() -> World fails { Bad } {
+/// Air and stone with no land loaded.
+fn bare_world() -> World fails { Bad } {
     let cube = bloodmoon_data.Box3 { min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 1.0, max_y: 1.0, max_z: 1.0 }
     let data = bloodmoon_data.Data {
         game_version: "", protocol_version: 0, properties: [], blocks: [test_block(0), test_block(1)],
@@ -34,7 +34,12 @@ fn small_world() -> World fails { Bad } {
     let table = inventory.Items.new()
     try { table.add(1, inventory.Item { name: "stone", max: 64 })? } catch { inventory.BadData { .. } => {} }
     let items = ItemRules { menus: inventory.Rules { items: table, recipes: inventory.Recipes.new() }, names: [], ids: Map.new(), screens: Map.new(), burn: [] }
-    let w = World.new(move light, [KIND_AIR, KIND_MOTION], move data, move items, "")
+    World.new(move light, [KIND_AIR, KIND_MOTION], move data, move items, "")
+}
+
+/// Air, stone, and a loaded 3x3 of chunks with stone below y 0. Item 1 places stone.
+fn small_world() -> World fails { Bad } {
+    let w = bare_world()?
     let blocks = Vec.filled<u16>(COLUMN_CELLS, 0)
     for i in 0..64 * 256u64 { blocks[i] = 1 }
     for x in -1i64..2 {

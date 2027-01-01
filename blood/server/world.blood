@@ -58,6 +58,8 @@ pub struct World {
     entering: Map<u64, (u64, u64)>,
     /// Chunks a crossing waits for.
     held: Vec<(i64, i64)>,
+    /// Chunk of an arrival and the tick its ticket runs out.
+    tickets: Vec<((i64, i64), u64)>,
     // The only copy of the blocks is in here.
     light: solar.Solar,
     kinds: Vec<u8>,
@@ -172,7 +174,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        dim: OVERWORLD, portal_block, obsidian, fire_block, portals: Map.new(), portals_changed: false, closed: [], cooling: Map.new(), entering: Map.new(), held: [], path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
+        dim: OVERWORLD, portal_block, obsidian, fire_block, portals: Map.new(), portals_changed: false, closed: [], cooling: Map.new(), entering: Map.new(), held: [], tickets: [], path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }
@@ -187,6 +189,8 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
     let real: Vec<solar.Change> = []
     // where a frame or a portal block was taken, for the portals beside it
     let opened: Vec<(i32, i32, i32)> = []
+    // new fire, which may stand in an empty frame
+    let lit: Vec<(i32, i32, i32)> = []
     for c in changes {
         let .Some(old) = w.light.block(c.x, c.y, c.z) else { continue }
         if w.dim == NETHER && (c.y < 0 || c.y > NETHER_TOP) { continue }
@@ -202,6 +206,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
                 if now == w.portal_block { w.portals.insert(box_key((c.x, c.y, c.z)), 1) } else { let _ = w.portals.remove(box_key((c.x, c.y, c.z))) }
                 w.portals_changed = true
             }
+            if now == w.fire_block { lit.push((c.x, c.y, c.z)) }
             if was == w.obsidian || was == w.portal_block { opened.push((c.x, c.y, c.z)) }
         }
         let section = ((c.y - MIN_Y) >> 4).to_u64()
@@ -232,6 +237,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         if w.opens((c.x, c.y, c.z)) == .Brewing { w.add_stand((c.x, c.y, c.z)) }
     }
     if !opened.is_empty() { w.break_portals(opened) }
+    for at in lit { let _ = w.light_portal(at) }
 }
 
 /// The loaded world as redstone reads it.

@@ -324,7 +324,6 @@ fn tick_world(mut clients: Map<i32, Client>, mut world: World) needs { std.sys.F
         if client.conn.state == .Play && !client.conn.closing { act(mut client.conn, mut world, players) }
         clients.insert(fd, move client)
     }
-    run_commands(mut clients, mut world)
     fight(mut clients, mut world)
     world.spawn_naturally(prey(clients, world))
     // After the hits, so a mob that dies and what it drops are saved together.
@@ -494,7 +493,7 @@ fn serve(
             share(mut world, mut nether)
             tick_world(mut below, mut nether)
             share(mut nether, mut world)
-            cross_portals(mut above, mut below, mut world, mut nether, assets)
+            cross_portals(mut above, mut below, mut world, mut nether)
             put_back_clients(mut clients, mut above)
             put_back_clients(mut clients, mut below)
             // who changed dimension this tick
@@ -503,6 +502,8 @@ fn serve(
                 if std.mem.replace(mut client.conn.travel, .None) is .Some(dim) { client.conn.dim = dim }
                 clients.insert(fd, move client)
             }
+            // after that, so that a command finds everyone where they are now
+            run_commands(mut clients, mut world, mut nether)
             crowd = gather(mut clients, crowd, world.items)
             let news = world.take_news(mut view)
             let below_news = nether.take_news(mut nether_view)

@@ -13,7 +13,8 @@ fn joined(w: World, fd: i32, name: str, entity: i64) -> Client {
 
 fn typed(mut clients: Map<i32, Client>, mut w: World, who: i64, line: str) needs { std.sys.Fs, std.sys.Stdio } {
     w.commands.push((who, line.clone()))
-    run_commands(mut clients, mut w)
+    // an empty second dimension, for those who have no use for one
+    if (try bare_world()) is .Ok(other) { run_commands(mut clients, mut w, mut other) }
 }
 
 fn mode_of(clients: Map<i32, Client>, fd: i32) -> GameMode {

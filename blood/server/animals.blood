@@ -464,7 +464,7 @@ fn World.tick_eggs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey>) {
     if w.herd.eggs.is_empty() { return }
     let left: Vec<Egg> = []
     for e in move std.mem.replace(mut w.herd.eggs, []) {
-        if e.done || !near_any((chunk_of(e.x), chunk_of(e.z)), centers) || e.y < (MIN_Y - 64).to_f64() { continue }
+        if e.done || !w.active((chunk_of(e.x), chunk_of(e.z)), centers) || e.y < (MIN_Y - 64).to_f64() { continue }
         // its thrower left, and was saved with it still in the bag
         if !e.potion.is_empty() && e.owner >= 0 && !e.by_mob && player_in(players, e.owner) is .None { continue }
         w.tick_egg(mut e, players)

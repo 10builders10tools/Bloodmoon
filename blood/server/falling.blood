@@ -168,8 +168,7 @@ fn World.tick_falling(mut w: World, centers: Vec<(i64, i64)>) {
     let left: Vec<Falling> = []
     for one in move old {
         let here = chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32())
-        let active = false
-        for c in centers { active = active || near(here, c) }
+        let active = w.active(here, centers)
         if active {
             one.kept = false
             w.tick_fall(mut one)

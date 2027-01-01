@@ -145,6 +145,20 @@ test "a chest cart takes its items through" {
     }
 }
 
+test "land where something arrived ticks for fifteen seconds with nobody there" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        w.ticket(8.0, 8.0)
+        assert w.active((1, 1), []) && !w.active((2, 0), [])
+        w.pulse.time += 299
+        w.hold_tickets()
+        assert w.held.len() == 1 && w.active((0, 0), [])
+        w.pulse.time += 1
+        w.hold_tickets()
+        assert w.held.is_empty() && !w.active((0, 0), [])
+    }
+}
+
 test "a thing saved while it waits to cross still goes after its chunk is loaded again" {
     provide { std.sys.Host } {
         let w = meadow()?
@@ -190,4 +204,55 @@ test "a respawn says no previous game mode the way 26.3 and later read it" {
     let bytes = body.into_vec()
     let n = bytes.len()
     assert bytes.slice(n - 7, n) == [1, 0, 0, 0, 10, 32, 3]
+}
+
+test "fire that comes to stand in a frame by itself opens it, and a bad bed's blast starts fires" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        frame(mut w)
+        w.set([solar.Change { x: 1, y: 0, z: 2, state: state_of(w, "fire", []) }])
+        assert portal_blocks(w) > 0
+        let fire = w.data.states[state_of(w, "fire", []).to_u64()].block
+        for at in 0i32..6 { w.blasts.push(Blast { mob: -1, name: "", x: 8.5, y: 0.5, z: 8.5 + at.to_f64(), radius: 5.0, decay: false, by_player: false, bad_bed: true }) }
+        let clients: Map<i32, Client> = Map.new()
+        explosions(mut clients, mut w)
+        let burning = false
+        for x in 2i32..15 {
+            for z in 2i32..20 {
+                for y in -4i32..1 {
+                    if w.data.states[(w.block(x, y, z) ?? 0).to_u64()].block == fire { burning = true }
+                }
+            }
+        }
+        assert burning
+    }
+}
+
+test "a ridden cart takes its rider through, and what is thrown at a portal comes out the other side" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let nether = meadow()?
+        nether.dim = NETHER
+        widen(mut nether)
+        frame(mut w)
+        assert w.light_portal((1, 0, 2))
+        w.add_cart((2.0, 0.0, 2.5))
+        let here: Map<i32, Client> = Map.new()
+        here.insert(1, joined(w, 1, "Ann", 10))
+        let there: Map<i32, Client> = Map.new()
+        let cart = w.ground.carts[0].entity
+        w.ground.carts[0].rider = 10
+        if here.remove(1) is .Some(client) {
+            client.conn.riding = cart
+            here.insert(1, move client)
+        }
+        // it flew through the portal this tick and is past it now
+        w.herd.eggs.push(Egg { entity: 5, type_id: 0, owner: 10, x: 2.0, y: 1.0, z: 3.4, vx: 0.0, vy: 0.0, vz: 1.5, time: 0, done: false, potion: inventory.Stack.empty() })
+        cross_riders(mut here, mut there, mut w, mut nether)
+        cross_thrown(mut w, mut nether)
+        assert w.ground.carts.is_empty() && nether.ground.carts.len() == 1
+        assert nether.ground.carts[0].rider == 10
+        assert there.get_view(1) is .Some(ann) && ann.conn.dim == NETHER && ann.conn.riding == nether.ground.carts[0].entity
+        assert w.herd.eggs.is_empty() && nether.herd.eggs.len() == 1 && nether.herd.eggs[0].owner == -1
+    }
 }

@@ -125,8 +125,7 @@ fn World.tick_crafters(mut w: World, centers: Vec<(i64, i64)>) {
         let c = one
         let (x, y, z) = unpack_position(one.key.to_i64())
         let here = chunk_at(x, z)
-        let active = false
-        for centre in centers { active = active || near(here, centre) }
+        let active = w.active(here, centers)
         if active { c.ticks -= 1 }
         if c.ticks > 0 { left.push(move c) } else { done.push((x, y, z)) }
     }

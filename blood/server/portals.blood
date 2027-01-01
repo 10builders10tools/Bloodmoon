@@ -5,6 +5,9 @@ namespace server
 const PORTAL_MAX: i32 = 21
 const PORTAL_WAIT: i32 = 80
 const PLAYER_COOLDOWN: i32 = 10
+const TICKET_TICKS: u64 = 300
+// entity ticking in vanilla for a ticket of radius 3
+const TICKET_RADIUS: i64 = 1
 const THING_COOLDOWN: u64 = 300
 /// How often entities that are no longer there are forgotten.
 const FORGET_EVERY: u64 = 600
@@ -95,8 +98,7 @@ fn World.portal_state(w: World, axis: u8) -> u16 {
     if property(w.data, first, "axis") == wanted { first } else { first + 1 }
 }
 
-/// Fire lit inside an empty frame fills it.
-// shortcut: only flint and steel, fire charges and dispensers open one, fire that spreads does not.
+/// Fills the empty frame around `at`, for fire that came to stand there by any means.
 fn World.light_portal(mut w: World, at: (i32, i32, i32)) -> bool {
     for axis in 0u8..2 {
         if w.portal_shape(at, axis) is .Some(shape) && shape.filled == 0 {
@@ -429,6 +431,43 @@ fn World.takes(mut w: World, entity: i64, x: f64, y: f64, z: f64, width: f64, he
     .None
 }
 
+/// Vanilla's `PORTAL` ticket: what is around an arrival goes on ticking with nobody there.
+fn World.ticket(mut w: World, x: f64, z: f64) {
+    let at = (chunk_of(x), chunk_of(z))
+    let until = w.pulse.time + TICKET_TICKS
+    for i in 0..w.tickets.len() {
+        if w.tickets[i].0.0 == at.0 && w.tickets[i].0.1 == at.1 {
+            w.tickets[i] = (at, until)
+            return
+        }
+    }
+    w.tickets.push((at, until))
+}
+
+fn World.ticketed(w: World, chunk: (i64, i64)) -> bool {
+    for (at, _) in w.tickets {
+        if chunk.0 - at.0 <= TICKET_RADIUS && at.0 - chunk.0 <= TICKET_RADIUS && chunk.1 - at.1 <= TICKET_RADIUS && at.1 - chunk.1 <= TICKET_RADIUS { return true }
+    }
+    false
+}
+
+/// Whether entities and block entities in `chunk` tick.
+fn World.active(w: World, chunk: (i64, i64), centers: Vec<(i64, i64)>) -> bool { near_any(chunk, centers) || w.ticketed(chunk) }
+
+/// Drops the tickets that ran out and keeps the land of the others.
+fn World.hold_tickets(mut w: World) {
+    w.held.clear()
+    let now = w.pulse.time
+    let left: Vec<((i64, i64), u64)> = []
+    for one in w.tickets {
+        if one.1 > now {
+            left.push(one)
+            w.held.push(one.0)
+        }
+    }
+    w.tickets = move left
+}
+
 /// A thing has gone through: its chunk is saved without it.
 fn World.gone_through(mut w: World, entity: i64, x: f64, z: f64) {
     let _ = w.entering.remove(entity.to_u64())
@@ -460,6 +499,7 @@ fn arrive(mut to: World, move tag: marrow.Tag, out: Exit, speed: (f64, f64, f64)
     if to.thing_count() <= before { return false }
     for id in first..to.ground.next { to.cooling.insert(id.to_u64(), to.pulse.time + THING_COOLDOWN) }
     to.touch(chunk)
+    to.ticket(out.x, out.z)
     true
 }
 
@@ -501,11 +541,104 @@ fn World.load_things(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
     }
 }
 
+/// Where the last tick's flight touched a portal, else where it ended: a fast thing is past the
+/// one block of a portal by the time it is looked at.
+fn World.swept(w: World, at: (f64, f64, f64), speed: (f64, f64, f64)) -> (f64, f64, f64) {
+    for step in 0..8u64 {
+        let back = step.to_f64() / 8.0
+        let p = (at.0 - speed.0 * back, at.1 - speed.1 * back, at.2 - speed.2 * back)
+        if w.portal_cell(p.0, p.1, p.2, 0.25, 0.25) is .Some(_) { return p }
+    }
+    at
+}
+
+/// Eggs, thrown potions and lingering clouds. Nothing holds them but the list they are in.
+fn cross_thrown(mut from: World, mut to: World) {
+    let i = from.herd.eggs.len()
+    while i > 0 {
+        i -= 1
+        if from.herd.eggs[i].done { continue }
+        let e = from.herd.eggs[i]
+        let old = e.entity
+        let (x, y, z) = (e.x, e.y, e.z)
+        let at = from.swept((x, y, z), (e.vx, e.vy, e.vz))
+        let .Some(cell) = from.takes(old, at.0, at.1, at.2, 0.25, 0.25) else { continue }
+        let .Some(out) = find_exit(from, mut to, cell, x, y, z, 0.25, 0.25) else { continue }
+        from.gone_through(old, x, z)
+        let one = try { from.herd.eggs.remove(i)? } catch { NotFound { .. } => continue }
+        one.entity = to.ground.next
+        to.ground.next += 1
+        one.x = out.x
+        one.y = out.y
+        one.z = out.z
+        if out.turned {
+            let vx = one.vx
+            one.vx = -one.vz
+            one.vz = vx
+        }
+        // its thrower is on the other side, and is not saved with it in the bag again
+        one.owner = -1
+        to.cooling.insert(one.entity.to_u64(), to.pulse.time + THING_COOLDOWN)
+        to.ticket(out.x, out.z)
+        to.herd.eggs.push(move one)
+    }
+    i = from.clouds.len()
+    while i > 0 {
+        i -= 1
+        let (old, x, y, z) = (from.clouds[i].entity, from.clouds[i].x, from.clouds[i].y, from.clouds[i].z)
+        let .Some(cell) = from.takes(old, x, y, z, 0.25, 0.5) else { continue }
+        let .Some(out) = find_exit(from, mut to, cell, x, y, z, 0.25, 0.5) else { continue }
+        from.gone_through(old, x, z)
+        let one = try { from.clouds.remove(i)? } catch { NotFound { .. } => continue }
+        one.entity = to.ground.next
+        to.ground.next += 1
+        one.x = out.x
+        one.y = out.y
+        one.z = out.z
+        one.kept = false
+        to.cooling.insert(one.entity.to_u64(), to.pulse.time + THING_COOLDOWN)
+        to.touch((chunk_of(out.x), chunk_of(out.z)))
+        to.ticket(out.x, out.z)
+        to.clouds.push(move one)
+    }
+}
+
+/// A cart someone sits in goes with them, as vanilla moves a vehicle and its passengers at once.
+fn cross_riders(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut from: World, mut to: World) {
+    if from.portals.is_empty() { return }
+    let i = from.ground.carts.len()
+    while i > 0 {
+        i -= 1
+        let e = from.ground.carts[i].clone()
+        if e.done || e.rider == 0 { continue }
+        let .Some(cell) = from.takes(e.entity, e.x, e.y, e.z, CART_WIDTH, CART_HEIGHT) else { continue }
+        let .Some(out) = find_exit(from, mut to, cell, e.x, e.y, e.z, CART_WIDTH, CART_HEIGHT) else { continue }
+        let .Some(fd) = client_of(here, e.rider.to_i32()) else { continue }
+        let .Some(client) = here.remove(fd) else { continue }
+        let c = client.conn
+        let id = to.ground.next
+        if c.state != .Play || c.left || c.closing || c.vitals.dead() || c.riding != e.entity || !arrive(mut to, from.cart_tag(e), out, (e.vx, e.vy, e.vz)) {
+            here.insert(fd, move client)
+            continue
+        }
+        from.gone_through(e.entity, e.x, e.z)
+        let _ = from.ground.carts.remove(i) catch { NotFound { .. } => continue }
+        send_through(mut client.conn, mut from, to, out)
+        for k in 0..to.ground.carts.len() {
+            if to.ground.carts[k].entity != id { continue }
+            to.ground.carts[k].rider = client.conn.entity
+            client.conn.riding = id
+        }
+        there.insert(fd, move client)
+    }
+}
+
 /// Items, orbs, falling blocks, tnt, carts, arrows and mobs standing in a portal of `from`.
-// shortcut: thrown eggs and potions, lingering clouds and ridden carts stay behind.
+// Ridden carts go with their players, in `cross_riders`.
 fn cross_things(mut from: World, mut to: World) {
     from.forget_crossings()
     if from.portals.is_empty() { return }
+    cross_thrown(mut from, mut to)
     let i = from.ground.items.len()
     while i > 0 {
         i -= 1
@@ -563,7 +696,8 @@ fn cross_things(mut from: World, mut to: World) {
         i -= 1
         let e = from.herd.arrows[i].clone()
         if e.done || e.stuck is .Some(_) { continue }
-        let .Some(cell) = from.takes(e.entity, e.x, e.y, e.z, 0.5, 0.5) else { continue }
+        let at = from.swept((e.x, e.y, e.z), (e.vx, e.vy, e.vz))
+        let .Some(cell) = from.takes(e.entity, at.0, at.1, at.2, 0.5, 0.5) else { continue }
         let .Some(out) = find_exit(from, mut to, cell, e.x, e.y, e.z, 0.5, 0.5) else { continue }
         if !arrive(mut to, from.arrow_tag(e), out, (e.vx, e.vy, e.vz)) { continue }
         from.gone_through(e.entity, e.x, e.z)
@@ -607,7 +741,7 @@ fn player_exit(mut c: Conn, mut from: World, mut to: World) -> Option<Exit> {
 }
 
 /// Moves a player over. Their client throws its world away and is sent the new one.
-fn send_through(mut c: Conn, mut from: World, to: World, assets: Assets, out: Exit) {
+fn send_through(mut c: Conn, mut from: World, to: World, out: Exit) {
     close_window(mut c, mut from, true)
     from.throw(mut c)
     c.dim = to.dim
@@ -623,7 +757,7 @@ fn send_through(mut c: Conn, mut from: World, to: World, assets: Assets, out: Ex
     c.flying = false
     let body = std.bytes.Bytes.new()
     let spawn = vascular.SpawnInfo {
-        dimension_type: if to.dim == NETHER { assets.nether_type.to_i64().to_i32() } else { assets.dimension_type.to_i64().to_i32() },
+        dimension_type: if to.dim == NETHER { to.survival.nether_type } else { to.survival.dimension_type },
         dimension: dimension_name(to.dim), gamemode: c.vitals.mode.id().to_i64().to_i32(), previous_gamemode: 0,
         flat: false, death: .None, portal_cooldown: PLAYER_COOLDOWN, sea_level: if to.dim == NETHER { 32 } else { 63 },
     }
@@ -634,7 +768,7 @@ fn send_through(mut c: Conn, mut from: World, to: World, assets: Assets, out: Ex
 }
 
 /// The players in `from` whose time in a portal is up.
-fn cross_players(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut from: World, mut to: World, assets: Assets) {
+fn cross_players(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut from: World, mut to: World) {
     for fd in fds(here) {
         let .Some(client) = here.remove(fd) else { continue }
         let spawn_lost = from.dim == NETHER && check_anchor(mut client.conn, mut from, mut to)
@@ -644,7 +778,8 @@ fn cross_players(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut fr
             player_exit(mut client.conn, mut from, mut to)
         }
         if exit is .Some(out) {
-            send_through(mut client.conn, mut from, to, assets, out)
+            send_through(mut client.conn, mut from, to, out)
+            to.ticket(out.x, out.z)
             there.insert(fd, move client)
         } else {
             here.insert(fd, move client)
@@ -653,15 +788,17 @@ fn cross_players(mut here: Map<i32, Client>, mut there: Map<i32, Client>, mut fr
 }
 
 /// Everything that goes through a portal this tick, both ways.
-fn cross_portals(mut overworld: Map<i32, Client>, mut nether_players: Map<i32, Client>, mut world: World, mut nether: World, assets: Assets) {
-    world.held.clear()
-    nether.held.clear()
+fn cross_portals(mut overworld: Map<i32, Client>, mut nether_players: Map<i32, Client>, mut world: World, mut nether: World) {
+    world.hold_tickets()
+    nether.hold_tickets()
     cross_things(mut world, mut nether)
     cross_things(mut nether, mut world)
     // those who just went through are not looked at again this tick
     let arrived: Map<i32, Client> = Map.new()
-    cross_players(mut overworld, mut arrived, mut world, mut nether, assets)
-    cross_players(mut nether_players, mut overworld, mut nether, mut world, assets)
+    cross_riders(mut overworld, mut arrived, mut world, mut nether)
+    cross_riders(mut nether_players, mut overworld, mut nether, mut world)
+    cross_players(mut overworld, mut arrived, mut world, mut nether)
+    cross_players(mut nether_players, mut overworld, mut nether, mut world)
     put_back_clients(mut nether_players, mut arrived)
     // a chest cart that left takes its window with it
     for fd in fds(overworld) {

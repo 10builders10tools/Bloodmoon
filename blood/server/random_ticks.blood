@@ -4,13 +4,21 @@ namespace server
 const RANDOM_TICK_SPEED: u64 = 3
 
 fn World.random_ticks(mut w: World, players: Vec<Pose>) {
-    if players.is_empty() { return }
+    if players.is_empty() && w.tickets.is_empty() { return }
     let centers: Vec<(i64, i64)> = []
     for p in players { centers.push((chunk_of(p.x), chunk_of(p.z))) }
     // the chunks in a set order, so the same world does the same things
     let done: Set<u64> = Set.new()
     let found: Vec<placing.Pos> = []
     let r = VIEW_DISTANCE.to_i64()
+    for (at, _) in w.tickets {
+        for dx in -TICKET_RADIUS..TICKET_RADIUS + 1 {
+            for dz in -TICKET_RADIUS..TICKET_RADIUS + 1 {
+                let near = (at.0 + dx, at.1 + dz)
+                if done.insert(chunk_key(near)) { w.pick(near, mut found) }
+            }
+        }
+    }
     for c in centers {
         for dx in -r..r + 1 {
             for dz in -r..r + 1 {

@@ -3,11 +3,12 @@ namespace server
 
 const ANCHOR_CHARGES: u16 = 4
 const BAD_BED_RADIUS: f32 = 5.0
+/// Marks a player's data: the anchor they came back at still has to give its charge.
+const ANCHOR_DUE: str = "BloodMoonAnchorDue"
 
 /// The blast of a bed or an anchor where it does not work.
-// shortcut: no fire, and the death message is a plain explosion's.
 fn World.blow_at(mut w: World, at: (i32, i32, i32)) {
-    w.blasts.push(Blast { mob: -1, name: "", x: at.0.to_f64() + 0.5, y: at.1.to_f64() + 0.5, z: at.2.to_f64() + 0.5, radius: BAD_BED_RADIUS, decay: false, by_player: false })
+    w.blasts.push(Blast { mob: -1, name: "", x: at.0.to_f64() + 0.5, y: at.1.to_f64() + 0.5, z: at.2.to_f64() + 0.5, radius: BAD_BED_RADIUS, decay: false, by_player: false, bad_bed: true })
 }
 
 /// The charges in the anchor at `at`, `.None` when it is not one.
@@ -58,17 +59,37 @@ fn use_anchor(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32)) ->
     true
 }
 
-/// After a respawn at an anchor: takes a charge once its chunk is here. True when the anchor is
-/// gone or empty, and the player belongs at the world's spawn instead.
-// shortcut: comes back on top of the anchor, vanilla looks for a free spot beside it.
+/// Vanilla's `RespawnAnchorBlock.findStandUpPosition`: beside it, then below, above and on top.
+fn World.beside_anchor(w: World, at: (i32, i32, i32)) -> Option<(f64, f64, f64)> {
+    let around: [(i32, i32); 8] = [(0, -1), (-1, 0), (0, 1), (1, 0), (-1, -1), (1, -1), (-1, 1), (1, 1)]
+    let places: Vec<(i32, i32, i32)> = []
+    for dy in [0i32, -1, 1] {
+        for (dx, dz) in around { places.push((at.0 + dx, at.1 + dy, at.2 + dz)) }
+    }
+    places.push((at.0, at.1 + 1, at.2))
+    // the tops a block's floor can have
+    let floors: [f64; 6] = [0.0, 0.0625, 0.125, 0.5, 0.875, 0.9375]
+    for (px, py, pz) in places {
+        let x = px.to_f64() + 0.5
+        let z = pz.to_f64() + 0.5
+        for h in floors {
+            if w.can_stand(x, py.to_f64() + h, z) { return .Some((x, py.to_f64() + h, z)) }
+        }
+    }
+    .None
+}
+
+/// After a respawn at an anchor: once its chunk is here, takes a charge and puts the player beside
+/// it. True when the anchor is gone, empty or walled in, and they belong at the world's spawn.
 fn check_anchor(mut c: Conn, mut w: World, mut over: World) -> bool {
-    if c.state != .Play || !c.vitals.check_bed || !c.respawn_nether || c.vitals.dead() { return false }
+    if c.state != .Play || !c.vitals.check_bed || !c.respawn_nether || c.respawn_forced || c.vitals.dead() { return false }
     let .Some(at) = c.respawn_at else { return false }
     if !w.hold_chunks(at, 0) { return false }
-    if w.charges(at) is .Some(charges) && charges > 0 {
+    if w.charges(at) is .Some(charges) && charges > 0 && w.beside_anchor(at) is .Some(to) {
         c.vitals.check_bed = false
         w.set_charges(at, charges - 1)
         w.sound("block.respawn_anchor.deplete", at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5)
+        move_player(mut c, to.0, to.1, to.2)
         return false
     }
     if !over.hold_chunks((over.survival.spawn.0.floor().to_i32(), 0, over.survival.spawn.2.floor().to_i32()), 0) { return false }

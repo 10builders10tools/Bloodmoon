@@ -45,7 +45,7 @@ pub enum GameMode { Survival, Creative }
 pub fn GameMode.id(m: GameMode) -> i32 { if m == .Survival { 0 } else { 1 } }
 
 @derive(Copy, Eq)
-pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow, Explosion, Kill, Magic, Wither, Anvil }
+pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow, Explosion, Kill, Magic, Wither, Anvil, BadRespawn }
 
 /// Who did it, for the damage packet and the death message.
 pub struct Killer {
@@ -619,7 +619,7 @@ fn type_name(cause: Cause) -> str {
         .Fall => "fall", .Drown => "drown", .Starve => "starve", .Lava => "lava", .InFire => "in_fire", .OnFire => "on_fire",
         .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world", .Player => "player_attack",
         .Mob => "mob_attack", .Cramming => "cramming", .Arrow => "arrow", .Explosion => "player_explosion", .Kill => "generic_kill",
-        .Magic => "magic", .Wither => "wither", .Anvil => "falling_anvil",
+        .Magic => "magic", .Wither => "wither", .Anvil => "falling_anvil", .BadRespawn => "bad_respawn_point",
     }
 }
 
@@ -645,6 +645,7 @@ fn message_of(cause: Cause, fell: f64) -> (str, str) {
         .Kill => ("death.attack.genericKill", "was killed"),
         .Magic => ("death.attack.magic", "was killed by magic"),
         .Wither => ("death.attack.wither", "withered away"),
+        .BadRespawn => ("death.attack.badRespawnPoint.message", "was killed by [Intentional Game Design]"),
     }
 }
 
@@ -671,7 +672,7 @@ fn absorb(mut c: Conn, mut w: World, cause: Cause, amount: f32) -> f32 {
             }
         }
         protection += w.survival.level(s, "protection")
-        if cause == .Explosion { protection += 2 * w.survival.level(s, "blast_protection") }
+        if cause == .Explosion || cause == .BadRespawn { protection += 2 * w.survival.level(s, "blast_protection") }
         if cause == .Arrow { protection += 2 * w.survival.level(s, "projectile_protection") }
         if cause == .Fall { protection += 3 * w.survival.level(s, "feather_falling") }
         if cause == .Lava || cause == .InFire || cause == .OnFire || cause == .HotFloor { protection += 2 * w.survival.level(s, "fire_protection") }
@@ -724,7 +725,7 @@ pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<
     let soaked = std.f32.min(taken, c.vitals.absorption)
     c.vitals.absorption -= soaked
     taken -= soaked
-    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player || cause == .Mob || cause == .Arrow || cause == .Explosion || cause == .Anvil { 0.1 } else { 0.0 }
+    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player || cause == .Mob || cause == .Arrow || cause == .Explosion || cause == .Anvil || cause == .BadRespawn { 0.1 } else { 0.0 }
     if taken > 0.0 {
         c.vitals.exhaust(tiring)
         c.vitals.health = std.f32.max(c.vitals.health - taken, 0.0)
@@ -752,6 +753,15 @@ fn death_text(name: str, cause: Cause, fell: f64, killer: str) -> vascular.Text 
     if cause == .Explosion && !killer.is_empty() { text.translate = "death.attack.explosion.player" }
     if cause == .Magic && !killer.is_empty() { text.translate = "death.attack.indirectMagic" }
     text.with.push(vascular.Text.plain(name))
+    // shortcut: vanilla's link is a click away from its bug report, our text has no click events.
+    if cause == .BadRespawn {
+        let link = vascular.Text.plain("")
+        link.translate = "death.attack.badRespawnPoint.link"
+        let shown = vascular.Text.plain("")
+        shown.translate = "chat.square_brackets"
+        shown.with.push(move link)
+        text.with.push(move shown)
+    }
     if !killer.is_empty() {
         // A mob is named by the key of its kind, a player by their name.
         let mob = (cause == .Mob || cause == .Arrow || cause == .Explosion || cause == .Magic) && killer.starts_with("entity.")
@@ -828,11 +838,11 @@ fn respawn(mut c: Conn, mut w: World) {
     c.vitals.mode = mode
     c.vitals.moving = true
     // A bed may be far away in land that is not here yet, it is looked at once it is.
-    c.vitals.check_bed = c.respawn_at is .Some(_) && (!c.respawn_forced || c.respawn_nether)
+    c.vitals.check_bed = c.respawn_at is .Some(_) && !c.respawn_forced
     // beds and the world's spawn are in the overworld, anchors in the Nether
     let dim = if c.respawn_at is .Some(_) && c.respawn_nether { NETHER } else { OVERWORLD }
     if w.dim != dim { c.travel = .Some(dim) }
-    let up = if dim == NETHER { 1.0 } else if c.vitals.check_bed { BED_HEIGHT } else { 0.0 }
+    let up = if !c.vitals.check_bed { 0.0 } else if dim == NETHER { 1.0 } else { BED_HEIGHT }
     let (x, y, z) = if c.respawn_at is .Some(p) { (p.0.to_f64() + 0.5, p.1.to_f64() + up, p.2.to_f64() + 0.5) } else { w.survival.spawn }
     c.pose = Pose { x, y, z, yaw: 0.0, pitch: 0.0, sneaking: false }
     c.flying = false

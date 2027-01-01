@@ -95,8 +95,7 @@ fn World.tick_stands(mut w: World, centers: Vec<(i64, i64)>) {
             continue
         }
         let here = chunk_at(s.at.0, s.at.2)
-        let active = false
-        for c in centers { active = active || near(here, c) }
+        let active = w.active(here, centers)
         if !active { continue }
         let before = (s.brew, s.fuel)
         let changed = w.tick_stand(mut s)
