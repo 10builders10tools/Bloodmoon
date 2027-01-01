@@ -277,7 +277,7 @@ fn write_cell(w: worldgen.Write) -> u64 {
 }
 
 /// A block as the structures left it, for one of this chunk's neighbours too.
-fn Generator.beside(g: Generator, at: (i64, i64), known: Known, columns: Vec<u16>, x: i32, y: i32, z: i32) -> u16 {
+fn built_at(at: (i64, i64), known: Known, columns: Vec<u16>, x: i32, y: i32, z: i32) -> u16 {
     let cell = (y - MIN_Y).to_u64() + ((z & 15) * 16 + (x & 15)).to_u64() * HEIGHT
     let chunk = chunk_at(x, z)
     if chunk == at { return columns[cell] }
@@ -294,22 +294,22 @@ fn Generator.beside(g: Generator, at: (i64, i64), known: Known, columns: Vec<u16
 }
 
 /// Vanilla's post processing of a structure's blocks: each takes its shape from what is beside it.
-fn Generator.join(g: Generator, at: (i64, i64), known: Known, mut columns: Vec<u16>) {
+fn join_built(rules: placing.Rules, joins: Vec<bool>, at: (i64, i64), known: Known, mut columns: Vec<u16>) {
     let .Some(writes) = known.writes.get_view(chunk_key(at)) else { return }
     for w in writes {
-        if !w.built || !g.joins[w.state.to_u64()] || w.y <= MIN_Y || w.y >= MIN_Y + HEIGHT.to_i64().to_i32() - 1 { continue }
+        if !w.built || !joins[w.state.to_u64()] || w.y <= MIN_Y || w.y >= MIN_Y + HEIGHT.to_i64().to_i32() - 1 { continue }
         let cell = (w.y - MIN_Y).to_u64() + ((w.z & 15) * 16 + (w.x & 15)).to_u64() * HEIGHT
         if columns[cell] != w.state { continue }
         let pos = placing.Pos { x: w.x, y: w.y, z: w.z }
         let world = Beside { seen: Map.new() }
         for dir in 1u8..6 {
             let next = pos.to(dir)
-            world.seen.insert(box_key((next.x, next.y, next.z)), g.beside(at, known, columns, next.x, next.y, next.z))
+            world.seen.insert(box_key((next.x, next.y, next.z)), built_at(at, known, columns, next.x, next.y, next.z))
         }
         let state = w.state
         for dir in 1u8..6 {
             let next = pos.to(dir)
-            let joined = g.rules.shape(world, pos, state, dir, world.state(next.x, next.y, next.z))
+            let joined = rules.shape(world, pos, state, dir, world.state(next.x, next.y, next.z))
             if joined != 0 { state = joined }
         }
         columns[cell] = state
@@ -337,7 +337,7 @@ fn Generator.finished(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
             }
         }
     }
-    g.join(at, known, mut columns)
+    join_built(g.rules, g.joins, at, known, mut columns)
     // Only a name missing from the game data can stop it.
     g.features.freeze(at.0.to_i32(), at.1.to_i32(), mut columns, cells(known.climates, at)) catch { _ => {} }
     let out: Vec<u16> = Vec.with_capacity(COLUMN_CELLS)
