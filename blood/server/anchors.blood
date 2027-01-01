@@ -7,9 +7,8 @@ const BAD_BED_RADIUS: f32 = 5.0
 const ANCHOR_DUE: str = "BloodMoonAnchorDue"
 
 /// The blast of a bed or an anchor where it does not work.
-// shortcut: no fire, and the death message is a plain explosion's.
 fn World.blow_at(mut w: World, at: (i32, i32, i32)) {
-    w.blasts.push(Blast { mob: -1, name: "", x: at.0.to_f64() + 0.5, y: at.1.to_f64() + 0.5, z: at.2.to_f64() + 0.5, radius: BAD_BED_RADIUS, decay: false, by_player: false })
+    w.blasts.push(Blast { mob: -1, name: "", x: at.0.to_f64() + 0.5, y: at.1.to_f64() + 0.5, z: at.2.to_f64() + 0.5, radius: BAD_BED_RADIUS, decay: false, by_player: false, bad_bed: true })
 }
 
 /// The charges in the anchor at `at`, `.None` when it is not one.

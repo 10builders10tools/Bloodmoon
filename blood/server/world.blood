@@ -187,6 +187,8 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
     let real: Vec<solar.Change> = []
     // where a frame or a portal block was taken, for the portals beside it
     let opened: Vec<(i32, i32, i32)> = []
+    // new fire, which may stand in an empty frame
+    let lit: Vec<(i32, i32, i32)> = []
     for c in changes {
         let .Some(old) = w.light.block(c.x, c.y, c.z) else { continue }
         if w.dim == NETHER && (c.y < 0 || c.y > NETHER_TOP) { continue }
@@ -202,6 +204,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
                 if now == w.portal_block { w.portals.insert(box_key((c.x, c.y, c.z)), 1) } else { let _ = w.portals.remove(box_key((c.x, c.y, c.z))) }
                 w.portals_changed = true
             }
+            if now == w.fire_block { lit.push((c.x, c.y, c.z)) }
             if was == w.obsidian || was == w.portal_block { opened.push((c.x, c.y, c.z)) }
         }
         let section = ((c.y - MIN_Y) >> 4).to_u64()
@@ -232,6 +235,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
         if w.opens((c.x, c.y, c.z)) == .Brewing { w.add_stand((c.x, c.y, c.z)) }
     }
     if !opened.is_empty() { w.break_portals(opened) }
+    for at in lit { let _ = w.light_portal(at) }
 }
 
 /// The loaded world as redstone reads it.

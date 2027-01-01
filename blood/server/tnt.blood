@@ -118,7 +118,7 @@ pub fn tick_tnt(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64, 
         one.fuse -= 1
         if one.fuse <= 0 {
             w.touch(chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32()))
-            let blast = Blast { mob: -1, name: "", x: one.x, y: one.y + TNT_SIZE * 0.0625, z: one.z, radius: TNT_RADIUS, decay: false, by_player: one.by_player }
+            let blast = Blast { mob: -1, name: "", x: one.x, y: one.y + TNT_SIZE * 0.0625, z: one.z, radius: TNT_RADIUS, decay: false, by_player: one.by_player, bad_bed: false }
             w.ground.tnt[i] = move one
             w.ground.tnt[i].done = true
             detonate(mut clients, mut w, blast)

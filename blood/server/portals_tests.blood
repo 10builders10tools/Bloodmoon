@@ -192,3 +192,25 @@ test "a portal whose frame broke while a part was away goes once that is back" {
         assert w.portals.is_empty()
     }
 }
+
+test "fire that comes to stand in a frame by itself opens it, and a bad bed's blast starts fires" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        frame(mut w)
+        w.set([solar.Change { x: 1, y: 0, z: 2, state: state_of(w, "fire", []) }])
+        assert portal_blocks(w) > 0
+        let fire = w.data.states[state_of(w, "fire", []).to_u64()].block
+        for at in 0i32..6 { w.blasts.push(Blast { mob: -1, name: "", x: 8.5, y: 0.5, z: 8.5 + at.to_f64(), radius: 5.0, decay: false, by_player: false, bad_bed: true }) }
+        let clients: Map<i32, Client> = Map.new()
+        explosions(mut clients, mut w)
+        let burning = false
+        for x in 2i32..15 {
+            for z in 2i32..20 {
+                for y in -4i32..1 {
+                    if w.data.states[(w.block(x, y, z) ?? 0).to_u64()].block == fire { burning = true }
+                }
+            }
+        }
+        assert burning
+    }
+}

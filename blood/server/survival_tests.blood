@@ -1163,7 +1163,7 @@ test "what a blast keeps about its surroundings changes nothing of what a box se
         for y in 0i32..3 { put(mut w, (5, y, 3), state_of(w, "stone", [])) }
         put(mut w, (3, 0, 5), state_of(w, "stone_slab", []))
         put(mut w, (2, 0, 2), state_of(w, "oak_fence", []))
-        let blast = Blast { mob: -1, name: "", x: 3.4, y: 0.06125, z: 3.6, radius: 4.0, decay: false, by_player: false }
+        let blast = Blast { mob: -1, name: "", x: 3.4, y: 0.06125, z: 3.6, radius: 4.0, decay: false, by_player: false, bad_bed: false }
         let around = w.look_around(blast)
         let shadowed = 0u64
         for i in 0..400u64 {
@@ -1353,7 +1353,7 @@ test "a blast pushes arrows and falling blocks and wears orbs down" {
         w.add_orb((4.5, 0.0, 3.5), (0.0, 0.0, 0.0), 1, 1)
         w.add_orb((11.0, 0.0, 3.5), (0.0, 0.0, 0.0), 1, 1)
         w.fall((6, 3, 3), state_of(w, "sand", []))
-        w.blasts.push(Blast { mob: -1, name: "", x: 3.5, y: 0.0, z: 3.5, radius: 4.0, decay: false, by_player: false })
+        w.blasts.push(Blast { mob: -1, name: "", x: 3.5, y: 0.0, z: 3.5, radius: 4.0, decay: false, by_player: false, bad_bed: false })
         let nobody: Map<i32, Client> = Map.new()
         explosions(mut nobody, mut w)
         // the near one is gone, the far one only worn down
@@ -1367,12 +1367,12 @@ test "a player's TNT gets experience out of ores, and unstable TNT lights when b
     provide { std.sys.Host } {
         let w = survival_world()?
         put(mut w, (3, 1, 3), state_of(w, "diamond_ore", []))
-        w.blasts.push(Blast { mob: -1, name: "", x: 3.5, y: 2.5, z: 3.5, radius: 4.0, decay: false, by_player: false })
+        w.blasts.push(Blast { mob: -1, name: "", x: 3.5, y: 2.5, z: 3.5, radius: 4.0, decay: false, by_player: false, bad_bed: false })
         let nobody: Map<i32, Client> = Map.new()
         explosions(mut nobody, mut w)
         assert w.ground.orbs.is_empty()
         put(mut w, (3, 1, 3), state_of(w, "diamond_ore", []))
-        w.blasts.push(Blast { mob: -1, name: "", x: 3.5, y: 2.5, z: 3.5, radius: 4.0, decay: false, by_player: true })
+        w.blasts.push(Blast { mob: -1, name: "", x: 3.5, y: 2.5, z: 3.5, radius: 4.0, decay: false, by_player: true, bad_bed: false })
         explosions(mut nobody, mut w)
         assert !w.ground.orbs.is_empty()
         let c = survivor()

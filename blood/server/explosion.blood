@@ -49,6 +49,8 @@ pub struct Blast {
     decay: bool,
     /// A player's TNT, whose broken ores give experience.
     by_player: bool,
+    /// A bed or an anchor where it does not work: it sets fire, and dies by it are told so.
+    bad_bed: bool,
 }
 
 /// Takes out what stands around the blast, reading it if no blast has been there since a block changed.
@@ -189,7 +191,8 @@ fn World.blown(mut w: World, blast: Blast, mut around: Nearby) -> Vec<(i32, i32,
                     }
                     power -= loss
                     // later steps in the same cell are weaker, so only the first can add it
-                    if entered && power > 0.0 && state != 0 {
+                    // fire also goes into the air a blast reaches
+                    if entered && power > 0.0 && (state != 0 || blast.bad_bed) {
                         if cell == std.u64.MAX {
                             if seen.insert(pack_position(at.0, at.1, at.2)) { out.push(at) }
                         } else if around.taken[cell] != around.blasts {
@@ -206,6 +209,17 @@ fn World.blown(mut w: World, blast: Blast, mut around: Nearby) -> Vec<(i32, i32,
         }
     }
     out
+}
+
+/// Vanilla's `createFire`: one in three of the empty places over something solid.
+fn World.set_alight(mut w: World, places: Vec<(i32, i32, i32)>) {
+    for at in places {
+        if w.ground.chance() * 3.0 >= 1.0 || w.block(at.0, at.1, at.2) != .Some(0) { continue }
+        let under = w.block(at.0, at.1 - 1, at.2) ?? 0
+        if (w.data.states[under.to_u64()].flags & bloodmoon_data.FLAG_SOLID) == 0 { continue }
+        let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
+        if w.pulse.light_fire(seen, placing.Pos { x: at.0, y: at.1, z: at.2 }) { w.settle() }
+    }
 }
 
 /// Breaks the blocks. Containers spill as their block goes, the blocks themselves drop by chance.
@@ -444,7 +458,9 @@ fn World.explode(mut w: World, blast: Blast, move around: Nearby, first_new: i64
     }
     // a block that goes drops all of these
     w.keep_around(blast, move around)
+    let reached = if blast.bad_bed { blocks.clone() } else { [] }
     w.blow_up(blast, blocks)
+    w.set_alight(reached)
     // The blast and what it left reach the disk soon, and together.
     w.save_soon = true
 }
@@ -491,7 +507,8 @@ fn detonate(mut clients: Map<i32, Client>, mut w: World, blast: Blast) {
             let push: Option<(f64, f64, f64)> = .None
             if hit is .Some(h) {
                 let by: Option<Killer> = if blast.mob < 0 { .None } else { .Some(Killer { entity: blast.mob, name: blast.name.clone(), looting: 0, smelts: false }) }
-                if !shield(mut one.conn, mut w, blast.x, blast.z, h.0) { let _ = hurt_by(mut one.conn, mut w, .Explosion, h.0, by) }
+                let cause: Cause = if blast.bad_bed { .BadRespawn } else { .Explosion }
+                if !shield(mut one.conn, mut w, blast.x, blast.z, h.0) { let _ = hurt_by(mut one.conn, mut w, cause, h.0, by) }
                 if !(one.conn.vitals.mode == .Creative && one.conn.flying) { push = .Some(h.1) }
             }
             let (dx, dz) = (at.x - blast.x, at.z - blast.z)

@@ -98,8 +98,7 @@ fn World.portal_state(w: World, axis: u8) -> u16 {
     if property(w.data, first, "axis") == wanted { first } else { first + 1 }
 }
 
-/// Fire lit inside an empty frame fills it.
-// shortcut: only flint and steel, fire charges and dispensers open one, fire that spreads does not.
+/// Fills the empty frame around `at`, for fire that came to stand there by any means.
 fn World.light_portal(mut w: World, at: (i32, i32, i32)) -> bool {
     for axis in 0u8..2 {
         if w.portal_shape(at, axis) is .Some(shape) && shape.filled == 0 {
