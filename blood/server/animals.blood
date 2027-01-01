@@ -90,6 +90,7 @@ pub fn interact(mut c: Conn, mut w: World, target: i32, hand: i32) {
     if c.bag.window != 0 || hand < 0 || hand > 1 || (c.vitals.mode != .Survival && c.vitals.mode != .Creative) { return }
     let slot = c.bag.hand_slot(hand)
     if slot < c.bag.seen.len() { c.bag.seen[slot] = .None }
+    if w.board(mut c, target, hand) { return }
     let .Some(m) = w.herd.mobs.remove(target.to_i64()) else { return }
     if m.alive() && near_enough(c, m.standing()) && w.net_fish(mut c, m, hand) {
         c.swung = .Some(hand)

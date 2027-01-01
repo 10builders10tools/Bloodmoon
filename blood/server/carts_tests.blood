@@ -1,0 +1,143 @@
+namespace server
+
+/// Rails along x at y 0 and z 0, on the meadow's grass.
+fn track(mut w: World, name: str, from: i32, to: i32, powered: Vec<(str, str)>) {
+    let state = state_of(w, name, powered)
+    for x in from..to { put(mut w, (x, 0, 0), state) }
+}
+
+fn cart_at(mut w: World, x: f64, speed: f64) -> Cart {
+    let _ = w.add_cart((x, 0.0625, 0.5))
+    let one = std.mem.replace(mut w.ground.carts[w.ground.carts.len() - 1], Cart.gone())
+    one.vx = speed
+    one
+}
+
+fn coast(mut w: World, mut one: Cart, ticks: u64) { for _ in 0..ticks { w.drive(mut one, (0.0, 0.0)) } }
+
+test "a cart follows its rail, slows down and is pushed off by a powered one" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        track(mut w, "rail", 0, 10, [("shape", "east_west")])
+        let one = cart_at(mut w, 1.5, 0.3)
+        coast(mut w, mut one, 60)
+        assert one.x > 2.5 && one.x < 10.0 && one.z == 0.5 && std.f64.abs(one.vx) < 0.05 && one.y == 0.0625
+        // a powered rail against a block sends a standing cart away, an unpowered one holds it
+        track(mut w, "powered_rail", 0, 3, [("shape", "east_west"), ("powered", "true")])
+        put(mut w, (-1, 0, 0), state_of(w, "stone", []))
+        let sent = cart_at(mut w, 0.5, 0.0)
+        coast(mut w, mut sent, 15)
+        assert sent.x > 2.0
+        track(mut w, "powered_rail", 5, 8, [("shape", "east_west"), ("powered", "false")])
+        let held = cart_at(mut w, 5.5, 0.3)
+        coast(mut w, mut held, 20)
+        assert held.x < 7.0 && held.vx == 0.0
+    }
+}
+
+test "a cart climbs a slope and rolls back down" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        track(mut w, "rail", 0, 5, [("shape", "east_west")])
+        put(mut w, (5, 0, 0), state_of(w, "rail", [("shape", "ascending_east")]))
+        put(mut w, (6, 0, 0), state_of(w, "stone", []))
+        let one = cart_at(mut w, 3.5, 0.3)
+        let high = 0.0
+        let far = 0.0
+        for _ in 0..60 {
+            w.drive(mut one, (0.0, 0.0))
+            high = std.num.max(high, one.y)
+            far = std.num.max(far, one.x)
+        }
+        assert high > 0.3 && far < 6.0 && one.x < 5.0
+    }
+}
+
+test "a cart off the rails falls and lands" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let _ = w.add_cart((0.5, 3.0, 0.5))
+        let one = std.mem.replace(mut w.ground.carts[0], Cart.gone())
+        coast(mut w, mut one, 40)
+        assert one.y == 0.0 && one.ground
+    }
+}
+
+test "a cart is saved with its chunk and a hard enough hit makes it an item" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let _ = w.add_cart((0.5, 0.0625, 0.5))
+        w.ground.carts[0].vx = 0.2
+        w.ground.carts[0].flipped = true
+        let tag = w.cart_tag(w.ground.carts[0])
+        let .Compound(fields) = tag else { fail Bad { why: "not a compound" } }
+        assert w.fill_cart((0, 0), fields)
+        assert w.ground.carts.len() == 2 && w.ground.carts[1].vx == 0.2 && w.ground.carts[1].flipped
+        w.wreck(mut Map.new(), 0, true)
+        w.clear_wrecks()
+        assert w.ground.carts.len() == 1 && lying_named(w, "minecart") == 1
+    }
+}
+
+test "a detector rail is powered while a cart is on it" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        track(mut w, "detector_rail", 0, 1, [("shape", "east_west"), ("powered", "false")])
+        let on: Vec<pulse.Body> = [pulse.Body { x: 0.5, y: 0.0625, z: 0.5, item: false, cart: true }]
+        w.pulse.entities(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, on)
+        w.settle()
+        assert property(w.data, w.block(0, 0, 0) ?? 0, "powered") == "true"
+        w.pulse.entities(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, [])
+        for _ in 0..25 {
+            w.pulse.time += 1
+            w.pulse.scheduled_ticks(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
+            w.settle()
+        }
+        assert property(w.data, w.block(0, 0, 0) ?? 0, "powered") == "false"
+    }
+}
+
+test "a powered activator rail shakes a cart once" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        track(mut w, "activator_rail", 0, 1, [("shape", "east_west"), ("powered", "true")])
+        let one = cart_at(mut w, 0.5, 0.0)
+        one.rider = 7
+        coast(mut w, mut one, 2)
+        assert one.rider == 0 && one.hurt == 9 && one.news.len() == 1
+    }
+}
+
+test "a chest cart keeps its items through a save and spills them when broken" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        let _ = w.add_cart((0.5, 0.0625, 0.5))
+        w.add_hold(0)
+        let .Some(apple) = w.items.menus.items.find("apple") else { fail Bad { why: "no apple" } }
+        let key = box_key(w.ground.carts[0].slots())
+        let stacks = Vec.filled(27, inventory.Stack.empty())
+        stacks[4] = inventory.Stack.of(apple, 5)
+        w.boxes.items.insert(key, move stacks)
+        let tag = w.cart_tag(w.ground.carts[0])
+        let .Compound(fields) = tag else { fail Bad { why: "not a compound" } }
+        assert w.fill_cart((0, 0), fields)
+        let copy = w.ground.carts[1].slots()
+        assert copy.0 != w.ground.carts[0].hold
+        assert w.boxes.items.get_view(box_key(copy)) is .Some(kept) && kept[4].count == 5
+        w.spill_cart(0)
+        w.wreck(mut Map.new(), 0, true)
+        assert lying_named(w, "apple") == 5 && lying_named(w, "chest_minecart") == 1 && !w.boxes.items.contains(key)
+    }
+}
+
+test "a cart takes a curve" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        track(mut w, "rail", 0, 3, [("shape", "east_west")])
+        put(mut w, (3, 0, 0), state_of(w, "rail", [("shape", "south_west")]))
+        for z in 1i32..6 { put(mut w, (3, 0, z), state_of(w, "rail", [("shape", "north_south")])) }
+        let one = cart_at(mut w, 1.5, 0.4)
+        coast(mut w, mut one, 20)
+        assert one.x == 3.5 && one.z > 1.5 && one.z < 6.0
+    }
+}

@@ -201,14 +201,14 @@ fn check_window(mut c: Conn, mut w: World) {
     let dx = gap(c.pose.x, at.0.to_f64())
     let dy = gap(c.pose.y + EYES, at.1.to_f64())
     let dz = gap(c.pose.z, at.2.to_f64())
-    let gone = w.opens(at) == .Nothing
+    let gone = if at.1 == CART_ROW { w.cart_left(c) } else { w.opens(at) == .Nothing }
     // A station keeps no block of its own, so its block has to still be that station.
     let shown = c.bag.menus[c.bag.top()].kind
     if shown == inventory.Kind.Enchant { gone = w.opens(at) != .Enchanting }
     if shown == inventory.Kind.Anvil { gone = w.opens(at) != .Anvil }
     if shown == inventory.Kind.Grindstone { gone = w.opens(at) != .Grindstone }
     for p in c.bag.parts { gone = gone || !w.boxes.items.contains(box_key(p)) }
-    if gone || dx * dx + dy * dy + dz * dz > WINDOW_REACH * WINDOW_REACH { close_window(mut c, mut w, true) }
+    if gone || (at.1 != CART_ROW && dx * dx + dy * dy + dz * dz > WINDOW_REACH * WINDOW_REACH) { close_window(mut c, mut w, true) }
 }
 
 /// Comparators beside containers whose items may have changed look again.

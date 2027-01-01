@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.37"
+pub const VERSION: str = "0.0.38"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -425,6 +425,7 @@ fn serve(
             world.tick_mobs(centers(clients), prey(clients, world))
             maul(mut clients, mut world)
             crush(mut clients, mut world)
+            tick_carts(mut clients, mut world, centers(clients))
             tick_tnt(mut clients, mut world, centers(clients))
             explosions(mut clients, mut world)
             world.move_pistons()

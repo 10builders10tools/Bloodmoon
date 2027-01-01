@@ -268,7 +268,7 @@ test "a plate holds while a player stands on it" {
     provide { std.sys.Host } {
         let b = bed()?
         assert b.place("stone_pressure_plate", 0, 0, 0)
-        b.stand([Body { x: 0.5, y: 1.0, z: 0.5, item: false }])
+        b.stand([Body { x: 0.5, y: 1.0, z: 0.5, item: false, cart: false }])
         assert b.on(at(0, 1, 0), placing.P_POWERED)
         b.run(50)
         assert b.on(at(0, 1, 0), placing.P_POWERED)
@@ -484,7 +484,7 @@ test "a player on tripwire powers both hooks, and they let go after" {
         b.engine.place(flat, placing.Set { x: 4, y: 1, z: 0, state: b.engine.rules.face_to(b.of("tripwire_hook"), placing.WEST) })
         b.apply()
         assert b.on(at(0, 1, 0), placing.P_ATTACHED) && b.on(at(2, 1, 0), placing.P_ATTACHED)
-        b.stand([Body { x: 2.5, y: 1.0, z: 0.5, item: false }])
+        b.stand([Body { x: 2.5, y: 1.0, z: 0.5, item: false, cart: false }])
         assert b.on(at(0, 1, 0), placing.P_POWERED) && b.on(at(4, 1, 0), placing.P_POWERED)
         b.stand([])
         b.run(21)

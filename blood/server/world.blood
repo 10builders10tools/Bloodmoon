@@ -282,9 +282,10 @@ pub fn World.advance(mut w: World, players: Vec<Pose>) {
     w.pulse.block_events(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data })
     w.settle()
     let bodies: Vec<pulse.Body> = []
-    for p in players { bodies.push(pulse.Body { x: p.x, y: p.y, z: p.z, item: false }) }
-    for one in w.ground.items { bodies.push(pulse.Body { x: one.x, y: one.y, z: one.z, item: true }) }
-    for one in w.ground.tnt { bodies.push(pulse.Body { x: one.x, y: one.y, z: one.z, item: false }) }
+    for p in players { bodies.push(pulse.Body { x: p.x, y: p.y, z: p.z, item: false, cart: false }) }
+    for one in w.ground.items { bodies.push(pulse.Body { x: one.x, y: one.y, z: one.z, item: true, cart: false }) }
+    for one in w.ground.tnt { bodies.push(pulse.Body { x: one.x, y: one.y, z: one.z, item: false, cart: false }) }
+    for one in w.ground.carts { bodies.push(pulse.Body { x: one.x, y: one.y, z: one.z, item: false, cart: true }) }
     w.pulse.entities(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, bodies)
     w.settle()
 }
@@ -420,8 +421,8 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
     if !drop.is_empty() {
         let gone: Vec<u64> = []
         for key in w.boxes.items.keys_view() {
-            let (x, _, z) = unpack_position(key.to_i64())
-            if !w.columns.contains(chunk_key(chunk_at(x, z))) { gone.push(key) }
+            let (x, y, z) = unpack_position(key.to_i64())
+            if y != CART_ROW && !w.columns.contains(chunk_key(chunk_at(x, z))) { gone.push(key) }
         }
         for key in gone {
             let _ = w.boxes.items.remove(key)
@@ -456,6 +457,7 @@ pub fn World.forget_far(mut w: World, mut v: View, centers: Vec<(i64, i64)>) {
             if w.columns.contains(chunk_key((chunk_of(one.x), chunk_of(one.z)))) { lit.push(move one) }
         }
         w.ground.tnt = move lit
+        w.unload_carts()
         w.unload_mobs()
         w.unload_arrows()
         w.unload_clouds()

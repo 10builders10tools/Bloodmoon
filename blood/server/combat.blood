@@ -323,6 +323,7 @@ pub fn land_blow(mut a: Conn, mut clients: Map<i32, Client>, mut w: World, blow:
     let held = a.bag.held(0)
     let around: Spot = Spot { x: 0.0, y: 0.0, z: 0.0, half: 0.0, height: 0.0, alive: false }
     let hit = false
+    if w.hit_cart(mut a, mut clients, blow) { return }
     if client_of(clients, blow.target) is .Some(other) {
         let .Some(victim) = clients.remove(other) else { return }
         around = victim.conn.standing()

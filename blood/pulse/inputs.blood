@@ -13,16 +13,21 @@ pub struct Body {
     pub y: f64
     pub z: f64
     pub item: bool
+    pub cart: bool
 }
 
 const BODY_HALF: f64 = 0.3
 const BODY_HEIGHT: f64 = 1.8
 const ITEM_HALF: f64 = 0.125
 const ITEM_HEIGHT: f64 = 0.25
+const CART_HALF: f64 = 0.49
+const CART_HEIGHT: f64 = 0.7
+/// How often a pressed detector rail looks whether the cart is still there.
+const DETECTOR_TICKS: u64 = 20
 
-fn Body.half(b: Body) -> f64 { if b.item { ITEM_HALF } else { BODY_HALF } }
+fn Body.half(b: Body) -> f64 { if b.item { ITEM_HALF } else if b.cart { CART_HALF } else { BODY_HALF } }
 
-fn Body.height(b: Body) -> f64 { if b.item { ITEM_HEIGHT } else { BODY_HEIGHT } }
+fn Body.height(b: Body) -> f64 { if b.item { ITEM_HEIGHT } else if b.cart { CART_HEIGHT } else { BODY_HEIGHT } }
 
 /// Whether the body is strictly inside the box of `p` with this inset and height.
 fn Body.overlaps(b: Body, p: placing.Pos, inset: f64, height: f64) -> bool {
@@ -80,7 +85,7 @@ fn Engine.plate_signal(e: Engine, p: placing.Pos, state: u16, bodies: Vec<Body>)
     // stone plates only feel what is alive
     let stone = e.info[e.rules.block(state)].living_only
     for b in bodies {
-        if (!b.item || !stone) && b.overlaps(p, 0.0625, 0.25) { count += 1 }
+        if ((!b.item && !b.cart) || !stone) && b.overlaps(p, 0.0625, 0.25) { count += 1 }
     }
     if e.what(state) != .WeightedPlate { return if count > 0 { 15 } else { 0 } }
     let most: u64 = if e.rules.block(state) == e.light_plate { 15 } else { 150 }
@@ -107,6 +112,25 @@ fn Engine.plate_check<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, stat
         e.plate_updates(l, p, block)
     }
     if new > 0 { e.schedule(p, block, if e.what(state) == .WeightedPlate { WEIGHTED_PLATE_TICKS } else { PLATE_TICKS }, NORMAL) }
+}
+
+/// Vanilla's `DetectorRailBlock.checkPressed`: powered while a minecart is on it.
+fn Engine.detector_check<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u16) {
+    let pressed = false
+    for b in e.bodies { pressed = pressed || (b.cart && b.overlaps(p, 0.2, 0.8)) }
+    let block = e.rules.block(state)
+    if pressed != e.powered(state) {
+        let _ = e.set(l, p, e.rules.with_bool(state, placing.P_POWERED, pressed), UPDATE_ALL)
+        // the rails it joins, which on a slope are a block up
+        for d in rail_ends(e.rail_shape_of(state)) {
+            let q = p.to(d)
+            e.neighbor_changed(l, q, block)
+            e.neighbor_changed(l, q.to(placing.UP), block)
+            e.neighbor_changed(l, q.to(placing.DOWN), block)
+        }
+        e.plate_updates(l, p, block)
+    }
+    if pressed && !e.has_tick(p, block) { e.schedule(p, block, DETECTOR_TICKS, NORMAL) }
 }
 
 /// Every body touches every block its box reaches into.
