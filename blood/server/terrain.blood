@@ -374,6 +374,36 @@ fn spring_ticks(at: (i64, i64), known: Known) -> Vec<marrow.Tag> {
     out
 }
 
+/// Water and lava left with air beside or under them, which vanilla's post processing sets running.
+/// `blocks` is the chunk in y, z, x order, `carved` the land around it in columns.
+// shortcut: vanilla marks where two bodies of water meet and what the caves cut open, this takes all that is open.
+fn open_fluids(at: (i64, i64), blocks: Vec<u16>, carved: Map<u64, Vec<u16>>, kinds: Vec<u8>) -> Vec<marrow.Tag> {
+    let out: Vec<marrow.Tag> = []
+    let sides: [(i64, i64); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+    for i in 0..blocks.len() {
+        if kinds[blocks[i].to_u64()] & KIND_LIQUID == 0 { continue }
+        let (y, z, x) = (i / 256, (i / 16 % 16).to_i64(), (i % 16).to_i64())
+        let open = y > 0 && kinds[blocks[i - 256].to_u64()] & KIND_AIR != 0
+        for (dx, dz) in sides {
+            if open { break }
+            let (nx, nz) = (x + dx, z + dz)
+            let beside: u16 = if nx >= 0 && nx < 16 && nz >= 0 && nz < 16 {
+                blocks[y * 256 + (nz * 16 + nx).to_u64()]
+            } else {
+                let .Some(land) = carved.get_view(chunk_key((at.0 + dx, at.1 + dz))) else { continue }
+                land[y + ((nz & 15) * 16 + (nx & 15)).to_u64() * HEIGHT]
+            }
+            open = kinds[beside.to_u64()] & KIND_AIR != 0
+        }
+        if !open { continue }
+        // the tick only runs if this fluid is there, so naming both does no harm
+        for id in ["minecraft:water", "minecraft:lava"] {
+            out.push(marrow.Tick { x: (at.0 * 16 + x).to_i32(), y: y.to_i64().to_i32() + MIN_Y, z: (at.1 * 16 + z).to_i32(), delay: 0, priority: 0, id: id.clone() }.to_tag())
+        }
+    }
+    out
+}
+
 /// The block entities of the chunk's spawners and loot chests, for those that are still there.
 fn held_entities(at: (i64, i64), known: Known, blocks: Vec<u16>) -> Vec<marrow.Tag> {
     let out: Vec<marrow.Tag> = []
@@ -418,6 +448,10 @@ fn Generator.make(g: Generator, at: (i64, i64), known: Known, saved: Option<view
         g.finished(at, known)
     }
     if saved.is_none() { boxes = held_entities(at, known, blocks) }
+    // the Nether has no such water, and its lava stands still until something touches it
+    if saved.is_none() && !g.nether {
+        for tick in open_fluids(at, blocks, known.carved, g.kinds) { ticks.push(tick.clone()) }
+    }
     let parts: Vec<std.bytes.Bytes> = []
     let climate: Vec<std.bytes.Bytes> = []
     for section in 0..SECTIONS {

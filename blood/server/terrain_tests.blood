@@ -77,3 +77,25 @@ test "a chunk gets its terrain again when only its decorations are known" {
     // Once each: nine around both, whose edges join the fences.
     assert need.len() == 18
 }
+
+test "water with air beside or under it runs, in the chunk and over its edge" {
+    let kinds: Vec<u8> = [KIND_AIR, KIND_MOTION, KIND_LIQUID]
+    let blocks = Vec.filled<u16>(COLUMN_CELLS, 1)
+    // closed in, then over a hole, beside one, and at the east edge
+    blocks[10 * 256 + 8 * 16 + 2] = 2
+    blocks[20 * 256 + 8 * 16 + 2] = 2
+    blocks[19 * 256 + 8 * 16 + 2] = 0
+    blocks[30 * 256 + 8 * 16 + 2] = 2
+    blocks[30 * 256 + 8 * 16 + 3] = 0
+    blocks[40 * 256 + 8 * 16 + 15] = 2
+    let carved: Map<u64, Vec<u16>> = Map.new()
+    let east = Vec.filled<u16>(COLUMN_CELLS, 1)
+    east[40 + 8 * 16 * HEIGHT] = 0
+    carved.insert(chunk_key((1, 0)), move east)
+    let heights: Vec<i32> = []
+    for tag in open_fluids((0, 0), blocks, carved, kinds) {
+        if tag is .Compound(f) { heights.push(marrow.int_field(f, "y") ?? 0) }
+    }
+    // each twice, once for each fluid
+    assert heights == [MIN_Y + 20, MIN_Y + 20, MIN_Y + 30, MIN_Y + 30, MIN_Y + 40, MIN_Y + 40]
+}
