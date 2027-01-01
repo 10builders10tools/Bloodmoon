@@ -1,0 +1,322 @@
+namespace worldgen
+
+// What each stronghold piece is built of, in its own coordinates as vanilla writes it.
+
+// Vanilla's `SmoothStoneSelector`: mixed stone bricks around, cave air within. `keep_air` leaves a cave open.
+fn Features.sh_stone(f: Features, mut d: Deco, piece: Piece, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, keep_air: bool) {
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                if !d.inside_chunk(piece.wx(x, z), piece.wz(x, z)) { continue }
+                if keep_air && f.palette.is_air(f.look(d, piece, x, y, z)) { continue }
+                let block = if y != y0 && y != y1 && x != x0 && x != x1 && z != z0 && z != z1 {
+                    "cave_air"
+                } else {
+                    let pick = d.rand.float()
+                    if pick < 0.2 { "cracked_stone_bricks" } else if pick < 0.5 { "mossy_stone_bricks" }
+                    else if pick < 0.55 { "infested_stone_bricks" } else { "stone_bricks" }
+                }
+                f.lay(mut d, piece, x, y, z, block)
+            }
+        }
+    }
+}
+
+fn Features.sh_box(f: Features, mut d: Deco, piece: Piece, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, block: str) {
+    f.boxed(mut d, piece, x0, y0, z0, x1, y1, z1, block, block, false)
+}
+
+fn Features.sh_door(f: Features, mut d: Deco, piece: Piece, door: u64, x: i32, y: i32, z: i32) {
+    if door == DOOR_OPENING {
+        f.sh_box(mut d, piece, x, y, z, x + 2, y + 2, z, "cave_air")
+        return
+    }
+    if door == DOOR_GRATES {
+        f.lay(mut d, piece, x + 1, y, z, "cave_air")
+        f.lay(mut d, piece, x + 1, y + 1, z, "cave_air")
+        f.sh_box(mut d, piece, x, y, z, x, y + 1, z, "iron_bars[west=true]")
+        f.sh_box(mut d, piece, x, y + 2, z, x + 2, y + 2, z, "iron_bars[east=true,west=true]")
+        f.sh_box(mut d, piece, x + 2, y, z, x + 2, y + 1, z, "iron_bars[east=true]")
+        return
+    }
+    f.sh_box(mut d, piece, x, y, z, x, y + 2, z, "stone_bricks")
+    f.sh_box(mut d, piece, x + 2, y, z, x + 2, y + 2, z, "stone_bricks")
+    f.lay(mut d, piece, x + 1, y + 2, z, "stone_bricks")
+    let leaf = if door == DOOR_WOOD { "oak_door" } else { "iron_door" }
+    f.lay(mut d, piece, x + 1, y, z, leaf)
+    f.lay(mut d, piece, x + 1, y + 1, z, "$leaf[half=upper]")
+    if door == DOOR_IRON {
+        f.lay(mut d, piece, x + 2, y + 1, z + 1, "stone_button[facing=north]")
+        f.lay(mut d, piece, x + 2, y + 1, z - 1, "stone_button[facing=south]")
+    }
+}
+
+fn Features.stronghold_piece(f: Features, mut d: Deco, piece: Piece) {
+    let kind = piece.kind
+    let door = piece.door
+    if kind == P_SH_STRAIGHT {
+        f.sh_stone(mut d, piece, 0, 0, 0, 4, 4, 6, true)
+        f.sh_door(mut d, piece, door, 1, 1, 0)
+        f.sh_door(mut d, piece, DOOR_OPENING, 1, 1, 6)
+        for (x, z, torch) in [(1i32, 1i32, "wall_torch[facing=east]"), (3, 1, "wall_torch[facing=west]"), (1, 5, "wall_torch[facing=east]"),
+            (3, 5, "wall_torch[facing=west]")]
+        {
+            if d.rand.float() < 0.1 { f.lay(mut d, piece, x, 2, z, torch) }
+        }
+        if piece.variant & LEFT_CHILD != 0 { f.sh_box(mut d, piece, 0, 1, 2, 0, 3, 4, "cave_air") }
+        if piece.variant & RIGHT_CHILD != 0 { f.sh_box(mut d, piece, 4, 1, 2, 4, 3, 4, "cave_air") }
+    } else if kind == P_SH_CHEST {
+        f.sh_stone(mut d, piece, 0, 0, 0, 4, 4, 6, true)
+        f.sh_door(mut d, piece, door, 1, 1, 0)
+        f.sh_door(mut d, piece, DOOR_OPENING, 1, 1, 6)
+        f.sh_box(mut d, piece, 3, 1, 2, 3, 1, 4, "stone_bricks")
+        for (x, y, z) in [(3i32, 1i32, 1i32), (3, 1, 5), (3, 2, 2), (3, 2, 4), (2, 1, 2), (2, 1, 3), (2, 1, 4)] {
+            f.lay(mut d, piece, x, y, z, "stone_brick_slab")
+        }
+        f.loot_chest(mut d, piece, 3, 2, 3, HOLDS_CORRIDOR)
+    } else if kind == P_SH_FILLER {
+        let long = if piece.way == NORTH || piece.way == SOUTH { piece.area.z1 - piece.area.z0 } else { piece.area.x1 - piece.area.x0 }
+        for z in 0i32..=long {
+            f.sh_box(mut d, piece, 0, 0, z, 4, 4, z, "stone_bricks")
+            f.sh_box(mut d, piece, 1, 1, z, 3, 3, z, "cave_air")
+        }
+    } else if kind == P_SH_LEFT || kind == P_SH_RIGHT {
+        f.sh_stone(mut d, piece, 0, 0, 0, 4, 4, 4, true)
+        f.sh_door(mut d, piece, door, 1, 1, 0)
+        let x: i32 = if (kind == P_SH_LEFT) == (piece.way == NORTH || piece.way == EAST) { 0 } else { 4 }
+        f.sh_box(mut d, piece, x, 1, 1, x, 3, 3, "cave_air")
+    } else if kind == P_SH_STAIRS {
+        f.sh_stairs(mut d, piece)
+    } else if kind == P_SH_STRAIGHT_STAIRS {
+        f.sh_stone(mut d, piece, 0, 0, 0, 4, 10, 7, true)
+        f.sh_door(mut d, piece, door, 1, 7, 0)
+        f.sh_door(mut d, piece, DOOR_OPENING, 1, 1, 7)
+        for i in 0i32..6 {
+            f.sh_box(mut d, piece, 1, 6 - i, 1 + i, 3, 6 - i, 1 + i, "cobblestone_stairs[facing=south]")
+            if i < 5 { f.sh_box(mut d, piece, 1, 5 - i, 1 + i, 3, 5 - i, 1 + i, "stone_bricks") }
+        }
+    } else if kind == P_SH_PRISON {
+        f.sh_prison(mut d, piece)
+    } else if kind == P_SH_CROSSING {
+        f.sh_crossing(mut d, piece)
+    } else if kind == P_SH_FIVE {
+        f.sh_five(mut d, piece)
+    } else if kind == P_SH_LIBRARY {
+        f.sh_library(mut d, piece)
+    } else {
+        f.sh_portal(mut d, piece)
+    }
+}
+
+fn Features.sh_stairs(f: Features, mut d: Deco, piece: Piece) {
+    f.sh_stone(mut d, piece, 0, 0, 0, 4, 10, 4, true)
+    f.sh_door(mut d, piece, piece.door, 1, 7, 0)
+    f.sh_door(mut d, piece, DOOR_OPENING, 1, 1, 4)
+    for (x, y, z) in [(2i32, 6i32, 1i32), (1, 5, 1), (1, 5, 2), (1, 4, 3), (2, 4, 3), (3, 3, 3), (3, 3, 2), (3, 2, 1), (2, 2, 1), (1, 1, 1),
+        (1, 1, 2)]
+    {
+        f.lay(mut d, piece, x, y, z, "stone_bricks")
+    }
+    for (x, y, z) in [(1i32, 6i32, 1i32), (1, 5, 3), (3, 4, 3), (3, 3, 1), (1, 2, 1), (1, 1, 3)] {
+        f.lay(mut d, piece, x, y, z, "smooth_stone_slab")
+    }
+}
+
+fn Features.sh_prison(f: Features, mut d: Deco, piece: Piece) {
+    f.sh_stone(mut d, piece, 0, 0, 0, 8, 4, 10, true)
+    f.sh_door(mut d, piece, piece.door, 1, 1, 0)
+    f.sh_box(mut d, piece, 1, 1, 10, 3, 3, 10, "cave_air")
+    for z in [1i32, 3, 7, 9] { f.sh_stone(mut d, piece, 4, 1, z, 4, 3, z, false) }
+    let ns = "iron_bars[north=true,south=true]"
+    for y in 1i32..=3 {
+        f.lay(mut d, piece, 4, y, 4, ns)
+        f.lay(mut d, piece, 4, y, 5, "iron_bars[north=true,south=true,east=true]")
+        f.lay(mut d, piece, 4, y, 6, ns)
+        f.sh_box(mut d, piece, 5, y, 5, 7, y, 5, "iron_bars[west=true,east=true]")
+    }
+    f.lay(mut d, piece, 4, 3, 2, ns)
+    f.lay(mut d, piece, 4, 3, 8, ns)
+    for z in [2i32, 8] {
+        f.lay(mut d, piece, 4, 1, z, "iron_door[facing=west]")
+        f.lay(mut d, piece, 4, 2, z, "iron_door[facing=west,half=upper]")
+    }
+}
+
+fn Features.sh_five(f: Features, mut d: Deco, piece: Piece) {
+    let sides = piece.variant
+    f.sh_stone(mut d, piece, 0, 0, 0, 9, 8, 10, true)
+    f.sh_door(mut d, piece, piece.door, 4, 3, 0)
+    if sides & LEFT_CHILD != 0 { f.sh_box(mut d, piece, 0, 3, 1, 0, 5, 3, "cave_air") }
+    if sides & RIGHT_CHILD != 0 { f.sh_box(mut d, piece, 9, 3, 1, 9, 5, 3, "cave_air") }
+    if sides & LEFT_HIGH != 0 { f.sh_box(mut d, piece, 0, 5, 7, 0, 7, 9, "cave_air") }
+    if sides & RIGHT_HIGH != 0 { f.sh_box(mut d, piece, 9, 5, 7, 9, 7, 9, "cave_air") }
+    f.sh_box(mut d, piece, 5, 1, 10, 7, 3, 10, "cave_air")
+    f.sh_stone(mut d, piece, 1, 2, 1, 8, 2, 6, false)
+    f.sh_stone(mut d, piece, 4, 1, 5, 4, 4, 9, false)
+    f.sh_stone(mut d, piece, 8, 1, 5, 8, 4, 9, false)
+    f.sh_stone(mut d, piece, 1, 4, 7, 3, 4, 9, false)
+    f.sh_stone(mut d, piece, 1, 3, 5, 3, 3, 6, false)
+    let slab = "smooth_stone_slab"
+    f.sh_box(mut d, piece, 1, 3, 4, 3, 3, 4, slab)
+    f.sh_box(mut d, piece, 1, 4, 6, 3, 4, 6, slab)
+    f.sh_stone(mut d, piece, 5, 1, 7, 7, 1, 8, false)
+    f.sh_box(mut d, piece, 5, 1, 9, 7, 1, 9, slab)
+    f.sh_box(mut d, piece, 5, 2, 7, 7, 2, 7, slab)
+    f.sh_box(mut d, piece, 4, 5, 7, 4, 5, 9, slab)
+    f.sh_box(mut d, piece, 8, 5, 7, 8, 5, 9, slab)
+    f.sh_box(mut d, piece, 5, 5, 7, 7, 5, 9, "smooth_stone_slab[type=double]")
+    f.lay(mut d, piece, 6, 5, 6, "wall_torch[facing=south]")
+}
+
+fn Features.sh_crossing(f: Features, mut d: Deco, piece: Piece) {
+    f.sh_stone(mut d, piece, 0, 0, 0, 10, 6, 10, true)
+    f.sh_door(mut d, piece, piece.door, 4, 1, 0)
+    f.sh_box(mut d, piece, 4, 1, 10, 6, 3, 10, "cave_air")
+    f.sh_box(mut d, piece, 0, 1, 4, 0, 3, 6, "cave_air")
+    f.sh_box(mut d, piece, 10, 1, 4, 10, 3, 6, "cave_air")
+    if piece.variant == 0 {
+        // A pillar with torches in a ring of slabs.
+        f.sh_box(mut d, piece, 4, 1, 4, 6, 1, 6, "smooth_stone_slab")
+        f.sh_box(mut d, piece, 5, 1, 5, 5, 3, 5, "stone_bricks")
+        f.lay(mut d, piece, 4, 3, 5, "wall_torch[facing=west]")
+        f.lay(mut d, piece, 6, 3, 5, "wall_torch[facing=east]")
+        f.lay(mut d, piece, 5, 3, 4, "wall_torch[facing=south]")
+        f.lay(mut d, piece, 5, 3, 6, "wall_torch[facing=north]")
+    } else if piece.variant == 1 {
+        // A fountain.
+        for i in 0i32..5 {
+            f.lay(mut d, piece, 3, 1, 3 + i, "stone_bricks")
+            f.lay(mut d, piece, 7, 1, 3 + i, "stone_bricks")
+            f.lay(mut d, piece, 3 + i, 1, 3, "stone_bricks")
+            f.lay(mut d, piece, 3 + i, 1, 7, "stone_bricks")
+        }
+        f.sh_box(mut d, piece, 5, 1, 5, 5, 3, 5, "stone_bricks")
+        f.lay(mut d, piece, 5, 4, 5, "water")
+        f.sh_flows(mut d, piece, 5, 4, 5)
+    } else if piece.variant == 2 {
+        // The store room with its loft.
+        for z in 1i32..=9 {
+            f.lay(mut d, piece, 1, 3, z, "cobblestone")
+            f.lay(mut d, piece, 9, 3, z, "cobblestone")
+        }
+        for x in 1i32..=9 {
+            f.lay(mut d, piece, x, 3, 1, "cobblestone")
+            f.lay(mut d, piece, x, 3, 9, "cobblestone")
+        }
+        for (x, z) in [(5i32, 4i32), (5, 6), (4, 5), (6, 5)] {
+            f.lay(mut d, piece, x, 1, z, "cobblestone")
+            f.lay(mut d, piece, x, 3, z, "cobblestone")
+        }
+        for (x, z) in [(4i32, 4i32), (6, 4), (4, 6), (6, 6)] { f.sh_box(mut d, piece, x, 1, z, x, 3, z, "cobblestone") }
+        f.lay(mut d, piece, 5, 3, 5, "wall_torch")
+        for z in 2i32..=8 {
+            f.sh_box(mut d, piece, 2, 3, z, 3, 3, z, "oak_planks")
+            if z <= 3 || z >= 7 { f.sh_box(mut d, piece, 4, 3, z, 6, 3, z, "oak_planks") }
+            f.sh_box(mut d, piece, 7, 3, z, 8, 3, z, "oak_planks")
+        }
+        f.sh_box(mut d, piece, 9, 1, 3, 9, 3, 3, "ladder[facing=west]")
+        f.loot_chest(mut d, piece, 3, 4, 8, HOLDS_CROSSING)
+    }
+}
+
+// Water set by a structure starts to flow, as vanilla schedules it.
+fn Features.sh_flows(f: Features, mut d: Deco, piece: Piece, x: i32, y: i32, z: i32) {
+    let (bx, bz) = (piece.wx(x, z), piece.wz(x, z))
+    if !d.inside_chunk(bx, bz) || d.area.writes.is_empty() { return }
+    let last = d.area.writes.len() - 1
+    d.area.writes[last].flows = true
+}
+
+fn Features.sh_library(f: Features, mut d: Deco, piece: Piece) {
+    let tall = piece.area.y1 - piece.area.y0 + 1 > 6
+    let height: i32 = if tall { 11 } else { 6 }
+    f.sh_stone(mut d, piece, 0, 0, 0, 13, height - 1, 14, true)
+    f.sh_door(mut d, piece, piece.door, 4, 1, 0)
+    for y in 1i32..=4 {
+        for x in 2i32..=11 {
+            for z in 1i32..=13 {
+                if d.rand.float() <= 0.07 { f.lay(mut d, piece, x, y, z, "cobweb") }
+            }
+        }
+    }
+    for z in 1i32..=13 {
+        let post = (z - 1) % 4 == 0
+        let wall = if post { "oak_planks" } else { "bookshelf" }
+        for x in [1i32, 12] {
+            f.sh_box(mut d, piece, x, 1, z, x, 4, z, wall)
+            if tall { f.sh_box(mut d, piece, x, 6, z, x, 9, z, wall) }
+        }
+        if post {
+            f.lay(mut d, piece, 2, 3, z, "wall_torch[facing=east]")
+            f.lay(mut d, piece, 11, 3, z, "wall_torch[facing=west]")
+        }
+    }
+    for z in [3i32, 5, 7, 9, 11] {
+        for x in [3i32, 6, 9] { f.sh_box(mut d, piece, x, 1, z, x + 1, 3, z, "bookshelf") }
+    }
+    if tall { f.sh_balcony(mut d, piece) }
+    f.loot_chest(mut d, piece, 3, 3, 5, HOLDS_LIBRARY)
+    if tall {
+        f.lay(mut d, piece, 12, 9, 1, "cave_air")
+        f.loot_chest(mut d, piece, 12, 8, 1, HOLDS_LIBRARY)
+    }
+}
+
+// The gallery, its ladder and the chandelier. The fences are joined again once everything stands.
+fn Features.sh_balcony(f: Features, mut d: Deco, piece: Piece) {
+    let planks = "oak_planks"
+    f.sh_box(mut d, piece, 1, 5, 1, 3, 5, 13, planks)
+    f.sh_box(mut d, piece, 10, 5, 1, 12, 5, 13, planks)
+    f.sh_box(mut d, piece, 4, 5, 1, 9, 5, 2, planks)
+    f.sh_box(mut d, piece, 4, 5, 12, 9, 5, 13, planks)
+    f.lay(mut d, piece, 9, 5, 11, planks)
+    f.lay(mut d, piece, 8, 5, 11, planks)
+    f.lay(mut d, piece, 9, 5, 10, planks)
+    let fence = "oak_fence"
+    f.sh_box(mut d, piece, 3, 6, 3, 3, 6, 11, "oak_fence[north=true,south=true]")
+    f.sh_box(mut d, piece, 10, 6, 3, 10, 6, 9, "oak_fence[north=true,south=true]")
+    f.sh_box(mut d, piece, 4, 6, 2, 9, 6, 2, "oak_fence[west=true,east=true]")
+    f.sh_box(mut d, piece, 4, 6, 12, 7, 6, 12, "oak_fence[west=true,east=true]")
+    for (x, z) in [(3i32, 2i32), (3, 12), (10, 2), (8, 12), (9, 11), (10, 10), (8, 11), (9, 10)] { f.lay(mut d, piece, x, 6, z, fence) }
+    f.sh_box(mut d, piece, 10, 1, 13, 10, 7, 13, "ladder[facing=south]")
+    for (x, y, z) in [(6i32, 9i32, 7i32), (7, 9, 7), (6, 8, 7), (7, 8, 7), (6, 7, 7), (7, 7, 7), (5, 7, 7), (8, 7, 7), (6, 7, 6), (6, 7, 8),
+        (7, 7, 6), (7, 7, 8)]
+    {
+        f.lay(mut d, piece, x, y, z, fence)
+    }
+    for (x, z) in [(5i32, 7i32), (8, 7), (6, 6), (6, 8), (7, 6), (7, 8)] { f.lay(mut d, piece, x, 8, z, "torch") }
+}
+
+fn Features.sh_portal(f: Features, mut d: Deco, piece: Piece) {
+    f.sh_stone(mut d, piece, 0, 0, 0, 10, 7, 15, false)
+    f.sh_door(mut d, piece, DOOR_GRATES, 4, 1, 0)
+    for (x0, y0, z0, x1, z1) in [(1i32, 6i32, 1i32, 1i32, 14i32), (9, 6, 1, 9, 14), (2, 6, 1, 8, 2), (2, 6, 14, 8, 14), (1, 1, 1, 2, 4),
+        (8, 1, 1, 9, 4)]
+    {
+        f.sh_stone(mut d, piece, x0, y0, z0, x1, y0, z1, false)
+    }
+    f.sh_box(mut d, piece, 1, 1, 1, 1, 1, 3, "lava")
+    f.sh_box(mut d, piece, 9, 1, 1, 9, 1, 3, "lava")
+    f.sh_stone(mut d, piece, 3, 1, 8, 7, 1, 12, false)
+    f.sh_box(mut d, piece, 4, 1, 9, 6, 1, 11, "lava")
+    for z in [3i32, 5, 7, 9, 11, 13] {
+        f.sh_box(mut d, piece, 0, 3, z, 0, 4, z, "iron_bars[north=true,south=true]")
+        f.sh_box(mut d, piece, 10, 3, z, 10, 4, z, "iron_bars[north=true,south=true]")
+    }
+    for x in [2i32, 4, 6, 8] { f.sh_box(mut d, piece, x, 3, 15, x, 4, 15, "iron_bars[west=true,east=true]") }
+    f.sh_stone(mut d, piece, 4, 1, 5, 6, 1, 7, false)
+    f.sh_stone(mut d, piece, 4, 2, 6, 6, 2, 7, false)
+    f.sh_stone(mut d, piece, 4, 3, 7, 6, 3, 7, false)
+    for i in 0i32..3 { f.sh_box(mut d, piece, 4, 1 + i, 4 + i, 6, 1 + i, 4 + i, "stone_brick_stairs[facing=north]") }
+    // The frames, three to a side around the portal.
+    let frames: [(i32, i32, str); 12] = [(4, 8, "north"), (5, 8, "north"), (6, 8, "north"), (4, 12, "south"), (5, 12, "south"), (6, 12, "south"),
+        (3, 9, "east"), (3, 10, "east"), (3, 11, "east"), (7, 9, "west"), (7, 10, "west"), (7, 11, "west")]
+    for i in 0..12u64 {
+        let (x, z, facing) = (frames[i].0, frames[i].1, frames[i].2.clone())
+        let eye = if piece.variant & (1u64 << i) != 0 { "true" } else { "false" }
+        f.lay(mut d, piece, x, 3, z, "end_portal_frame[facing=$facing,eye=$eye]")
+    }
+    if piece.variant == 4095 { f.sh_box(mut d, piece, 4, 3, 9, 6, 3, 11, "end_portal") }
+    // shortcut: an empty cage, there are no silverfish yet. Give it their block entity with the mob.
+    f.lay(mut d, piece, 5, 3, 6, "spawner")
+}

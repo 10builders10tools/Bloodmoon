@@ -1,0 +1,262 @@
+namespace worldgen
+
+// Vanilla's `StrongholdStructure` and `StrongholdPieces`: where the pieces of one stronghold go.
+
+const P_SH_STRAIGHT: u64 = 10
+const P_SH_PRISON: u64 = 11
+const P_SH_LEFT: u64 = 12
+const P_SH_RIGHT: u64 = 13
+const P_SH_CROSSING: u64 = 14
+const P_SH_STRAIGHT_STAIRS: u64 = 15
+const P_SH_STAIRS: u64 = 16
+const P_SH_FIVE: u64 = 17
+const P_SH_CHEST: u64 = 18
+const P_SH_LIBRARY: u64 = 19
+const P_SH_PORTAL: u64 = 20
+const P_SH_FILLER: u64 = 21
+
+const DOOR_OPENING: u64 = 0
+const DOOR_WOOD: u64 = 1
+const DOOR_GRATES: u64 = 2
+const DOOR_IRON: u64 = 3
+
+// The sides a piece has besides the one ahead, as bits of its variant.
+const LEFT_CHILD: u64 = 1
+const RIGHT_CHILD: u64 = 2
+const LEFT_HIGH: u64 = 4
+const RIGHT_HIGH: u64 = 8
+
+const MAX_PIECE_DEPTH: i32 = 50
+const LOWEST_Y: i32 = 10
+
+struct ShWeight { kind: u64, weight: i32, most: i32, count: i32 = 0 }
+
+struct ShLayout {
+    pieces: Vec<Piece> = []
+    pending: Vec<u64> = []
+    weights: Vec<ShWeight> = []
+    // The kind placed last, which may not come again at once.
+    previous: u64 = 0
+    // The shaft at the start is always followed by a five way crossing.
+    imposed: bool = false
+    portal: bool = false
+}
+
+// Vanilla's `BoundingBox.orientBox`.
+fn oriented_box(x: i32, y: i32, z: i32, off_x: i32, off_y: i32, off_z: i32, w: i32, h: i32, depth: i32, way: u64) -> Bx {
+    if way == NORTH {
+        Bx { x0: x + off_x, y0: y + off_y, z0: z - depth + 1 + off_z, x1: x + w - 1 + off_x, y1: y + h - 1 + off_y, z1: z + off_z }
+    } else if way == SOUTH {
+        Bx { x0: x + off_x, y0: y + off_y, z0: z + off_z, x1: x + w - 1 + off_x, y1: y + h - 1 + off_y, z1: z + depth - 1 + off_z }
+    } else if way == WEST {
+        Bx { x0: x - depth + 1 + off_z, y0: y + off_y, z0: z + off_x, x1: x + off_z, y1: y + h - 1 + off_y, z1: z + w - 1 + off_x }
+    } else {
+        Bx { x0: x + off_z, y0: y + off_y, z0: z + off_x, x1: x + depth - 1 + off_z, y1: y + h - 1 + off_y, z1: z + w - 1 + off_x }
+    }
+}
+
+// Where a piece's box starts from its door, and how big it is.
+fn shape(kind: u64) -> (i32, i32, i32, i32, i32) {
+    if kind == P_SH_PRISON { (-1, -1, 9, 5, 11) }
+    else if kind == P_SH_LEFT || kind == P_SH_RIGHT { (-1, -1, 5, 5, 5) }
+    else if kind == P_SH_CROSSING { (-4, -1, 11, 7, 11) }
+    else if kind == P_SH_STRAIGHT_STAIRS { (-1, -7, 5, 11, 8) }
+    else if kind == P_SH_STAIRS { (-1, -7, 5, 11, 5) }
+    else if kind == P_SH_FIVE { (-4, -3, 10, 9, 11) }
+    else if kind == P_SH_LIBRARY { (-4, -1, 14, 11, 15) }
+    else if kind == P_SH_PORTAL { (-4, -1, 11, 8, 16) }
+    else { (-1, -1, 5, 5, 7) }
+}
+
+// The first piece in the way of a box.
+fn ShLayout.hit(l: ShLayout, b: Bx) -> Option<u64> {
+    for i in 0..l.pieces.len() {
+        if l.pieces[i].area.hits(b) { return .Some(i) }
+    }
+    .None
+}
+
+fn ShLayout.fits(l: ShLayout, b: Bx) -> bool { b.y0 > LOWEST_Y && l.hit(b) is .None }
+
+fn ShLayout.add(mut l: ShLayout, kind: u64, move area: Bx, way: u64, depth: i32, door: u64, variant: u64) {
+    l.pending.push(l.pieces.len())
+    // Strongholds are surface structures, the fifth generation step.
+    l.pieces.push(Piece { kind, area, way, depth, mesa: false, step: 4, door, variant })
+}
+
+// Makes a piece of this kind behind a door, if there is room for it.
+fn ShLayout.make(mut l: ShLayout, mut r: Rand, kind: u64, x: i32, y: i32, z: i32, way: u64, depth: i32) -> bool {
+    let (off_x, off_y, w, h, long) = shape(kind)
+    let area = oriented_box(x, y, z, off_x, off_y, 0, w, h, long, way)
+    if !l.fits(area) {
+        if kind != P_SH_LIBRARY { return false }
+        area = oriented_box(x, y, z, off_x, off_y, 0, w, 6, long, way)
+        if !l.fits(area) { return false }
+    }
+    let door = if kind == P_SH_PORTAL { DOOR_OPENING } else { random_door(mut r) }
+    let variant = 0u64
+    if kind == P_SH_STRAIGHT {
+        if r.bounded(2) == 0 { variant += LEFT_CHILD }
+        if r.bounded(2) == 0 { variant += RIGHT_CHILD }
+    } else if kind == P_SH_FIVE {
+        if r.bits(1) != 0 { variant += LEFT_CHILD }
+        if r.bits(1) != 0 { variant += LEFT_HIGH }
+        if r.bits(1) != 0 { variant += RIGHT_CHILD }
+        if r.bounded(3) > 0 { variant += RIGHT_HIGH }
+    } else if kind == P_SH_CROSSING {
+        variant = r.bounded(5).to_i64().to_u64()
+    } else if kind == P_SH_PORTAL {
+        // One bit per frame that already has its eye, one in ten.
+        for i in 0..12u64 {
+            if r.float() > 0.9 { variant += 1u64 << i }
+        }
+        l.portal = true
+    }
+    l.add(kind, move area, way, depth, door, variant)
+    true
+}
+
+fn random_door(mut r: Rand) -> u64 {
+    let pick = r.bounded(5)
+    if pick == 2 { DOOR_WOOD } else if pick == 3 { DOOR_GRATES } else if pick == 4 { DOOR_IRON } else { DOOR_OPENING }
+}
+
+// A short dead end, only where it runs into a piece on the same floor.
+fn ShLayout.filler(mut l: ShLayout, x: i32, y: i32, z: i32, way: u64, depth: i32) {
+    let full = oriented_box(x, y, z, -1, -1, 0, 5, 5, 4, way)
+    let .Some(other) = l.hit(full) else { return }
+    if l.pieces[other].area.y0 != full.y0 { return }
+    for back in 0i32..2 {
+        let short = 2 - back
+        if l.pieces[other].area.hits(oriented_box(x, y, z, -1, -1, 0, 5, 5, short, way)) { continue }
+        let area = oriented_box(x, y, z, -1, -1, 0, 5, 5, short + 1, way)
+        if area.y0 > 1 { l.add(P_SH_FILLER, move area, way, depth, DOOR_OPENING, 0) }
+        return
+    }
+}
+
+// Vanilla's `generatePieceFromSmallDoor`.
+fn ShLayout.behind_door(mut l: ShLayout, mut r: Rand, x: i32, y: i32, z: i32, way: u64, depth: i32) {
+    let total = 0i32
+    let left = false
+    for i in 0..l.weights.len() {
+        total += l.weights[i].weight
+        left = left || l.weights[i].most > 0 && l.weights[i].count < l.weights[i].most
+    }
+    if !left { return }
+    if l.imposed {
+        l.imposed = false
+        if l.make(mut r, P_SH_FIVE, x, y, z, way, depth) { return }
+    }
+    for attempt in 0..5u64 {
+        let pick = r.bounded(total)
+        for i in 0..l.weights.len() {
+            pick -= l.weights[i].weight
+            if pick >= 0 { continue }
+            let (kind, most, count) = (l.weights[i].kind, l.weights[i].most, l.weights[i].count)
+            let deep = kind == P_SH_LIBRARY && depth <= 4 || kind == P_SH_PORTAL && depth <= 5
+            if deep || most > 0 && count >= most || kind == l.previous { break }
+            // A piece without room leaves the pick to the next one in the list.
+            if !l.make(mut r, kind, x, y, z, way, depth) { continue }
+            l.weights[i].count = count + 1
+            l.previous = kind
+            if most > 0 && count + 1 >= most {
+                let _ = l.weights.remove(i) catch { NotFound { .. } => return }
+            }
+            return
+        }
+    }
+    l.filler(x, y, z, way, depth)
+}
+
+fn ShLayout.child(mut l: ShLayout, mut r: Rand, x: i32, y: i32, z: i32, way: u64, depth: i32) {
+    if depth > MAX_PIECE_DEPTH { return }
+    if span_of(x - l.pieces[0].area.x0) > 112 || span_of(z - l.pieces[0].area.z0) > 112 { return }
+    l.behind_door(mut r, x, y, z, way, depth + 1)
+}
+
+fn ShLayout.ahead(mut l: ShLayout, mut r: Rand, at: u64, off: i32, up: i32) {
+    let (a, way, depth) = (l.pieces[at].area.dup(), l.pieces[at].way, l.pieces[at].depth)
+    let x = if way == WEST { a.x0 - 1 } else if way == EAST { a.x1 + 1 } else { a.x0 + off }
+    let z = if way == NORTH { a.z0 - 1 } else if way == SOUTH { a.z1 + 1 } else { a.z0 + off }
+    l.child(mut r, x, a.y0 + up, z, way, depth)
+}
+
+// Vanilla's left and right are by the compass: west or north, east or south.
+fn ShLayout.aside(mut l: ShLayout, mut r: Rand, at: u64, up: i32, off: i32, high: bool) {
+    let (a, way, depth) = (l.pieces[at].area.dup(), l.pieces[at].way, l.pieces[at].depth)
+    if way == NORTH || way == SOUTH {
+        l.child(mut r, if high { a.x1 + 1 } else { a.x0 - 1 }, a.y0 + up, a.z0 + off, if high { EAST } else { WEST }, depth)
+    } else {
+        l.child(mut r, a.x0 + off, a.y0 + up, if high { a.z1 + 1 } else { a.z0 - 1 }, if high { SOUTH } else { NORTH }, depth)
+    }
+}
+
+fn ShLayout.children(mut l: ShLayout, mut r: Rand, at: u64) {
+    let (kind, way, variant) = (l.pieces[at].kind, l.pieces[at].way, l.pieces[at].variant)
+    if kind == P_SH_STRAIGHT {
+        l.ahead(mut r, at, 1, 1)
+        if variant & LEFT_CHILD != 0 { l.aside(mut r, at, 1, 2, false) }
+        if variant & RIGHT_CHILD != 0 { l.aside(mut r, at, 1, 2, true) }
+    } else if kind == P_SH_LEFT || kind == P_SH_RIGHT {
+        let flipped = way != NORTH && way != EAST
+        l.aside(mut r, at, 1, 1, (kind == P_SH_RIGHT) != flipped)
+    } else if kind == P_SH_CROSSING {
+        l.ahead(mut r, at, 4, 1)
+        l.aside(mut r, at, 1, 4, false)
+        l.aside(mut r, at, 1, 4, true)
+    } else if kind == P_SH_FIVE {
+        let (near, far): (i32, i32) = if way == WEST || way == NORTH { (5, 3) } else { (3, 5) }
+        l.ahead(mut r, at, 5, 1)
+        if variant & LEFT_CHILD != 0 { l.aside(mut r, at, near, 1, false) }
+        if variant & LEFT_HIGH != 0 { l.aside(mut r, at, far, 7, false) }
+        if variant & RIGHT_CHILD != 0 { l.aside(mut r, at, near, 1, true) }
+        if variant & RIGHT_HIGH != 0 { l.aside(mut r, at, far, 7, true) }
+    } else if kind == P_SH_PRISON || kind == P_SH_STRAIGHT_STAIRS || kind == P_SH_STAIRS || kind == P_SH_CHEST {
+        l.ahead(mut r, at, 1, 1)
+    }
+}
+
+// The pieces from the shaft at (x, z), at the height they are laid out from.
+fn stronghold(mut r: Rand, x: i32, z: i32) -> ShLayout {
+    let l = ShLayout { imposed: true }
+    for (kind, weight, most) in [(P_SH_STRAIGHT, 40i32, 0i32), (P_SH_PRISON, 5, 5), (P_SH_LEFT, 20, 0), (P_SH_RIGHT, 20, 0),
+        (P_SH_CROSSING, 10, 6), (P_SH_STRAIGHT_STAIRS, 5, 5), (P_SH_STAIRS, 5, 5), (P_SH_FIVE, 5, 4), (P_SH_CHEST, 5, 4),
+        (P_SH_LIBRARY, 10, 2), (P_SH_PORTAL, 20, 1)]
+    {
+        l.weights.push(ShWeight { kind, weight, most })
+    }
+    let way = r.bounded(4).to_i64().to_u64()
+    l.add(P_SH_STAIRS, Bx { x0: x, y0: 64, z0: z, x1: x + 4, y1: 74, z1: z + 4 }, way, 0, DOOR_OPENING, 0)
+    l.pending.clear()
+    l.ahead(mut r, 0, 1, 1)
+    while !l.pending.is_empty() {
+        let pick = r.bounded(l.pending.len().to_i64().to_i32()).to_i64().to_u64()
+        let next = l.pending.remove(pick) catch { NotFound { .. } => break }
+        l.children(mut r, next)
+    }
+    l
+}
+
+// Vanilla's concentric rings, in chunks.
+fn ring_chunks(mut r: Rand, count: i32, distance: i32, spread: i32) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = []
+    let pi = 3.141592653589793
+    let angle = r.double() * pi * 2.0
+    let (around, circle, at) = (spread, 0i32, 0i32)
+    for i in 0i32..count {
+        let far = (4 * distance + distance * circle * 6).to_f64() + (r.double() - 0.5) * (distance.to_f64() * 2.5)
+        let x = std.f64.floor(std.f64.sin(angle + pi / 2.0) * far + 0.5).to_i32()
+        let z = std.f64.floor(std.f64.sin(angle) * far + 0.5).to_i32()
+        out.push((x, z))
+        angle += pi * 2.0 / around.to_f64()
+        at += 1
+        if at == around {
+            circle += 1
+            at = 0
+            around = std.num.min(around + 2 * around / (circle + 1), count - i)
+            angle += r.double() * pi * 2.0
+        }
+    }
+    out
+}

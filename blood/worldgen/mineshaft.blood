@@ -58,6 +58,9 @@ pub struct Piece {
     vines: bool = false
     can_be_cold: bool = false
     spread: i32 = 0
+    // A stronghold piece's door and what else was drawn for it.
+    door: u64 = 0
+    variant: u64 = 0
 }
 
 fn Bx.dup(b: Bx) -> Bx { Bx { x0: b.x0, y0: b.y0, z0: b.z0, x1: b.x1, y1: b.y1, z1: b.z1 } }
@@ -69,7 +72,7 @@ fn Piece.dup(p: Piece) -> Piece {
         kind: p.kind, area: p.area.dup(), way: p.way, depth: p.depth, mesa: p.mesa, rails: p.rails, webbed: p.webbed, sections: p.sections, spawner: p.spawner, entrances,
         step: p.step, template: p.template, palette: p.palette, mirror: p.mirror, turn: p.turn, pivot_x: p.pivot_x, pivot_z: p.pivot_z, ox: p.ox, oy: p.oy, oz: p.oz,
         margin: p.margin, biome: p.biome, placement: p.placement, air_pocket: p.air_pocket, moss: p.moss, overgrown: p.overgrown, vines: p.vines,
-        can_be_cold: p.can_be_cold, spread: p.spread,
+        can_be_cold: p.can_be_cold, spread: p.spread, door: p.door, variant: p.variant,
     }
 }
 

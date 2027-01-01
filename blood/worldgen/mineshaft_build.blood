@@ -24,7 +24,7 @@ fn Features.timber(f: Features, mesa: bool) -> Timber {
 }
 
 // Where a piece's own coordinates lie. Rooms and crossings have none and use the world's.
-fn Piece.oriented(p: Piece) -> bool { p.kind == P_CORRIDOR || p.kind == P_STAIRS || p.kind == P_DESERT || p.kind == P_JUNGLE }
+fn Piece.oriented(p: Piece) -> bool { p.kind == P_CORRIDOR || p.kind == P_STAIRS || p.kind == P_DESERT || p.kind == P_JUNGLE || p.kind >= P_SH_STRAIGHT }
 
 fn Piece.wx(p: Piece, x: i32, z: i32) -> i32 {
     if !p.oriented() { return x }

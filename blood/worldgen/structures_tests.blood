@@ -91,7 +91,7 @@ test "template structures and temples build with their chests" {
         let router = Router.load(data_dir(), "overworld", Seed.vanilla(1))?
         let stone = p.state("stone")?
         for at in 0..s.sets.len() {
-            if at == 1 { continue }
+            if at == 1 || !s.sets[at].rings.is_empty() { continue }
             let (tries, writes, chests) = (0u64, 0u64, 0u64)
             for x in -2000i32..2000 {
                 if writes > 0 || tries > 3000 { break }
@@ -105,7 +105,7 @@ test "template structures and temples build with their chests" {
                         for cz in z - 2..=z + 2 {
                             let reach: Vec<Piece> = []
                             for piece in s.pieces_in(router, tree, cx, cz) {
-                                if piece.kind >= P_SHIPWRECK { reach.push(piece.dup()) }
+                                if piece.kind >= P_SHIPWRECK && piece.kind < P_SH_STRAIGHT { reach.push(piece.dup()) }
                             }
                             if reach.is_empty() { continue }
                             let around: Vec<Vec<u16>> = []
@@ -133,5 +133,71 @@ test "template structures and temples build with their chests" {
             // the pyramid's four, and the temple's two chests and two dispensers
             if at == 5 || at == 6 { assert chests == 4 }
         }
+    }
+}
+
+test "strongholds lie in rings the secret picks, each with one portal room and its chests" {
+    provide { std.sys.Host } {
+        let tree = overworld_tree()?
+        let f = load_features(tree, 1)?
+        let p = f.palette
+        let s = Structures.load(data_dir(), tree.names, f, Seed { value: 1, secret: .Some([9; 32]) })?
+        let other = Structures.load(data_dir(), tree.names, f, Seed { value: 1, secret: .Some([8; 32]) })?
+        let at = s.sets.len() - 1
+        assert s.sets[at].rings.len() == 128 && s.sets[at].rings != other.sets[at].rings
+        // the first ring holds three, about 88 chunks out at the nearest
+        for i in 0..3u64 {
+            let (x, z) = s.sets[at].rings[i]
+            let far = x.to_i64() * x.to_i64() + z.to_i64() * z.to_i64()
+            assert far > 85 * 85 && far < 172 * 172
+        }
+        let router = Router.load(data_dir(), "overworld", Seed.vanilla(1))?
+        let (x, z) = s.sets[at].rings[0]
+        let (sx, sz) = s.ring_chunk(router, tree, at, x, z)
+        let pieces = s.start(router, tree, at, sx, sz)
+        assert pieces.len() > 10 && pieces[0].kind == P_SH_STAIRS
+        let rooms = 0u64
+        for i in 0..pieces.len() {
+            if pieces[i].kind == P_SH_PORTAL { rooms += 1 }
+            assert pieces[i].area.y1 < SEA_LEVEL && pieces[i].area.y0 > MIN_Y
+            for j in 0..i {
+                // only a dead end may run into what it was measured against
+                assert pieces[i].kind == P_SH_FILLER || pieces[j].kind == P_SH_FILLER || !pieces[i].area.hits(pieces[j].area)
+            }
+        }
+        assert rooms == 1
+        let (x0, x1, z0, z1) = (sx, sx, sz, sz)
+        for i in 0..pieces.len() {
+            x0 = std.num.min(x0, div_floor(pieces[i].area.x0, 16))
+            x1 = std.num.max(x1, div_floor(pieces[i].area.x1, 16))
+            z0 = std.num.min(z0, div_floor(pieces[i].area.z0, 16))
+            z1 = std.num.max(z1, div_floor(pieces[i].area.z1, 16))
+        }
+        assert sx - x0 <= 9 && x1 - sx <= 9 && sz - z0 <= 9 && z1 - sz <= 9
+        let stone = p.state("stone")?
+        let (frames, cages, chests) = (0u64, 0u64, 0u64)
+        for cx in x0..=x1 {
+            for cz in z0..=z1 {
+                let reach: Vec<Piece> = []
+                for piece in s.pieces_in(router, tree, cx, cz) {
+                    if piece.kind >= P_SH_STRAIGHT { reach.push(piece.dup()) }
+                }
+                if reach.is_empty() { continue }
+                let around: Vec<Vec<u16>> = []
+                let biomes: Vec<Vec<u8>> = []
+                for _ in 0..9 {
+                    around.push(Vec.filled<u16>(98304, stone))
+                    biomes.push(Vec.filled<u8>(1536, 0))
+                }
+                for write in f.decorate(cx, cz, around, biomes, reach, s.templates)? {
+                    if write.holds == HOLDS_CORRIDOR || write.holds == HOLDS_CROSSING || write.holds == HOLDS_LIBRARY { chests += 1 }
+                    if !write.built { continue }
+                    assert write.x >= cx * 16 && write.x < cx * 16 + 16 && write.z >= cz * 16 && write.z < cz * 16 + 16
+                    if p.is(write.state, "end_portal_frame") { frames += 1 }
+                    if p.is(write.state, "spawner") { cages += 1 }
+                }
+            }
+        }
+        assert frames == 12 && cages == 1 && chests > 0
     }
 }

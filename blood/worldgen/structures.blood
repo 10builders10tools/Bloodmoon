@@ -15,10 +15,11 @@ const S_IGLOO: u64 = 5
 const S_DESERT_PYRAMID: u64 = 6
 const S_JUNGLE_TEMPLE: u64 = 7
 const S_BURIED_TREASURE: u64 = 8
+const S_STRONGHOLD: u64 = 9
 
 // Vanilla's structure sets that are ported, with how many chunks a piece of one can reach.
-const SETS: [(str, i32); 7] = [("buried_treasures", 0), ("mineshafts", 8), ("shipwrecks", 2), ("ruined_portals", 2), ("igloos", 2),
-    ("desert_pyramids", 2), ("jungle_temples", 2)]
+const SETS: [(str, i32); 8] = [("buried_treasures", 0), ("mineshafts", 8), ("shipwrecks", 2), ("ruined_portals", 2), ("igloos", 2),
+    ("desert_pyramids", 2), ("jungle_temples", 2), ("strongholds", 9)]
 
 struct Choice {
     weight: i32
@@ -36,6 +37,9 @@ struct StructureSet {
     triangular: bool
     reach: i32
     choices: Vec<Choice>
+    // A set placed in rings: its chunks before each one moves to a biome it likes.
+    rings: Vec<(i32, i32)> = []
+    preferred: Vec<bool> = []
 }
 
 pub struct Structures {
@@ -94,6 +98,7 @@ fn Structures.choice(dir: str, names: Vec<str>, name: str, weight: i32) -> Optio
     else if type_name == "desert_pyramid" { S_DESERT_PYRAMID }
     else if type_name == "jungle_temple" { S_JUNGLE_TEMPLE }
     else if type_name == "buried_treasure" { S_BURIED_TREASURE }
+    else if type_name == "stronghold" { S_STRONGHOLD }
     else { return .None }
     // The nether's portal has no place here.
     for i in 0..setups.len() {
@@ -118,9 +123,23 @@ pub fn Structures.load(dir: str, names: Vec<str>, f: Features, seed: Seed) -> St
             if Structures.choice(dir, names, need(entry, ["structure"])?.as_str()?, weight)? is .Some(found) { choices.push(move found) }
         }
         if choices.is_empty() { continue }
-        let spacing = std.num.max(small(placement, "spacing", 4096)?.to_u32().to_i32(), 1)
-        let separation = std.num.clamp(small(placement, "separation", 4096)?.to_u32().to_i32(), 0, spacing - 1)
+        let rings: Vec<(i32, i32)> = []
+        let preferred = Vec.filled<bool>(names.len(), false)
+        let (spacing, separation) = (1i32, 0i32)
+        if type_of(placement)? == "concentric_rings" {
+            let count = small(placement, "count", 4096)?.to_u32().to_i32()
+            let distance = small(placement, "distance", 1023)?.to_u32().to_i32()
+            let around = std.num.max(small(placement, "spread", 1023)?.to_u32().to_i32(), 1)
+            let r = out.source("rings", 0, 0, need(placement, ["salt"])?.as_i64()?)
+            rings = ring_chunks(mut r, count, distance, around)
+            biome_tag(dir, names, need(placement, ["preferred_biomes"])?.as_str()?, mut preferred, 0)?
+        } else {
+            spacing = std.num.max(small(placement, "spacing", 4096)?.to_u32().to_i32(), 1)
+            separation = std.num.clamp(small(placement, "separation", 4096)?.to_u32().to_i32(), 0, spacing - 1)
+        }
         out.sets.push(StructureSet {
+            rings,
+            preferred,
             spacing,
             separation,
             salt: need(placement, ["salt"])?.as_i64()?,
@@ -206,6 +225,66 @@ fn Structures.mineshaft_start(s: Structures, r: Router, tree: BiomeTree, at: u64
     pieces
 }
 
+// Vanilla's `findBiomeHorizontal` around a ring chunk: any one of the preferred places within 112 blocks.
+// shortcut: looks at one cell a chunk instead of every fourth block, the pick is the secret's either way.
+fn Structures.ring_chunk(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, z: i32) -> (i32, i32) {
+    let pick = s.source("ring", x, z, s.sets[at].salt)
+    let (out, found) = ((x, z), 0i32)
+    for dz in -7i32..=7 {
+        for dx in -7i32..=7 {
+            let biome = r.biome_point(tree, (x + dx) * 16 + 8, 0, (z + dz) * 16 + 8)
+            if !s.sets[at].preferred[biome.to_u64()] { continue }
+            if found == 0 || pick.bounded(found + 1) == 0 { out = (x + dx, z + dz) }
+            found += 1
+        }
+    }
+    out
+}
+
+fn Structures.stronghold_start(s: Structures, r: Router, tree: BiomeTree, at: u64, choice: u64, x: i32, z: i32) -> Vec<Piece> {
+    if !s.allows(r, tree, at, choice, x * 16, 0, z * 16) { return [] }
+    // Vanilla starts over with the next seed until there is a portal room.
+    for attempt in 0i64..100 {
+        let random = s.source("layout", x, z, s.sets[at].salt + attempt)
+        let layout = stronghold(mut random, x * 16 + 2, z * 16 + 2)
+        if !layout.portal { continue }
+        // Vanilla's `moveBelowSeaLevel`.
+        let (low, high) = (bottom(layout.pieces), top(layout.pieces))
+        let most = SEA_LEVEL - 10
+        let put = high - low + 1 + MIN_Y + 1
+        if put < most { put += random.bounded(most - put) }
+        let pieces: Vec<Piece> = []
+        for i in 0..layout.pieces.len() {
+            let piece = layout.pieces[i].dup()
+            piece.raise(put - high)
+            pieces.push(move piece)
+        }
+        return pieces
+    }
+    []
+}
+
+// The chunks near this one where a set may start something.
+fn Structures.starts_near(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, z: i32) -> Vec<(i32, i32)> {
+    let reach = s.sets[at].reach
+    let out: Vec<(i32, i32)> = []
+    if s.sets[at].rings.is_empty() {
+        for sx in x - reach..=x + reach {
+            for sz in z - reach..=z + reach {
+                if s.starts_at(at, sx, sz) { out.push((sx, sz)) }
+            }
+        }
+        return out
+    }
+    // A ring chunk moves at most 7 chunks to its biome.
+    for (rx, rz) in s.sets[at].rings {
+        if span_of(rx - x) > reach + 7 || span_of(rz - z) > reach + 7 { continue }
+        let (sx, sz) = s.ring_chunk(r, tree, at, rx, rz)
+        if span_of(sx - x) <= reach && span_of(sz - z) <= reach { out.push((sx, sz)) }
+    }
+    out
+}
+
 // The pieces of the structure starting here, none when the biome will not have one.
 fn Structures.start(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, z: i32) -> Vec<Piece> {
     let left: Vec<u64> = []
@@ -227,6 +306,7 @@ fn Structures.start(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, 
             else if kind == S_RUINED_PORTAL { s.portal_start(r, tree, at, choice, x, z) }
             else if kind == S_IGLOO { s.igloo_start(r, tree, at, choice, x, z) }
             else if kind == S_BURIED_TREASURE { s.treasure_start(r, tree, at, choice, x, z) }
+            else if kind == S_STRONGHOLD { s.stronghold_start(r, tree, at, choice, x, z) }
             else { s.temple_start(r, tree, at, choice, x, z) }
         if !pieces.is_empty() { return pieces }
         let _ = left.remove(n) catch { NotFound { .. } => return [] }
@@ -239,15 +319,11 @@ pub fn Structures.pieces_in(s: Structures, r: Router, tree: BiomeTree, chunk_x: 
     let out: Vec<Piece> = []
     let (bx, bz) = (chunk_x * 16, chunk_z * 16)
     for at in 0..s.sets.len() {
-        let reach = s.sets[at].reach
-        for x in chunk_x - reach..=chunk_x + reach {
-            for z in chunk_z - reach..=chunk_z + reach {
-                if !s.starts_at(at, x, z) { continue }
-                for piece in s.start(r, tree, at, x, z) {
-                    let m = piece.margin
-                    let chunk = Bx { x0: bx - m, y0: MIN_Y, z0: bz - m, x1: bx + 15 + m, y1: MIN_Y + HEIGHT - 1, z1: bz + 15 + m }
-                    if piece.area.hits(chunk) { out.push(piece.dup()) }
-                }
+        for (x, z) in s.starts_near(r, tree, at, chunk_x, chunk_z) {
+            for piece in s.start(r, tree, at, x, z) {
+                let m = piece.margin
+                let chunk = Bx { x0: bx - m, y0: MIN_Y, z0: bz - m, x1: bx + 15 + m, y1: MIN_Y + HEIGHT - 1, z1: bz + 15 + m }
+                if piece.area.hits(chunk) { out.push(piece.dup()) }
             }
         }
     }
