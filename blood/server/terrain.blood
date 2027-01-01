@@ -636,9 +636,10 @@ fn nether_generator(assets: str, data: bloodmoon_data.Data, seed: worldgen.Seed,
         let surface = worldgen.Surface.load(dir, "nether", blocks, tree.names, own)?
         let carvers = worldgen.Carvers.load_in(realm, dir, blocks, tree, own)?
         let features = worldgen.Features.load_in(realm, dir, assets, tree, own)?
+        let structures = worldgen.Structures.load(dir, tree.names, features, own)?
         let ids = biome_ids(tree, biomes)?
         Generator {
-            router, surface, tree, carvers, features, structures: worldgen.Structures.none(own), biome_ids: ids,
+            router, surface, tree, carvers, features, structures, biome_ids: ids,
             kinds: state_kinds(data), rules: placing.Rules.new(data), joins: joining(data), nether: true,
         }
     } catch {

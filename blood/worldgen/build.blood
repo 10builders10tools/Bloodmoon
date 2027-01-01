@@ -9,7 +9,9 @@ const NETHERRACK_BY_DISTANCE: [f64; 14] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.
 const SIDE_OF_TURN: [u8; 4] = [2, 5, 3, 4]
 
 fn Features.build_piece(f: Features, mut d: Deco, templates: Vec<Template>, piece: Piece) {
-    if piece.kind >= P_SH_STRAIGHT {
+    if piece.kind >= NF_BRIDGE {
+        f.fortress_piece(mut d, piece)
+    } else if piece.kind >= P_SH_STRAIGHT {
         f.stronghold_piece(mut d, piece)
     } else if piece.kind == P_SHIPWRECK || piece.kind == P_IGLOO || piece.kind == P_PORTAL {
         f.template_piece(mut d, templates, piece)
@@ -49,6 +51,8 @@ fn Features.template_piece(f: Features, mut d: Deco, templates: Vec<Template>, p
             state = f.weathered(mut d, piece, cold, state)
             if p.in_tag(there, f.kept_tag) { continue }
             if p.is(there, "lava") && !p.has(state, FLAG_FULL_CUBE) { state = there }
+            // Only the Nether's portals are of blackstone.
+            if piece.placement == V_NETHER { state = f.blackened(state) }
         }
         // An igloo keeps dry.
         if piece.kind != P_IGLOO && p.fluid[there.to_u64()] == FLUID_WATER { state = p.with(state, "waterlogged", "true") }
@@ -108,6 +112,33 @@ fn Features.weathered(f: Features, mut d: Deco, piece: Piece, cold: bool, state:
     out
 }
 
+// Vanilla's `BlackstoneReplaceProcessor`.
+fn Features.blackened(f: Features, state: u16) -> u16 {
+    let p = f.palette
+    let name = p.names[p.block[state.to_u64()].to_u64()].replace("minecraft:", "")
+    let stone = if name == "cobblestone" || name == "mossy_cobblestone" { "blackstone" }
+        else if name == "stone" { "polished_blackstone" }
+        else if name == "stone_bricks" || name == "mossy_stone_bricks" { "polished_blackstone_bricks" }
+        else if name == "cobblestone_stairs" || name == "mossy_cobblestone_stairs" { "blackstone_stairs" }
+        else if name == "stone_stairs" { "polished_blackstone_stairs" }
+        else if name == "stone_brick_stairs" || name == "mossy_stone_brick_stairs" { "polished_blackstone_brick_stairs" }
+        else if name == "cobblestone_slab" || name == "mossy_cobblestone_slab" { "blackstone_slab" }
+        else if name == "smooth_stone_slab" || name == "stone_slab" { "polished_blackstone_slab" }
+        else if name == "stone_brick_slab" || name == "mossy_stone_brick_slab" { "polished_blackstone_brick_slab" }
+        else if name == "stone_brick_wall" || name == "mossy_stone_brick_wall" { "polished_blackstone_brick_wall" }
+        else if name == "cobblestone_wall" || name == "mossy_cobblestone_wall" { "blackstone_wall" }
+        else if name == "chiseled_stone_bricks" { "chiseled_polished_blackstone" }
+        else if name == "cracked_stone_bricks" { "cracked_polished_blackstone_bricks" }
+        else if name == "iron_bars" { "iron_chain" }
+        else { return state }
+    let out = p.state(stone) ?? state
+    for property in ["facing", "half", "type"] {
+        let value = p.value(state, property)
+        if value != "" { out = p.with(out, property, value) }
+    }
+    out
+}
+
 /// Vanilla's `withPropertiesOf`.
 fn Palette.like(p: Palette, name: str, old: u16) -> u16 {
     let state = p.parse(name)
@@ -122,7 +153,7 @@ fn Features.netherrack_here(f: Features, mut d: Deco, cold: bool, x: i32, y: i32
     if !d.inside_chunk(x, z) { return }
     let p = f.palette
     let there = d.area.get(p, x, y, z)
-    if p.is(there, "air") || p.is(there, "obsidian") || p.is(there, "lava") || p.in_tag(there, f.kept_tag) { return }
+    if p.is(there, "air") || p.is(there, "obsidian") || p.is(there, "lava") && !f.realm.nether || p.in_tag(there, f.kept_tag) { return }
     d.area.set(p, x, y, z, p.parse(if !cold && d.rand.float() < 0.07 { "magma_block" } else { "netherrack" }))
 }
 

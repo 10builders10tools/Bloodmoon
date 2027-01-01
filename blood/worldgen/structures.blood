@@ -16,10 +16,11 @@ const S_DESERT_PYRAMID: u64 = 6
 const S_JUNGLE_TEMPLE: u64 = 7
 const S_BURIED_TREASURE: u64 = 8
 const S_STRONGHOLD: u64 = 9
+const S_FORTRESS: u64 = 10
 
 // Vanilla's structure sets that are ported, with how many chunks a piece of one can reach.
-const SETS: [(str, i32); 8] = [("buried_treasures", 0), ("mineshafts", 8), ("shipwrecks", 2), ("ruined_portals", 2), ("igloos", 2),
-    ("desert_pyramids", 2), ("jungle_temples", 2), ("strongholds", 9)]
+const SETS: [(str, i32); 9] = [("buried_treasures", 0), ("mineshafts", 8), ("shipwrecks", 2), ("ruined_portals", 2), ("igloos", 2),
+    ("desert_pyramids", 2), ("jungle_temples", 2), ("strongholds", 9), ("nether_complexes", 8)]
 
 struct Choice {
     weight: i32
@@ -80,7 +81,7 @@ fn biome_tag(dir: str, names: Vec<str>, tag: str, mut out: Vec<bool>, depth: u64
     }
 }
 
-fn Structures.choice(dir: str, names: Vec<str>, name: str, weight: i32) -> Option<Choice> needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+fn Structures.choice(dir: str, names: Vec<str>, nether: bool, name: str, weight: i32) -> Option<Choice> needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
     let text = std.sys.Fs.read_text("$dir/structure/${name.replace("minecraft:", "")}.json")?
     let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
     let type_name = type_of(c)?
@@ -99,11 +100,12 @@ fn Structures.choice(dir: str, names: Vec<str>, name: str, weight: i32) -> Optio
     else if type_name == "jungle_temple" { S_JUNGLE_TEMPLE }
     else if type_name == "buried_treasure" { S_BURIED_TREASURE }
     else if type_name == "stronghold" { S_STRONGHOLD }
+    else if type_name == "fortress" { S_FORTRESS }
     else { return .None }
-    // The nether's portal has no place here.
-    for i in 0..setups.len() {
-        if setups[i].placement == V_NETHER { return .None }
-    }
+    // Only these are the Nether's, and it has no others.
+    let mine = kind == S_FORTRESS
+    for i in 0..setups.len() { mine = mine || setups[i].placement == V_NETHER }
+    if mine != nether { return .None }
     let biomes = Vec.filled<bool>(names.len(), false)
     biome_tag(dir, names, need(c, ["biomes"])?.as_str()?, mut biomes, 0)?
     .Some(Choice { weight, kind, biomes, setups })
@@ -120,7 +122,7 @@ pub fn Structures.load(dir: str, names: Vec<str>, f: Features, seed: Seed) -> St
         let list = need(c, ["structures"])?
         while list.next_elem()? is .Some(entry) {
             let weight = std.num.max(small(entry, "weight", 1000000)?, 0).to_u32().to_i32()
-            if Structures.choice(dir, names, need(entry, ["structure"])?.as_str()?, weight)? is .Some(found) { choices.push(move found) }
+            if Structures.choice(dir, names, f.realm.nether, need(entry, ["structure"])?.as_str()?, weight)? is .Some(found) { choices.push(move found) }
         }
         if choices.is_empty() { continue }
         let rings: Vec<(i32, i32)> = []
@@ -155,9 +157,6 @@ pub fn Structures.load(dir: str, names: Vec<str>, f: Features, seed: Seed) -> St
     }
     out
 }
-
-/// For a dimension without structures.
-pub fn Structures.none(seed: Seed) -> Structures { Structures { seed: Seed { value: seed.value, secret: seed.secret }, sets: [] } }
 
 // The random source of one decision about a chunk.
 @overflow(wrap)
@@ -267,6 +266,12 @@ fn Structures.stronghold_start(s: Structures, r: Router, tree: BiomeTree, at: u6
     []
 }
 
+fn Structures.fortress_start(s: Structures, r: Router, tree: BiomeTree, at: u64, choice: u64, x: i32, z: i32) -> Vec<Piece> {
+    if !s.allows(r, tree, at, choice, x * 16, 64, z * 16) { return [] }
+    let random = s.source("layout", x, z, s.sets[at].salt)
+    fortress(mut random, x * 16 + 2, z * 16 + 2)
+}
+
 // The chunks near this one where a set may start something.
 fn Structures.starts_near(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, z: i32) -> Vec<(i32, i32)> {
     let reach = s.sets[at].reach
@@ -310,6 +315,7 @@ fn Structures.start(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, 
             else if kind == S_IGLOO { s.igloo_start(r, tree, at, choice, x, z) }
             else if kind == S_BURIED_TREASURE { s.treasure_start(r, tree, at, choice, x, z) }
             else if kind == S_STRONGHOLD { s.stronghold_start(r, tree, at, choice, x, z) }
+            else if kind == S_FORTRESS { s.fortress_start(r, tree, at, choice, x, z) }
             else { s.temple_start(r, tree, at, choice, x, z) }
         if !pieces.is_empty() { return pieces }
         let _ = left.remove(n) catch { NotFound { .. } => return [] }
