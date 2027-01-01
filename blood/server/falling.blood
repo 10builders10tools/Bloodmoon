@@ -21,6 +21,8 @@ pub struct Falling {
     time: i32,
     /// How far it has come down, for what an anvil does to itself.
     fallen: f64,
+    /// A blast moved it since the players last heard.
+    pushed: bool,
     /// On disk as it is now.
     kept: bool,
     done: bool,
@@ -33,7 +35,7 @@ fn World.fall(mut w: World, at: (i32, i32, i32), state: u16) {
     w.ground.next += 1
     w.ground.falling.push(Falling {
         entity, state, x: at.0.to_f64() + 0.5, y: at.1.to_f64(), z: at.2.to_f64() + 0.5, vx: 0.0, vy: 0.0, vz: 0.0,
-        ground: false, time: 0, fallen: 0.0, kept: false, done: false, news: [],
+        ground: false, time: 0, fallen: 0.0, pushed: false, kept: false, done: false, news: [],
     })
 }
 

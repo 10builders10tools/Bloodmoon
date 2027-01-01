@@ -81,12 +81,12 @@ fn World.take_up(mut w: World, front: (i32, i32, i32)) -> Used {
 }
 
 /// A fire where one can burn, or a candle or campfire lit. `false` when nothing was lit.
-fn World.kindle(mut w: World, front: (i32, i32, i32)) -> bool {
+fn World.kindle(mut w: World, front: (i32, i32, i32), by_player: bool) -> bool {
     let state = w.at_state(front)
     let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
     let p = placing.Pos { x: front.0, y: front.1, z: front.2 }
     let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
-    if name == "tnt" { return w.ignite_tnt(front) }
+    if name == "tnt" { return w.ignite_tnt(front, by_player) }
     if state == 0 {
         if !w.pulse.light_fire(seen, p) { return false }
     } else if (name.ends_with("candle") || name.ends_with("campfire")) && property(w.data, state, "lit") == "false"
@@ -124,7 +124,7 @@ fn use_on_block(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), 
         use_up(mut c, mut w, hand)
     } else if name == "flint_and_steel" || name == "fire_charge" {
         // sneaking puts fire beside TNT instead of lighting it
-        let lit = if c.pose.sneaking { w.kindle(next) } else { w.kindle(clicked) || w.kindle(next) }
+        let lit = if c.pose.sneaking { w.kindle(next, true) } else { w.kindle(clicked, true) || w.kindle(next, true) }
         if !lit { return true }
         let flint = name == "flint_and_steel"
         w.sound(if flint { "item.flintandsteel.use" } else { "item.firecharge.use" }, next.0.to_f64() + 0.5, next.1.to_f64() + 0.5, next.2.to_f64() + 0.5)
@@ -138,7 +138,7 @@ fn use_on_block(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), 
 
 /// Flint and steel in a dispenser.
 fn World.ignite(mut w: World, front: (i32, i32, i32), item: inventory.Stack) -> Used {
-    if !w.kindle(front) { return .Failed }
+    if !w.kindle(front, false) { return .Failed }
     let max = w.data.items[item.item].max_damage.to_u64()
     let level = w.survival.level(item, "unbreaking")
     if max == 0 || (level > 0 && w.ground.chance() < level.to_f64() / (level + 1).to_f64()) { return .Now { stack: item.dup() } }
