@@ -280,7 +280,7 @@ fn World.tick_arrows(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey>)
     let left: Vec<Arrow> = []
     for one in move std.mem.replace(mut w.herd.arrows, []) {
         let here = (chunk_of(one.x), chunk_of(one.z))
-        if near_any(here, centers) { w.tick_arrow(mut one, players) }
+        if w.active(here, centers) { w.tick_arrow(mut one, players) }
         let there = (chunk_of(one.x), chunk_of(one.z))
         // both lands change for the disk, so one save has it in one of them
         if one.done || there.0 != here.0 || there.1 != here.1 { w.touch(here) }

@@ -455,8 +455,7 @@ pub fn tick_carts(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64
     for i in 0..w.ground.carts.len() {
         if w.ground.carts[i].done { continue }
         let here = w.ground.carts[i].chunk()
-        let active = false
-        for c in near_to { active = active || near(here, c) }
+        let active = w.active(here, near_to)
         if !active { continue }
         let one = std.mem.replace(mut w.ground.carts[i], Cart.gone())
         let was = (one.x, one.y, one.z)

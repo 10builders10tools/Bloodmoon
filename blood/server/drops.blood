@@ -448,8 +448,7 @@ pub fn World.tick_items(mut w: World, centers: Vec<(i64, i64)>) {
     let due: Vec<u64> = []
     for i in 0..w.ground.items.len() {
         let here = chunk_at(w.ground.items[i].x.floor().to_i32(), w.ground.items[i].z.floor().to_i32())
-        let active = false
-        for c in centers { active = active || near(here, c) }
+        let active = w.active(here, centers)
         if !active { continue }
         let one = std.mem.replace(mut w.ground.items[i], Item {
             entity: 0, stack: inventory.Stack.empty(), x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0,

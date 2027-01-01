@@ -107,8 +107,7 @@ pub fn tick_tnt(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64, 
         if w.ground.tnt[i].done { continue }
         let one = std.mem.replace(mut w.ground.tnt[i], Tnt { entity: 0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, ground: false, fuse: 0, kept: true, done: true, pushed: false, by_player: false, news: [] })
         let here = chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32())
-        let active = false
-        for c in near_to { active = active || near(here, c) }
+        let active = w.active(here, near_to)
         if !active {
             w.ground.tnt[i] = move one
             continue

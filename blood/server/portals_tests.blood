@@ -142,3 +142,17 @@ test "a chest cart takes its items through" {
         assert w.boxes.items.is_empty()
     }
 }
+
+test "land where something arrived ticks for fifteen seconds with nobody there" {
+    provide { std.sys.Host } {
+        let w = meadow()?
+        w.ticket(8.0, 8.0)
+        assert w.active((1, 1), []) && !w.active((2, 0), [])
+        w.pulse.time += 299
+        w.hold_tickets()
+        assert w.held.len() == 1 && w.active((0, 0), [])
+        w.pulse.time += 1
+        w.hold_tickets()
+        assert w.held.is_empty() && !w.active((0, 0), [])
+    }
+}

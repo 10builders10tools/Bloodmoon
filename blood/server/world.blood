@@ -55,6 +55,8 @@ pub struct World {
     entering: Map<u64, u64>,
     /// Chunks a crossing waits for.
     held: Vec<(i64, i64)>,
+    /// Chunk of an arrival and the tick its ticket runs out.
+    tickets: Vec<((i64, i64), u64)>,
     // The only copy of the blocks is in here.
     light: solar.Solar,
     kinds: Vec<u8>,
@@ -169,7 +171,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     }
     let noises = Noises.new(data, sound_ids)
     World {
-        dim: OVERWORLD, portal_block, obsidian, fire_block, portals: Map.new(), portals_changed: false, cooling: Map.new(), entering: Map.new(), held: [], path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
+        dim: OVERWORLD, portal_block, obsidian, fire_block, portals: Map.new(), portals_changed: false, cooling: Map.new(), entering: Map.new(), held: [], tickets: [], path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
         dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
     }
 }

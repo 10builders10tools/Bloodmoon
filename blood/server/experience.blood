@@ -170,7 +170,7 @@ pub fn World.tick_orbs(mut w: World, players: Vec<Drawn>) {
     for one in move old {
         let orb = one
         let here = chunk_at(orb.x.floor().to_i32(), orb.z.floor().to_i32())
-        let active = false
+        let active = w.ticketed(here)
         for p in players { active = active || near(here, (chunk_of(p.x), chunk_of(p.z))) }
         if active {
             let landed = orb.ground

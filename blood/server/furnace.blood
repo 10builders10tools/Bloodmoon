@@ -219,8 +219,7 @@ fn World.tick_furnaces(mut w: World, centers: Vec<(i64, i64)>) {
             continue
         }
         let here = chunk_at(f.at.0, f.at.2)
-        let active = false
-        for c in centers { active = active || near(here, c) }
+        let active = w.active(here, centers)
         if !active { continue }
         let changed = w.tick_furnace(mut f)
         w.furnaces.list[i] = f
