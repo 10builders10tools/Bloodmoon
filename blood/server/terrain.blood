@@ -388,6 +388,11 @@ fn held_entities(at: (i64, i64), known: Known, blocks: Vec<u16>) -> Vec<marrow.T
                     let w = writes[i]
                     if w.holds == 0 || chunk_at(w.x, w.z) != at { continue }
                     let cell = write_cell(w)
+                    // Someone who lives there stands there whatever grew around.
+                    if w.holds >= worldgen.HOLDS_VILLAGER {
+                        if held_entity(w) is .Some(tag) { out.push(tag) }
+                        continue
+                    }
                     if blocks[cell] != w.state || !taken.insert(cell) { continue }
                     if held_entity(w) is .Some(tag) { out.push(tag) }
                 }

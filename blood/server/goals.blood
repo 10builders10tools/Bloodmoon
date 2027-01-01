@@ -178,7 +178,13 @@ pub fn Brain.new(kind: Kind) -> Brain {
             Rule { priority: 7, flags: MOVE_FLAG | LOOK_FLAG, goal: .Breed }, Rule { priority: 8, flags: MOVE_FLAG, goal: .Stroll },
             Rule { priority: 10, flags: LOOK_FLAG, goal: .LookAtPlayer }, Rule { priority: 10, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
         ]
-    } else if kind == .Zombie {
+    } else if kind == .Villager {
+        [
+            Rule { priority: 0, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 1, flags: MOVE_FLAG, goal: .Panic },
+            Rule { priority: 6, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 7, flags: LOOK_FLAG, goal: .LookAtPlayer },
+            Rule { priority: 8, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
+        ]
+    } else if kind == .Zombie || kind == .ZombieVillager {
         [
             Rule { priority: 3, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 7, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 8, flags: LOOK_FLAG, goal: .LookAtPlayer },
             Rule { priority: 8, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
@@ -250,7 +256,7 @@ fn Brain.look_at(mut b: Brain, x: f64, y: f64, z: f64) {
     b.look_ticks = LOOK_TICKS
 }
 
-fn follow_range(kind: Kind) -> f32 { if kind == .Zombie { 35.0 } else if kind == .Enderman { 64.0 } else { 16.0 } }
+fn follow_range(kind: Kind) -> f32 { if kind == .Zombie || kind == .ZombieVillager { 35.0 } else if kind == .Enderman { 64.0 } else { 16.0 } }
 
 fn range_of(kind: Kind) -> f64 { if kind == .Rabbit { 10.0 } else if kind == .Wolf { 8.0 } else if kind.monster() { 8.0 } else { 6.0 } }
 
@@ -343,7 +349,7 @@ const SEEN_MEMORY: i32 = 30
 const HURT_MEMORY: i32 = 150
 
 /// How fast each animal flees and follows food, and how near it comes.
-fn panic_pace(kind: Kind) -> f64 { if kind == .Rabbit { 2.2 } else if kind == .Wolf { 1.5 } else if kind == .Cow { 2.0 } else if kind == .Chicken { 1.4 } else { 1.25 } }
+fn panic_pace(kind: Kind) -> f64 { if kind == .Rabbit { 2.2 } else if kind == .Wolf { 1.5 } else if kind == .Cow { 2.0 } else if kind == .Chicken { 1.4 } else if kind == .Villager { 0.75 } else { 1.25 } }
 
 fn tempt_pace(kind: Kind) -> f64 { if kind == .Pig { 1.2 } else if kind == .Cow { 1.25 } else if kind == .Sheep { 1.1 } else { 1.0 } }
 
@@ -374,7 +380,7 @@ fn World.bitten(mut w: World, mob: i64, victim: i64) {
 }
 
 fn tempt_bit(kind: Kind) -> u8 {
-    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0, .Squid => 0, .Cod => 0, .Salmon => 0, .Rabbit => 16, .Wolf => 0, .CaveSpider => 0 }
+    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0, .Squid => 0, .Cod => 0, .Salmon => 0, .Rabbit => 16, .Wolf => 0, .CaveSpider => 0, .Villager => 0, .ZombieVillager => 0 }
 }
 
 /// The nearest player in range holding what draws this mob.
@@ -715,7 +721,7 @@ fn World.start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
         .Stroll => {
             let to = m.brain.goal
             m.brain.path.clear()
-            let _ = w.walk_to(mut m, to, if m.kind.spider() { 0.8 } else if m.kind == .Rabbit { 0.6 } else { 1.0 })
+            let _ = w.walk_to(mut m, to, if m.kind.spider() { 0.8 } else if m.kind == .Rabbit { 0.6 } else if m.kind == .Villager { 0.5 } else { 1.0 })
         }
         .LookAtPlayer => m.brain.look_time = (40 + w.herd.below(40).to_i64().to_i32() + 1) / 2,
         .LookAround => {

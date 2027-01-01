@@ -1,0 +1,35 @@
+namespace server
+
+fn edited(w: World) -> bool { if w.columns.get_view(chunk_key((0, 0))) is .Some(c) { c.edited } else { false } }
+
+fn only_mob(mut w: World) -> Mob fails { Bad } {
+    let ids: Vec<i64> = []
+    for id in w.herd.mobs.keys_view() { ids.push(id) }
+    if ids.len() != 1 { fail Bad { why: "${ids.len()} mobs" } }
+    let .Some(m) = w.herd.mobs.remove(ids[0]) else { fail Bad { why: "gone" } }
+    m
+}
+
+test "a village's mark becomes a villager once, and its chunk is saved with it" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let mark = worldgen.Write { x: 3, y: 0, z: 4, state: 0, flows: false, holds: worldgen.HOLDS_NITWIT }
+        let .Some(tag) = resident_tag(mark) else { fail Bad { why: "no tag" } }
+        let .Compound(fields) = tag else { fail Bad { why: "no compound" } }
+        assert !edited(w)
+        assert w.fill_resident((0, 0), fields)
+        assert edited(w)
+        let m = only_mob(mut w)?
+        assert m.kind == .Villager && m.folk.job == 11 && m.folk.persistent && m.stays()
+        // saved and back
+        m.folk.level = 3
+        m.folk.xp = 80
+        m.folk.home = 6
+        let .Compound(saved) = m.tag(w.names) else { fail Bad { why: "no tag" } }
+        w.fill_mob((0, 0), saved)
+        let back = only_mob(mut w)?
+        assert back.folk.job == 11 && back.folk.level == 3 && back.folk.xp == 80 && back.folk.home == 6 && back.folk.persistent
+        // anything else is left to the other block entities
+        assert !w.fill_resident((0, 0), [])
+    }
+}

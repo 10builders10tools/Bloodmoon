@@ -275,7 +275,7 @@ fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
     for tag in tags {
         let .Compound(fields) = tag else { continue }
         // a mineshaft's chest is a cart
-        if w.fill_cart(at, fields) { continue }
+        if w.fill_cart(at, fields) || w.fill_resident(at, fields) { continue }
         let x = marrow.int_field(fields, "x") ?? 0
         let y = marrow.int_field(fields, "y") ?? 0
         let z = marrow.int_field(fields, "z") ?? 0

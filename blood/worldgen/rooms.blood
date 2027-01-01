@@ -32,6 +32,11 @@ pub const HOLDS_VILLAGER: u8 = 200
 pub const HOLDS_ZOMBIE_VILLAGER: u8 = 201
 pub const HOLDS_GOLEM: u8 = 202
 pub const HOLDS_CAT: u8 = 203
+pub const HOLDS_VILLAGER_BABY: u8 = 204
+pub const HOLDS_NITWIT: u8 = 205
+pub const HOLDS_ZOMBIE_NITWIT: u8 = 206
+pub const HOLDS_CLERIC: u8 = 207
+pub const HOLDS_ZOMBIE_CLERIC: u8 = 208
 
 /// The loot table of each `holds` from `HOLDS_SHIP_MAP` on.
 pub const HELD_TABLES: [str; 34] = ["chests/shipwreck_map", "chests/shipwreck_treasure", "chests/shipwreck_supply",
