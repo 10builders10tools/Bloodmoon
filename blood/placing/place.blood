@@ -214,6 +214,16 @@ fn Run.can_place<W: Blocks>(run: Run<W>, c: Context, t: Target, block: u64) -> b
     }
 }
 
+/// The crafter's `orientation`, which counts from its `north_up` default in steps of two states:
+/// down and up with each way, then west, east, north and south with the top up.
+fn orientation(default: u16, front: u8, look: u8) -> u16 {
+    let ways: [u16; 4] = [1, 2, 3, 0]
+    let sides: [u16; 4] = [10, 11, 8, 9]
+    let top = if front == DOWN { opposite(look) } else { look }
+    let index = if front == DOWN { ways[(top - NORTH).to_u64()] } else if front == UP { 4 + ways[(top - NORTH).to_u64()] } else { sides[(front - NORTH).to_u64()] }
+    default + 2 * index - 20
+}
+
 /// The floor direction the player looks at: south at yaw 0.
 pub fn horizontal_facing(yaw: f32) -> u8 {
     let quarter = std.f32.floor(yaw / 90.0 + 0.5).to_i64() & 3
@@ -386,6 +396,8 @@ fn Run.placement_state<W: Blocks>(run: Run<W>, c: Context, t: Target, block: u64
         .LookAway => rules.face_to(state, opposite(nearest(c.yaw, c.pitch))),
         .Command => rules.face_to(state, opposite(order[0])),
         .Observer => rules.face_to(state, order[0]),
+        // the front faces the player, and the top the way they look when the front points up or down
+        .Crafter => orientation(info.default_state, opposite(order[0]), look),
         .Rod => rules.face_to(state, opposite(dir)),
         .Cluster => rules.face_to(state, opposite(dir)),
         .EndRod => {

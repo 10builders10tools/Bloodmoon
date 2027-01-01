@@ -27,6 +27,8 @@ pub struct Tnt {
     done: bool,
     /// A blast moved it since the players last heard.
     pushed: bool,
+    /// A player lit it, so the ores it breaks give experience.
+    by_player: bool,
     /// What the players who already see it have to hear.
     news: Vec<std.bytes.Bytes>,
 }
@@ -34,7 +36,7 @@ pub struct Tnt {
 fn World.add_tnt(mut w: World, x: f64, y: f64, z: f64, speed: (f64, f64, f64), fuse: i32) {
     let entity = w.ground.next
     w.ground.next += 1
-    w.ground.tnt.push(Tnt { entity, x, y, z, vx: speed.0, vy: speed.1, vz: speed.2, ground: false, fuse, kept: false, done: false, pushed: false, news: [] })
+    w.ground.tnt.push(Tnt { entity, x, y, z, vx: speed.0, vy: speed.1, vz: speed.2, ground: false, fuse, kept: false, done: false, pushed: false, by_player: false, news: [] })
 }
 
 /// A primed TNT in the cell `at`, with vanilla's hop to a random side.
@@ -45,14 +47,21 @@ fn World.prime(mut w: World, at: (i32, i32, i32), fuse: i32) {
     w.sound("entity.tnt.primed", x, y, z)
 }
 
+/// What was primed from `first` on is a player's.
+fn World.claim_tnt(mut w: World, first: u64) {
+    for i in first..w.ground.tnt.len() { w.ground.tnt[i].by_player = true }
+}
+
 /// The fuse of one that another explosion set off.
 fn World.short_fuse(mut w: World) -> i32 { (w.ground.chance() * (TNT_FUSE / 4).to_i64().to_f64()).to_i64().to_i32() + TNT_FUSE / 8 }
 
 /// Lights the TNT block at `at`, if it is one.
-fn World.ignite_tnt(mut w: World, at: (i32, i32, i32)) -> bool {
+fn World.ignite_tnt(mut w: World, at: (i32, i32, i32), by_player: bool) -> bool {
     let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
     if !w.pulse.ignite_tnt(seen, placing.Pos { x: at.0, y: at.1, z: at.2 }) { return false }
+    let first = w.ground.tnt.len()
     w.settle()
+    if by_player { w.claim_tnt(first) }
     true
 }
 
@@ -96,7 +105,7 @@ pub fn tick_tnt(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64, 
     let count = w.ground.tnt.len()
     for i in 0..count {
         if w.ground.tnt[i].done { continue }
-        let one = std.mem.replace(mut w.ground.tnt[i], Tnt { entity: 0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, ground: false, fuse: 0, kept: true, done: true, pushed: false, news: [] })
+        let one = std.mem.replace(mut w.ground.tnt[i], Tnt { entity: 0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, ground: false, fuse: 0, kept: true, done: true, pushed: false, by_player: false, news: [] })
         let here = chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32())
         let active = false
         for c in near_to { active = active || near(here, c) }
@@ -110,7 +119,7 @@ pub fn tick_tnt(mut clients: Map<i32, Client>, mut w: World, near_to: Vec<(i64, 
         one.fuse -= 1
         if one.fuse <= 0 {
             w.touch(chunk_at(one.x.floor().to_i32(), one.z.floor().to_i32()))
-            let blast = Blast { mob: -1, name: "", x: one.x, y: one.y + TNT_SIZE * 0.0625, z: one.z, radius: TNT_RADIUS, decay: false }
+            let blast = Blast { mob: -1, name: "", x: one.x, y: one.y + TNT_SIZE * 0.0625, z: one.z, radius: TNT_RADIUS, decay: false, by_player: one.by_player }
             w.ground.tnt[i] = move one
             w.ground.tnt[i].done = true
             detonate(mut clients, mut w, blast)
@@ -163,6 +172,8 @@ fn World.tnt_tag(w: World, one: Tnt) -> marrow.Tag {
     let speed: Vec<marrow.Tag> = [.Double(one.vx), .Double(one.vy), .Double(one.vz)]
     let fields: Vec<marrow.Field> = [
         field("id", .Str("${NAMESPACE}tnt")), field("Pos", .List(place)), field("Motion", .List(speed)), field("fuse", .Short(one.fuse.to_i16())),
+        // vanilla saves who, only whether a player matters here
+        field("by_player", .Byte(if one.by_player { 1 } else { 0 })),
     ]
     .Compound(fields)
 }
@@ -176,5 +187,8 @@ fn World.fill_tnt(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> bo
     w.add_tnt(place.0, place.1, place.2, speed, small_field(fields, "fuse"))
     let last = w.ground.tnt.len() - 1
     w.ground.tnt[last].kept = true
+    for f in fields {
+        if f.name == "by_player" && f.tag is .Byte(n) { w.ground.tnt[last].by_player = n != 0 }
+    }
     true
 }

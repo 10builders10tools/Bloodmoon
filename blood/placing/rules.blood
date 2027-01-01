@@ -161,7 +161,7 @@ const X_FULL_DOWN: u8 = 4
 @derive(Copy, Eq)
 pub enum Kind {
     Default, Pillar, Slab, Stairs, Door, Trapdoor, Gate, Fence, Pane, Wall, Torch, WallTorch, Ladder, Vine,
-    Sign, Banner, Skull, Bed, Chest, FaceAway, FaceWith, Anvil, LookAway, Observer, Rod, EndRod, Cluster,
+    Sign, Banner, Skull, Bed, Chest, FaceAway, FaceWith, Anvil, LookAway, Observer, Crafter, Rod, EndRod, Cluster,
     Hopper, Command, Lantern, Mounted, Grindstone, Rail, Wire, Diode, Hook, Carpet, Plate, Leaves, Candle, Pickle,
     Snow, Segmented, TurtleEgg, Plant, TallPlant, Mushroom, CactusFlower, Cane, Cactus, Farmland, Path,
     Snowy, CoralFan, WallCoralFan, Campfire,
@@ -229,6 +229,7 @@ priv fn kind_of_name(name: str, tags: u64) -> Kind {
         "barrel" | "piston" | "sticky_piston" | "dropper" | "dispenser" => .LookAway,
         "command_block" | "chain_command_block" | "repeating_command_block" => .Command,
         "observer" => .Observer,
+        "crafter" => .Crafter,
         "end_rod" => .EndRod,
         "amethyst_cluster" | "large_amethyst_bud" | "medium_amethyst_bud" | "small_amethyst_bud" => .Cluster,
         "hopper" => .Hopper,

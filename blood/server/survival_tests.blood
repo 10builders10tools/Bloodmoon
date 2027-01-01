@@ -1072,7 +1072,7 @@ test "what a blast keeps about its surroundings changes nothing of what a box se
         for y in 0i32..3 { put(mut w, (5, y, 3), state_of(w, "stone", [])) }
         put(mut w, (3, 0, 5), state_of(w, "stone_slab", []))
         put(mut w, (2, 0, 2), state_of(w, "oak_fence", []))
-        let blast = Blast { mob: -1, name: "", x: 3.4, y: 0.06125, z: 3.6, radius: 4.0, decay: false }
+        let blast = Blast { mob: -1, name: "", x: 3.4, y: 0.06125, z: 3.6, radius: 4.0, decay: false, by_player: false }
         let around = w.look_around(blast)
         let shadowed = 0u64
         for i in 0..400u64 {
@@ -1132,7 +1132,13 @@ test "a piston pushes mobs, items and TNT before the block it moves" {
         w.drop(item(w, "diamond", 1), (5.13, 1.0, 3.5), (0.0, 0.0, 0.0), 100)
         w.add_tnt(5.5, 1.0, 3.5, (0.0, 0.0, 0.0), 80)
         power_from_west(mut w)
-        pass_ticks(mut w, 4)
+        // the push is told to the client, not cleared with the old news
+        let told = false
+        for _ in 0..4 {
+            pass_ticks(mut w, 1)
+            told = told || !w.ground.tnt[0].news.is_empty()
+        }
+        assert told
         assert name_of(w, (5, 1, 3)) == "stone"
         let .Some(m) = w.herd.mobs.remove(pig) else { assert false
             return }
@@ -1247,5 +1253,42 @@ test "a crafter is filled evenly and not through a switched off slot" {
         assert grid[0].count == 2 && grid[1].is_empty() && grid[2].count == 2 && grid[3].count == 1 && grid[8].count == 1
         let seen = Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }
         assert container_signal(seen, (3, 1, 3)) == 9
+    }
+}
+
+test "a blast pushes arrows and falling blocks and wears orbs down" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        w.add_orb((4.5, 0.0, 3.5), (0.0, 0.0, 0.0), 1, 1)
+        w.add_orb((11.0, 0.0, 3.5), (0.0, 0.0, 0.0), 1, 1)
+        w.fall((6, 3, 3), state_of(w, "sand", []))
+        w.blasts.push(Blast { mob: -1, name: "", x: 3.5, y: 0.0, z: 3.5, radius: 4.0, decay: false, by_player: false })
+        let nobody: Map<i32, Client> = Map.new()
+        explosions(mut nobody, mut w)
+        // the near one is gone, the far one only worn down
+        assert w.ground.orbs.len() == 1 && w.ground.orbs[0].x == 11.0
+        assert w.ground.orbs[0].health < 5 && w.ground.orbs[0].vx > 0.0
+        assert w.ground.falling.len() == 1 && w.ground.falling[0].vx > 0.0
+    }
+}
+
+test "a player's TNT gets experience out of ores, and unstable TNT lights when broken" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        put(mut w, (3, 1, 3), state_of(w, "diamond_ore", []))
+        w.blasts.push(Blast { mob: -1, name: "", x: 3.5, y: 2.5, z: 3.5, radius: 4.0, decay: false, by_player: false })
+        let nobody: Map<i32, Client> = Map.new()
+        explosions(mut nobody, mut w)
+        assert w.ground.orbs.is_empty()
+        put(mut w, (3, 1, 3), state_of(w, "diamond_ore", []))
+        w.blasts.push(Blast { mob: -1, name: "", x: 3.5, y: 2.5, z: 3.5, radius: 4.0, decay: false, by_player: true })
+        explosions(mut nobody, mut w)
+        assert !w.ground.orbs.is_empty()
+        let c = survivor()
+        let before = w.ground.items.len()
+        put(mut w, (7, 1, 7), state_of(w, "tnt", [("unstable", "true")]))
+        destroy(mut c, mut w, (7, 1, 7))
+        assert w.ground.tnt.len() >= 1 && w.ground.tnt[w.ground.tnt.len() - 1].by_player
+        assert w.ground.items.len() == before
     }
 }
