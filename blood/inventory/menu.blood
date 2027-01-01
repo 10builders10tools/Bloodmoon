@@ -23,7 +23,7 @@ pub fn Mode.from_wire(n: u64) -> Option<Mode> {
 }
 
 @derive(Copy, Eq)
-pub enum Kind { Player, Crafting, Chest, Furnace, Brewing, Enchant, Anvil, Grindstone, Merchant }
+pub enum Kind { Player, Crafting, Chest, Furnace, Brewing, Enchant, Anvil, Grindstone, Merchant, Lectern }
 
 @derive(Copy, Eq)
 pub enum SlotKind { Box, Normal, Armor { equip: Equip }, Fuel, Output, Result, Disabled, Single, Lapis, Worn, Bottle, Reagent, BrewFuel }
@@ -256,6 +256,13 @@ pub fn Menu.choose(mut m: Menu, deal: u64, rules: Rules) {
         }
     }
     m.refresh(rules)
+}
+
+/// The one slot of a lectern's book, which no click moves.
+pub fn Menu.lectern() -> Menu {
+    let m = blank(.Lectern, 1)
+    m.add(PLAYER_SIZE, .Disabled)
+    m
 }
 
 /// Everything a click needs to read.
@@ -534,6 +541,7 @@ fn Menu.quick_move(mut m: Menu, i: u64, rules: Rules) -> Stack {
         .Enchant => m.enchant_move(i, mut rest, rules),
         .Anvil | .Grindstone => m.station_move(i, mut rest, rules),
         .Merchant => m.merchant_move(i, mut rest, rules),
+        .Lectern => false,
     }
     if !moved { return Stack.empty() }
     if !m.finish_move(i, rest, prev.count, rules) { return Stack.empty() }
@@ -622,6 +630,7 @@ fn Menu.player_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool 
 
 /// Applies one container click from a client. Invalid input does nothing.
 pub fn Menu.click(mut m: Menu, mode: Mode, button: i64, slot: i64, rules: Rules) {
+    if m.kind == Kind.Lectern { return }
     let len = m.slots.len().to_i64()
     if slot >= len { return }
     // `len` means "no slot".

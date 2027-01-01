@@ -323,6 +323,7 @@ fn World.new_seed(mut w: World) -> i32 {
 /// A button of the enchanting table.
 pub fn press_button(mut c: Conn, mut w: World, button: i32) {
     let top = c.bag.top()
+    if c.bag.menus[top].kind == inventory.Kind.Lectern { return w.turn_page(mut c, button) }
     if button < 0 || button > 2 || c.bag.menus[top].kind != inventory.Kind.Enchant { return }
     let s = c.bag.menus[top].stacks[ITEM_SLOT].dup()
     let lapis = c.bag.menus[top].stacks[LAPIS_SLOT].count

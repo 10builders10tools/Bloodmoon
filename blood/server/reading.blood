@@ -1,0 +1,134 @@
+/// The lectern and the bell, as a player uses them.
+namespace server
+
+const LECTERN_TAKE: i32 = 3
+const LECTERN_JUMP: i32 = 100
+const BELL_RING_EVENT: u8 = 1
+/// Where on a bell's side a click still counts as ringing it.
+const BELL_TOP: f32 = 0.8124
+
+/// The pages of a book, from the component as the protocol writes it.
+fn page_count(book: inventory.Stack) -> u64 {
+    for c in book.patch {
+        if c.removed || (c.name != "minecraft:writable_book_content" && c.name != "minecraft:written_book_content") { continue }
+        let r = std.bytes.Reader.new(c.data.view_of())
+        if c.name == "minecraft:written_book_content" {
+            // title with its filtered form, author, generation
+            let _ = vascular.get_str(mut r, 32767) catch { _ => return 0 }
+            if vascular.get_bool(mut r) catch { _ => return 0 } { let _ = vascular.get_str(mut r, 32767) catch { _ => return 0 } }
+            let _ = vascular.get_str(mut r, 32767) catch { _ => return 0 }
+            let _ = read_varint(mut r) catch { _ => return 0 }
+        }
+        return read_varint(mut r) catch { _ => 0u64 }
+    }
+    0
+}
+
+/// The lectern's state with or without a book on it; `has_book` has two values of `powered` each.
+fn World.with_book(w: World, state: u16, on: bool) -> u16 {
+    let has = property(w.data, state, "has_book") == "true"
+    if has == on { state } else if on { state - 2 } else { state + 2 }
+}
+
+fn World.book_at(w: World, at: (i32, i32, i32)) -> inventory.Stack {
+    if w.boxes.items.get_view(box_key(at)) is .Some(stacks) { return stacks[0].dup() }
+    inventory.Stack.empty()
+}
+
+fn page_packet(window: i32, page: u16) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let data = vascular.ContainerData { window, property: 0, value: page.to_i64().to_i16() }
+    data.encode_out_play_container_set_data(mut body)
+    body
+}
+
+/// A book in the hand goes on an empty lectern; a full one opens. `false` for anything else.
+fn World.use_lectern(mut w: World, mut c: Conn, at: (i32, i32, i32), hand: i32) -> bool {
+    if w.opens(at) != .Lectern { return false }
+    let state = w.block(at.0, at.1, at.2) ?? 0
+    let key = box_key(at)
+    if w.book_at(at).is_empty() {
+        let held = c.bag.held(hand)
+        if held.is_empty() { return false }
+        let name = w.item_name(held.item)
+        if name != "writable_book" && name != "written_book" { return false }
+        let one = held.dup()
+        one.count = 1
+        w.put_state(at, w.with_book(state, true))
+        w.boxes.items.insert(key, [move one])
+        let _ = w.boxes.off.remove(key)
+        // creative keeps the one in the hand
+        use_up(mut c, mut w, hand)
+        w.sound("item.book.put", at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5)
+        let _ = w.boxes.changed.insert(key)
+        w.contents_changed([at])
+        return true
+    }
+    close_window(mut c, mut w, false)
+    let open = c.bag.open(inventory.Menu.lectern(), w.items.screens.lookup("lectern") ?? 0, "container.lectern", [at], w.items)
+    c.window_at = at
+    send(mut c, open)
+    send(mut c, page_packet(c.bag.window, w.boxes.off.lookup(key) ?? 0))
+    w.watch([at], true)
+    true
+}
+
+/// The buttons under an open book: back, on, take it, or jump to a page.
+// shortcut: a page turn gives no redstone pulse, add it to Pulse when something needs one.
+fn World.turn_page(mut w: World, mut c: Conn, button: i32) {
+    let at = c.window_at
+    if w.opens(at) != .Lectern { return }
+    let key = box_key(at)
+    let book = w.book_at(at)
+    if book.is_empty() { return }
+    if button == LECTERN_TAKE {
+        if c.vitals.mode != .Survival && c.vitals.mode != .Creative { return }
+        let _ = w.boxes.items.remove(key)
+        let _ = w.boxes.off.remove(key)
+        let _ = w.boxes.changed.insert(key)
+        w.put_state(at, w.with_book(w.block(at.0, at.1, at.2) ?? 0, false))
+        close_window(mut c, mut w, true)
+        let rest = book.dup()
+        c.bag.menus[c.bag.top()].give(mut rest, w.items.menus)
+        if !rest.is_empty() { w.drop(rest.dup(), (c.pose.x, c.pose.y + 1.0, c.pose.z), (0.0, 0.1, 0.0), PICKUP_DELAY) }
+        w.contents_changed([at])
+        return
+    }
+    let page = (w.boxes.off.lookup(key) ?? 0).to_i64().to_i32()
+    let last = std.num.max(page_count(book).to_i64().to_i32() - 1, 0)
+    let to = if button == 1 { page - 1 } else if button == 2 { page + 1 } else if button >= LECTERN_JUMP { button - LECTERN_JUMP } else { return }
+    let to = std.num.clamp(to, 0, std.num.min(last, 32767)).to_i64().to_u64().to_u16()
+    if to.to_i64().to_i32() == page { return }
+    let _ = w.boxes.off.remove(key)
+    w.boxes.off.insert(key, to)
+    let _ = w.boxes.changed.insert(key)
+    send(mut c, page_packet(c.bag.window, to))
+    w.sound("item.book.page_turn", at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5)
+    w.contents_changed([at])
+}
+
+/// Vanilla's comparator reading of a lectern with a book.
+fn lectern_signal(book: inventory.Stack, page: u16) -> u8 {
+    let pages = page_count(book)
+    let read = if pages > 1 { page.to_i64().to_u64() * 14 / (pages - 1) } else { 14 }
+    (std.num.min(read, 14) + 1).to_u8()
+}
+
+/// Vanilla's `isProperHit`, then the ring and its swing.
+// shortcut: redstone does not ring a bell, add it to Pulse.
+fn World.use_bell(mut w: World, at: (i32, i32, i32), face: i32, cursor_y: f32) -> bool {
+    let .Some(state) = w.block(at.0, at.1, at.2) else { return false }
+    let block = w.data.states[state.to_u64()].block
+    if w.data.blocks[block.to_u64()].name != "bell" || face < 2 || cursor_y > BELL_TOP { return false }
+    let facing = property(w.data, state, "facing")
+    let along = (facing == "north" || facing == "south") == (face < 4)
+    let attachment = property(w.data, state, "attachment")
+    let hit = if attachment == "floor" { along } else if attachment == "ceiling" { true } else { !along }
+    if !hit { return false }
+    let event = vascular.BlockEvent { position: pack_position(at.0, at.1, at.2), action: BELL_RING_EVENT, parameter: face.to_i64().to_u64().to_u8(), block: block.to_i32() }
+    let body = std.bytes.Bytes.new()
+    event.encode_out_play_block_event(mut body)
+    w.news.push(News { at: chunk_at(at.0, at.2), body, edge: false, except: -1 })
+    w.sound("block.bell.use", at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5)
+    true
+}

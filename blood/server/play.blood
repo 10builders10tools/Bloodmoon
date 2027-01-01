@@ -219,7 +219,7 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
     let item = c.bag.held(hand).item
     // Sneaking with something in a hand places it instead of using the block.
     let busy = c.pose.sneaking && !(c.bag.held(0).is_empty() && c.bag.held(1).is_empty())
-    if !busy && (use_bed(mut c, mut w, clicked) || open_block(mut c, mut w, clicked) || use_block(c, mut w, clicked)) {
+    if !busy && (use_bed(mut c, mut w, clicked) || w.use_lectern(mut c, clicked, hand) || w.use_bell(clicked, face, cursor[1]) || open_block(mut c, mut w, clicked) || use_block(c, mut w, clicked)) {
         c.swung = .Some(hand)
         return
     }

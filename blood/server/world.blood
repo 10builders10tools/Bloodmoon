@@ -184,6 +184,7 @@ pub fn World.set(mut w: World, changes: Vec<solar.Change>) {
                 if packed { w.drop_shulker(at, old, stacks) } else { w.spill(at, stacks) }
             }
             w.reset_furnace((c.x, c.y, c.z))
+            if w.opens[w.data.states[old.to_u64()].block.to_u64()] == .Lectern { let _ = w.boxes.off.remove(box_key(at)) }
             let _ = w.stands.remove(box_key(at))
             let _ = w.spawners.remove(box_key(at))
             if w.opens[w.data.states[old.to_u64()].block.to_u64()] == .Crafter { w.forget_crafter(box_key(at)) }
