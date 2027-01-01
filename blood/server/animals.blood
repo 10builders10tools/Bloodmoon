@@ -326,9 +326,11 @@ fn World.graze(mut w: World, mut m: Mob) {
 // ---- thrown eggs
 
 /// An egg out of a dispenser's mouth, no one's own.
-fn World.shoot_egg(mut w: World, at: (i32, i32, i32), d: (i32, i32, i32)) -> bool {
+/// A dispenser's egg, or potion when it is one.
+fn World.shoot_egg(mut w: World, at: (i32, i32, i32), d: (i32, i32, i32), potion: inventory.Stack) -> bool {
     if w.herd.eggs.len() >= MAX_EGGS { return false }
-    let .Some(type_id) = w.entity_type("egg") else { return false }
+    let kind = if potion.is_empty() { "egg" } else { w.item_name(potion.item) }
+    let .Some(type_id) = w.entity_type(kind) else { return false }
     let (dx, dy, dz) = (d.0.to_f64(), d.1.to_f64(), d.2.to_f64())
     let vx = (dx + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
     let vy = (dy + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
@@ -338,7 +340,7 @@ fn World.shoot_egg(mut w: World, at: (i32, i32, i32), d: (i32, i32, i32)) -> boo
     let x = at.0.to_f64() + 0.5 + 0.7 * dx
     let y = at.1.to_f64() + 0.6 + 0.7 * dy
     let z = at.2.to_f64() + 0.5 + 0.7 * dz
-    w.herd.eggs.push(Egg { entity, type_id, owner: -1, x, y, z, vx, vy, vz, time: 0, done: false, potion: inventory.Stack.empty() })
+    w.herd.eggs.push(Egg { entity, type_id, owner: -1, x, y, z, vx, vy, vz, time: 0, done: false, potion: potion.dup() })
     true
 }
 
@@ -442,7 +444,7 @@ fn World.tick_eggs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey>) {
     for e in move std.mem.replace(mut w.herd.eggs, []) {
         if e.done || !near_any((chunk_of(e.x), chunk_of(e.z)), centers) || e.y < (MIN_Y - 64).to_f64() { continue }
         // its thrower left, and was saved with it still in the bag
-        if !e.potion.is_empty() && player_in(players, e.owner) is .None { continue }
+        if !e.potion.is_empty() && e.owner >= 0 && player_in(players, e.owner) is .None { continue }
         w.tick_egg(mut e, players)
         left.push(move e)
     }

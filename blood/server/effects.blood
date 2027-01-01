@@ -72,9 +72,9 @@ fn instant(id: u64) -> bool { id == INSTANT_HEALTH || id == INSTANT_DAMAGE || id
 fn outlasts(a: i32, b: i32) -> bool { a != b && (a == -1 || (b != -1 && a > b)) }
 
 /// The strongest one of an effect. Weaker ones that last longer wait underneath, as vanilla's hidden ones.
-fn Vitals.effect(v: Vitals, id: u64) -> Option<Effect> {
+fn strongest(list: Vec<Effect>, id: u64) -> Option<Effect> {
     let found: Option<Effect> = .None
-    for one in v.effects {
+    for one in list {
         if one.id != id { continue }
         if found is .Some(best) && best.amplifier >= one.amplifier { continue }
         found = .Some(one)
@@ -82,23 +82,29 @@ fn Vitals.effect(v: Vitals, id: u64) -> Option<Effect> {
     found
 }
 
+fn Vitals.effect(v: Vitals, id: u64) -> Option<Effect> { strongest(v.effects, id) }
+
 /// The level of an effect, 0 without it.
-pub fn Vitals.level(v: Vitals, id: u64) -> i32 { if v.effect(id) is .Some(one) { one.amplifier + 1 } else { 0 } }
+fn level_in(list: Vec<Effect>, id: u64) -> i32 { if strongest(list, id) is .Some(one) { one.amplifier + 1 } else { 0 } }
+
+pub fn Vitals.level(v: Vitals, id: u64) -> i32 { level_in(v.effects, id) }
 
 /// Adds to the list. `false` when what is there is as strong and lasts as long.
-fn Vitals.add_effect(mut v: Vitals, new: Effect) -> bool {
-    if v.effects.len() >= MAX_EFFECTS { return false }
-    for one in v.effects {
+fn add_to(mut list: Vec<Effect>, new: Effect) -> bool {
+    if list.len() >= MAX_EFFECTS { return false }
+    for one in list {
         if one.id == new.id && one.amplifier >= new.amplifier && !outlasts(new.duration, one.duration) { return false }
     }
     let kept: Vec<Effect> = []
-    for one in v.effects {
+    for one in list {
         if one.id != new.id || one.amplifier > new.amplifier || outlasts(one.duration, new.duration) { kept.push(one) }
     }
     kept.push(new)
-    v.effects = move kept
+    list = move kept
     true
 }
+
+fn Vitals.add_effect(mut v: Vitals, new: Effect) -> bool { add_to(mut v.effects, new) }
 
 /// Absorption hearts last only as far as the effect holds them.
 fn Vitals.clamp_absorption(mut v: Vitals) {
@@ -378,9 +384,9 @@ fn effect_tag(one: Effect) -> marrow.Tag {
     .Compound(fields)
 }
 
-/// Takes in one saved effect, leaving out what makes no sense.
-fn Vitals.restore_effect(mut v: Vitals, fields: Vec<marrow.Field>) {
-    let .Some(id) = effect_id(text_field(fields, "id")) else { return }
+/// One saved effect, `.None` for what makes no sense.
+fn saved_effect(fields: Vec<marrow.Field>) -> Option<Effect> {
+    let .Some(id) = effect_id(text_field(fields, "id")) else { return .None }
     let one = effect(id, 0, marrow.int_field(fields, "duration") ?? 0)
     for f in fields {
         if f.tag is .Byte(n) {
@@ -390,5 +396,9 @@ fn Vitals.restore_effect(mut v: Vitals, fields: Vec<marrow.Field>) {
             if f.name == "show_icon" { one.icon = n != 0 }
         }
     }
-    if one.duration > 0 || one.duration == -1 { let _ = v.add_effect(one) }
+    if one.duration > 0 || one.duration == -1 { .Some(one) } else { .None }
+}
+
+fn Vitals.restore_effect(mut v: Vitals, fields: Vec<marrow.Field>) {
+    if saved_effect(fields) is .Some(one) { let _ = v.add_effect(one) }
 }

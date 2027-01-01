@@ -76,15 +76,71 @@ test "a splash weakens with distance, and heals the undead what harms the living
         let .Some(m) = w.herd.mobs.remove(id) else { fail Bad { why: "no zombie" } }
         m.health = 10.0
         let harm: Vec<Effect> = [effect(INSTANT_DAMAGE, 0, 1)]
-        w.dose_mob(mut m, harm, 1.0, -1, "")
+        w.dose_mob(mut m, harm, 1.0, 1.0, -1, "")
         assert m.health == 14.0
         let heal: Vec<Effect> = [effect(INSTANT_HEALTH, 0, 1)]
-        w.dose_mob(mut m, heal, 1.0, -1, "")
+        w.dose_mob(mut m, heal, 1.0, 1.0, -1, "")
         assert m.health == 8.0
 
         let c = survivor()
         let poison: Vec<Effect> = [effect(POISON, 0, 800)]
         dose(mut c, mut w, poison, 1.0, 0.25, .None)
         assert (c.vitals.effect(POISON) ?? effect(0, 0, 0)).duration == 200
+    }
+}
+
+test "a mob keeps effects, is saved with them, and a poisoned one ticks down" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let id = w.spawn_mob(.Pig, 0.5, 0.0, 0.5) ?? -1
+        let .Some(m) = w.herd.mobs.remove(id) else { fail Bad { why: "no pig" } }
+        m.give(effect(POISON, 0, 60))
+        m.give(effect(SLOWNESS, 3, 100))
+        assert m.pace() < 0.41 && m.pace() > 0.39
+        for _ in 0..60 {
+            m.cooldown = 0
+            w.tick_mob_effects(mut m)
+        }
+        assert m.health < 10.0 && level_in(m.effects, POISON) == 0 && level_in(m.effects, SLOWNESS) == 4
+        let .Compound(fields) = m.tag() else { fail Bad { why: "no tag" } }
+        w.fill_mob((0, 0), fields)
+        let found = 0i32
+        for key in w.herd.mobs.keys_view() {
+            if w.herd.mobs.get_view(key) is .Some(back) { found += level_in(back.effects, SLOWNESS) }
+        }
+        assert found == 4
+
+        let zombie = w.spawn_mob(.Zombie, 2.5, 0.0, 0.5) ?? -1
+        let .Some(z) = w.herd.mobs.remove(zombie) else { fail Bad { why: "no zombie" } }
+        z.give(effect(POISON, 0, 60))
+        assert z.effects.is_empty()
+    }
+}
+
+test "a cloud comes back from its chunk with its size, age and color" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let lingering = w.items.menus.items.find("lingering_potion") ?? 0
+        let poison = w.items.menus.recipes.potions.lookup("poison") ?? 0
+        let potion = inventory.bottle(lingering, poison)
+        let place: Vec<marrow.Tag> = [.Double(1.0), .Double(0.0), .Double(1.0)]
+        let fields: Vec<marrow.Field> = [
+            field("id", .Str("minecraft:area_effect_cloud")), field("Pos", .List(place)), field("Age", .Int(40)),
+            field("Radius", .Float(2.5)), field("bloodmoon:potion", .Compound(w.items.item_fields(potion))),
+        ]
+        assert w.fill_cloud((0, 0), fields)
+        assert w.clouds.len() == 1 && w.clouds[0].age == 40 && w.clouds[0].radius == 2.5 && w.clouds[0].color != WATER_COLOR
+    }
+}
+
+test "water puts out the fire, campfires and candles around where it broke" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        put(mut w, (0, 0, 0), state_of(w, "campfire", [("lit", "true")]))
+        put(mut w, (1, 0, 0), state_of(w, "candle", [("lit", "true")]))
+        put(mut w, (0, 0, 1), state_of(w, "fire", []))
+        w.quench(Splash { x: 0.5, y: 0.5, z: 0.5, owner: -1, potion: inventory.Stack.empty() })
+        assert property(w.data, w.block(0, 0, 0) ?? 0, "lit") == "false" && property(w.data, w.block(1, 0, 0) ?? 0, "lit") == "false"
+        assert (w.block(0, 0, 1) ?? 1) == 0
     }
 }
