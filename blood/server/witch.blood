@@ -1,0 +1,94 @@
+/// Vanilla's `Witch`: it throws splash potions at players and drinks what it needs.
+namespace server
+
+const WITCH_DRINKING_DATA: u8 = 17
+/// Vanilla's `getUseDuration` of a potion.
+const DRINK_TICKS: i32 = 32
+/// Ticks between two throws, and how far it throws, squared.
+const THROW_EVERY: i32 = 60
+const THROW_RANGE: f64 = 100.0
+const WITCH_SPRINKLE_EVENT: i8 = 15
+/// Vanilla's `rangedAttackUncertainty`.
+const WITCH_SPREAD: f64 = 8.0
+
+/// Bits of `Prey.ails`.
+const AILS_SLOWNESS: u8 = 1
+const AILS_POISON: u8 = 2
+const AILS_WEAKNESS: u8 = 4
+
+fn World.brew_of(w: World, item: str, name: str) -> Option<inventory.Stack> {
+    let bottle = w.items.menus.items.find(item) ?? return .None
+    let potion = w.items.menus.recipes.potions.lookup(name) ?? return .None
+    .Some(inventory.bottle(bottle, potion))
+}
+
+/// Vanilla's `Witch.aiStep`: what it drinks and when.
+fn World.tick_witch(mut w: World, mut m: Mob, players: Vec<Prey>) {
+    if w.herd.chance() < 0.00075 { m.news.push(entity_event(m.entity, WITCH_SPRINKLE_EVENT)) }
+    if !m.drink.is_empty() {
+        m.brain.drink_left -= 1
+        if m.brain.drink_left < 0 {
+            let effects = carried_effects(mut w, m.drink)
+            m.drink = inventory.Stack.empty()
+            m.news.push(w.holding(m.entity, m.drink))
+            w.dose_mob(mut m, effects, 1.0, 1.0, -1, "")
+        }
+        return
+    }
+    let far = if quarry(m, players) is .Some(p) { distance_to(m, p.x, p.y, p.z) } else { 0.0 }
+    let under = w.fluid(m.x.floor().to_i32(), (m.y + m.eyes).floor().to_i32(), m.z.floor().to_i32()) == WATER
+    // shortcut: only a burning one counts as hurt by fire, not one that was a moment ago.
+    let want = if w.herd.chance() < 0.15 && under && level_in(m.effects, WATER_BREATHING) == 0 { "water_breathing" }
+        else if w.herd.chance() < 0.15 && m.fire > 0 && level_in(m.effects, FIRE_RESISTANCE) == 0 { "fire_resistance" }
+        else if w.herd.chance() < 0.05 && m.health < m.max_health() { "healing" }
+        else if w.herd.chance() < 0.5 && far > 11.0 && level_in(m.effects, SPEED) == 0 { "swiftness" }
+        else { return }
+    let .Some(potion) = w.brew_of("potion", want) else { return }
+    m.drink = potion
+    m.brain.drink_left = DRINK_TICKS
+    m.news.push(w.holding(m.entity, m.drink))
+    w.sound("entity.witch.drink", m.x, m.y, m.z)
+}
+
+/// Vanilla's `RangedAttackGoal`, once a tick.
+fn World.lob_tick(mut w: World, mut m: Mob, players: Vec<Prey>) {
+    let .Some(p) = quarry(m, players) else { return }
+    let (dx, dy, dz) = (p.x - m.x, p.y - m.y, p.z - m.z)
+    let far = dx * dx + dy * dy + dz * dz
+    let seen = w.sees_player(m, p)
+    m.brain.seen = if seen { m.brain.seen + 1 } else { 0 }
+    if far <= THROW_RANGE && m.brain.seen >= 5 { m.brain.stop() } else { let _ = w.walk_to(mut m, block_of(p), 1.0) }
+    m.brain.look_at(p.x, p.eye, p.z)
+    m.brain.throw_wait -= 1
+    if m.brain.throw_wait == 0 {
+        if !seen { return }
+        w.throw_at(mut m, p)
+        m.brain.throw_wait = THROW_EVERY
+    } else if m.brain.throw_wait < 0 {
+        m.brain.throw_wait = THROW_EVERY
+    }
+}
+
+/// Vanilla's `performRangedAttack`: which potion, and how it flies.
+fn World.throw_at(mut w: World, mut m: Mob, p: Prey) {
+    if !m.drink.is_empty() || w.herd.eggs.len() >= MAX_EGGS { return }
+    let (xd, yd, zd) = (p.x - m.x, p.eye - 1.1 - m.y, p.z - m.z)
+    let flat = std.f64.sqrt(xd * xd + zd * zd)
+    let name = if flat >= 8.0 && (p.ails & AILS_SLOWNESS) == 0 { "slowness" }
+        else if p.health >= 8.0 && (p.ails & AILS_POISON) == 0 { "poison" }
+        else if flat <= 3.0 && (p.ails & AILS_WEAKNESS) == 0 && w.herd.chance() < 0.25 { "weakness" }
+        else { "harming" }
+    let .Some(potion) = w.brew_of("splash_potion", name) else { return }
+    let .Some(type_id) = w.entity_type("splash_potion") else { return }
+    let up = yd + flat * 0.2
+    let long = std.num.max(std.f64.sqrt(xd * xd + up * up + zd * zd), 0.0001)
+    let power: f64 = if flat <= 2.0 { 0.45 } else { 0.75 }
+    let spread = 0.0172275 * WITCH_SPREAD
+    let vx = (xd / long + w.herd.triangle(0.0, spread)) * power
+    let vy = (up / long + w.herd.triangle(0.0, spread)) * power
+    let vz = (zd / long + w.herd.triangle(0.0, spread)) * power
+    let entity = w.ground.next
+    w.ground.next += 1
+    w.herd.eggs.push(Egg { entity, type_id, owner: m.entity, by_mob: true, x: m.x, y: m.y + m.eyes - 0.1, z: m.z, vx, vy, vz, time: 0, done: false, potion })
+    w.sound("entity.witch.throw", m.x, m.y, m.z)
+}

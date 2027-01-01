@@ -41,6 +41,8 @@ pub struct Egg {
     done: bool,
     /// Empty for an egg.
     potion: inventory.Stack,
+    /// Thrown by a mob, which has no bag to get it back.
+    by_mob: bool = false,
 }
 
 /// Width, height and eye height of the young.
@@ -396,6 +398,7 @@ fn World.egg_meets(w: World, e: Egg, x: f64, y: f64, z: f64, players: Vec<Prey>)
     }
     for id in w.herd.mobs.keys_view() {
         let .Some(m) = w.herd.mobs.get_view(id) else { continue }
+        if id == e.owner && e.time < 5 { continue }
         let reach = m.width / 2.0 + 0.3
         if m.alive() && std.f64.abs(m.x - x) < reach && std.f64.abs(m.z - z) < reach && y > m.y - 0.3 && y < m.y + m.height + 0.3 { return true }
     }
@@ -446,7 +449,7 @@ fn World.tick_eggs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey>) {
     for e in move std.mem.replace(mut w.herd.eggs, []) {
         if e.done || !near_any((chunk_of(e.x), chunk_of(e.z)), centers) || e.y < (MIN_Y - 64).to_f64() { continue }
         // its thrower left, and was saved with it still in the bag
-        if !e.potion.is_empty() && e.owner >= 0 && player_in(players, e.owner) is .None { continue }
+        if !e.potion.is_empty() && e.owner >= 0 && !e.by_mob && player_in(players, e.owner) is .None { continue }
         w.tick_egg(mut e, players)
         left.push(move e)
     }

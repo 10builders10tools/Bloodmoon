@@ -72,6 +72,8 @@ fn dose(mut c: Conn, mut w: World, effects: Vec<Effect>, near: f64, long: f64, b
 fn World.dose_mob(mut w: World, mut m: Mob, effects: Vec<Effect>, near: f64, long: f64, by: i64, name: str) {
     let undead = m.kind.undead()
     for one in effects {
+        // a witch's own potion does not hurt it
+        if one.id == INSTANT_DAMAGE && by == m.entity { continue }
         if one.id == INSTANT_HEALTH || one.id == INSTANT_DAMAGE {
             if (one.id == INSTANT_HEALTH) != undead {
                 if m.alive() { m.health = std.f32.min(m.health + instant_amount(4, one.amplifier, near), m.max_health()) }
@@ -183,7 +185,8 @@ pub fn potions(mut clients: Map<i32, Client>, mut w: World) {
     w.clouds = move left
 }
 
-fn thrower_name(clients: Map<i32, Client>, entity: i64) -> str {
+fn thrower_name(clients: Map<i32, Client>, w: World, entity: i64) -> str {
+    if w.herd.mobs.get_view(entity) is .Some(m) { return "entity.minecraft.${m.kind.name()}" }
     for fd in clients.keys_view() {
         if clients.get_view(fd) is .Some(one) { if one.conn.entity == entity { return one.conn.name.clone() } }
     }
@@ -192,7 +195,7 @@ fn thrower_name(clients: Map<i32, Client>, entity: i64) -> str {
 
 fn burst(mut clients: Map<i32, Client>, mut w: World, s: Splash) {
     let effects = carried_effects(mut w, s.potion)
-    let name = thrower_name(clients, s.owner)
+    let name = thrower_name(clients, w, s.owner)
     let water = inventory.potion_of(s.potion) == w.items.menus.recipes.potions.lookup("water")
     let at = (s.x.floor().to_i32(), s.y.floor().to_i32(), s.z.floor().to_i32())
     let acts = effects.len() > 0
@@ -271,7 +274,7 @@ fn tick_cloud(mut clients: Map<i32, Client>, mut w: World, mut one: Cloud) -> bo
     if one.age % 5 != 0 { return true }
     let effects = carried_effects(mut w, one.potion)
     let long = w.potency(one.potion)
-    let name = thrower_name(clients, one.owner)
+    let name = thrower_name(clients, w, one.owner)
     for fd in fds(clients) {
         let .Some(client) = clients.remove(fd) else { continue }
         let p = client.conn.pose

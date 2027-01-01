@@ -14,7 +14,7 @@ const HEAD_MOST: f32 = 75.0
 const STUCK_EVERY: i32 = 100
 
 @derive(Copy, Eq)
-pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Leap, Swell, Stroll, LookAtPlayer, LookAround, Breed, FollowParent, EatGrass, Freeze }
+pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Leap, Swell, Stroll, LookAtPlayer, LookAround, Breed, FollowParent, EatGrass, Freeze, Lob }
 
 @derive(Copy)
 struct Rule {
@@ -42,6 +42,9 @@ pub struct Prey {
     yaw: f32 = 0.0,
     pitch: f32 = 0.0,
     disguised: bool = false,
+    /// What a witch goes by: health, and which effects it would not throw again.
+    health: f32 = 20.0,
+    ails: u8 = 0,
     /// The way they face with a shield up.
     guard: Option<f32>,
 }
@@ -133,6 +136,9 @@ pub struct Brain {
     heading: f32,
     turn_wait: i32,
     hop_wait: i32,
+    /// A witch: ticks left of its drink, and before the next throw.
+    drink_left: i32,
+    throw_wait: i32,
 }
 
 /// Vanilla's `registerGoals`, the ones there are.
@@ -154,6 +160,12 @@ pub fn Brain.new(kind: Kind) -> Brain {
             Rule { priority: 1, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 3, flags: JUMP_FLAG | MOVE_FLAG, goal: .Leap },
             Rule { priority: 4, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 5, flags: MOVE_FLAG, goal: .Stroll },
             Rule { priority: 6, flags: LOOK_FLAG, goal: .LookAtPlayer }, Rule { priority: 6, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
+        ]
+    } else if kind == .Witch {
+        [
+            Rule { priority: 1, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 2, flags: MOVE_FLAG | LOOK_FLAG, goal: .Lob },
+            Rule { priority: 2, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 3, flags: LOOK_FLAG, goal: .LookAtPlayer },
+            Rule { priority: 3, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
         ]
     } else if kind == .Enderman {
         [
@@ -183,7 +195,7 @@ pub fn Brain.new(kind: Kind) -> Brain {
         hurt_by: -1, hurt_at: 0, answered: 0, target: -1, unseen: 0, memory: 0, asked: -20, path_wait: 0, hit_wait: 0,
         pathed: (0.0, 0.0, 0.0), raised: 0, seen: 0, strafed: -1, strafe_back: false, strafe_right: false, draw: -1, draw_wait: -1, strafe: (0.0, 0.0), panic: 0, calm: 0, rules, running: 0, ticks: 0, path: [], next: 0, goal: (0, 0, 0), climb_to: .None, pace: 0.0, moving: 0, wanted: (0.0, 0.0, 0.0), jump: false,
         jump_delay: 0, look: (0.0, 0.0, 0.0), look_ticks: 0, watched: -1, look_time: 0, around: (0.0, 0.0), stuck_ticks: 0,
-        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0, mate: -1, court: 0, parent: -1, parent_wait: 0, eating: 0, starer: -1, stare_wait: 0, follow_wait: 0, angry_since: 0, heading: 0.0, turn_wait: 0, hop_wait: 0,
+        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0, mate: -1, court: 0, parent: -1, parent_wait: 0, eating: 0, starer: -1, stare_wait: 0, follow_wait: 0, angry_since: 0, heading: 0.0, turn_wait: 0, hop_wait: 0, drink_left: 0, throw_wait: -1,
     }
 }
 
@@ -320,7 +332,7 @@ pub fn tempting(data: bloodmoon_data.Data, menus: inventory.Items, main: invento
 }
 
 fn tempt_bit(kind: Kind) -> u8 {
-    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0 }
+    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0 }
 }
 
 /// The nearest player in range holding what draws this mob.
@@ -509,6 +521,11 @@ fn World.shade_near(mut w: World, m: Mob) -> Option<(i32, i32, i32)> {
 
 /// Ends what a goal had going.
 fn give_up(mut m: Mob, goal: Goal) {
+    if goal == .Lob {
+        m.brain.seen = 0
+        m.brain.throw_wait = -1
+        m.brain.stop()
+    }
     if goal == .Stroll || goal == .Attack || goal == .Panic || goal == .Tempt || goal == .FleeSun || goal == .Bow || goal == .Breed { m.brain.stop() }
     // vanilla lets a spider circle where its prey was
     if goal == .Attack { m.brain.climb_to = .None }
@@ -559,6 +576,7 @@ fn World.can_start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) -> 
             true
         }
         .Bow => quarry(m, players) is .Some(_),
+        .Lob => quarry(m, players) is .Some(_),
         .Leap => {
             let .Some(p) = quarry(m, players) else { return false }
             let d = distance_to(m, p.x, p.y, p.z)
@@ -613,6 +631,7 @@ fn World.start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
         }
         .Tempt => {}
         .Bow => m.aggressive = true,
+        .Lob => {}
         .Swell => m.brain.stop(),
         .Freeze => m.brain.stop(),
         .Leap => {
@@ -658,6 +677,7 @@ fn keeps_on(m: Mob, goal: Goal, players: Vec<Prey>, swimming: bool) -> bool {
         .Stroll => m.brain.walking(),
         .FleeSun => m.brain.walking(),
         .Bow => quarry(m, players) is .Some(_) || m.brain.walking(),
+        .Lob => quarry(m, players) is .Some(_) || m.brain.walking(),
         .Leap => !m.ground,
         .Swell => primes(m, players),
         // Asked through `stared_down`, which sees the world.
@@ -702,6 +722,7 @@ fn World.pursue(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
             m.swelling = if lit { 1 } else { -1 }
         }
         .Bow => w.bow_tick(mut m, players),
+        .Lob => w.lob_tick(mut m, players),
         .LookAtPlayer => {
             if player_in(players, m.brain.watched) is .Some(p) {
                 m.brain.look_at(p.x, p.eye, p.z)
@@ -755,7 +776,7 @@ fn World.select(mut w: World, mut m: Mob, players: Vec<Prey>) {
     }
     for i in 0..m.brain.rules.len() {
         let goal = m.brain.rules[i].goal
-        let always = goal == .Float || goal == .Attack || goal == .Bow || goal == .Swell || goal == .LookAround
+        let always = goal == .Float || goal == .Attack || goal == .Bow || goal == .Lob || goal == .Swell || goal == .LookAround
         if (m.brain.running & (1u32 << i.to_u32())) != 0 && (full || always) { w.pursue(mut m, goal, players) }
     }
 }

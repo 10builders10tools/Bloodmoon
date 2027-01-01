@@ -45,35 +45,35 @@ const DAWN: u64 = 23460
 const EGG_TIME: i32 = 6000
 
 @derive(Copy, Eq)
-pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton, Spider, Creeper, Enderman, Slime }
+pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton, Spider, Creeper, Enderman, Slime, Witch }
 
 pub fn Kind.name(k: Kind) -> str {
-    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton", .Spider => "spider", .Creeper => "creeper", .Enderman => "enderman", .Slime => "slime" }
+    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton", .Spider => "spider", .Creeper => "creeper", .Enderman => "enderman", .Slime => "slime", .Witch => "witch" }
 }
 
 pub fn kind_named(name: str) -> Option<Kind> {
     if name == "pig" { .Some(.Pig) } else if name == "cow" { .Some(.Cow) } else if name == "sheep" { .Some(.Sheep) }
     else if name == "chicken" { .Some(.Chicken) } else if name == "zombie" { .Some(.Zombie) } else if name == "skeleton" { .Some(.Skeleton) } else if name == "spider" { .Some(.Spider) } else if name == "creeper" { .Some(.Creeper) }
-    else if name == "enderman" { .Some(.Enderman) } else if name == "slime" { .Some(.Slime) } else { .None }
+    else if name == "enderman" { .Some(.Enderman) } else if name == "slime" { .Some(.Slime) } else if name == "witch" { .Some(.Witch) } else { .None }
 }
 
 /// A monster's name for the log, which has no translations.
 fn mob_title(key: str) -> Option<str> {
     if key == "entity.minecraft.zombie" { .Some("Zombie") } else if key == "entity.minecraft.skeleton" { .Some("Skeleton") }
     else if key == "entity.minecraft.spider" { .Some("Spider") } else if key == "entity.minecraft.creeper" { .Some("Creeper") }
-    else if key == "entity.minecraft.enderman" { .Some("Enderman") } else if key == "entity.minecraft.slime" { .Some("Slime") } else { .None }
+    else if key == "entity.minecraft.enderman" { .Some("Enderman") } else if key == "entity.minecraft.slime" { .Some("Slime") } else if key == "entity.minecraft.witch" { .Some("Witch") } else { .None }
 }
 
 /// Vanilla's `createAttributes`: health and walking speed.
 pub fn Kind.health(k: Kind) -> f32 {
-    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0, .Spider => 16.0, .Creeper => 20.0, .Enderman => 40.0, .Slime => 1.0 }
+    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0, .Spider => 16.0, .Creeper => 20.0, .Enderman => 40.0, .Slime => 1.0, .Witch => 26.0 }
 }
 
 pub fn Kind.speed(k: Kind) -> f64 {
-    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25, .Spider => 0.3, .Creeper => 0.25, .Enderman => 0.3, .Slime => 0.3 }
+    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25, .Spider => 0.3, .Creeper => 0.25, .Enderman => 0.3, .Slime => 0.3, .Witch => 0.25 }
 }
 
-pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton || k == .Spider || k == .Creeper || k == .Enderman || k == .Slime }
+pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton || k == .Spider || k == .Creeper || k == .Enderman || k == .Slime || k == .Witch }
 
 /// Vanilla's entity tags `undead` and `arthropod`.
 pub fn Kind.undead(k: Kind) -> bool { k == .Zombie || k == .Skeleton }
@@ -85,12 +85,14 @@ fn Kind.immune(k: Kind, effect: u64) -> bool { (effect == POISON && (k.undead() 
 
 /// What a bare hit of it takes, vanilla's `ATTACK_DAMAGE`.
 fn Kind.attack(k: Kind) -> f32 {
-    match k { .Spider => 2.0, .Zombie => 3.0, .Enderman => 7.0, .Pig | .Cow | .Sheep | .Chicken | .Skeleton | .Creeper | .Slime => 2.0 }
+    match k { .Spider => 2.0, .Zombie => 3.0, .Enderman => 7.0, .Pig | .Cow | .Sheep | .Chicken | .Skeleton | .Creeper | .Slime | .Witch => 2.0 }
 }
 
 /// Vanilla's `MOVEMENT_SPEED` as it is now.
 fn Mob.walking_speed(m: Mob) -> f64 {
     if m.kind == .Slime { return 0.2 + 0.1 * m.size.to_f64() }
+    // a drinking witch stands
+    if !m.drink.is_empty() { return 0.0 }
     m.kind.speed() + (if m.kind == .Enderman && m.brain.target >= 0 { 0.15 } else { 0.0 })
 }
 
@@ -149,6 +151,8 @@ pub struct Mob {
     sheared: bool,
     /// A spider that walked into a wall, and so climbs it.
     climbing: bool,
+    /// The potion a witch is drinking, empty for none.
+    drink: inventory.Stack,
     /// A slime's, 1 for the rest.
     size: u8,
     /// The block an enderman holds, 0 for none, and whether someone stares at it.
@@ -224,7 +228,7 @@ pub fn World.spawn_mob(mut w: World, kind: Kind, x: f64, y: f64, z: f64) -> Opti
         entity, uuid, kind, type_id, width: size.width.to_f64(), height: size.height.to_f64(),
         eyes: size.eye_height.to_f64(), x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, yaw, head_yaw: yaw, ground: false,
         health: kind.health(), effects: [], cooldown: 0, last_hurt: 0.0, fire: 0, fall: 0.0, dead_ticks: 0, credit: 0, looting: 0, smelts: false,
-        color, egg, age: 0, love: 0, sheared: false, climbing: false, size: 1, carried: 0, stared: false, swell: 0, swelling: -1, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
+        color, egg, age: 0, love: 0, sheared: false, climbing: false, drink: inventory.Stack.empty(), size: 1, carried: 0, stared: false, swell: 0, swelling: -1, aggressive: false, shown: 0, idle: 0, kept: false, told: (x, y, z, yaw, yaw), news: [], brain: Brain.new(kind),
     }
     if kind == .Slime {
         let size = w.slime_size()
@@ -449,7 +453,8 @@ pub fn Mob.hurt_by(mut m: Mob, mut w: World, cause: Cause, amount: f32, by: Opti
     let .Some((taken, full)) = soak(mut cooldown, mut last, amount) else { return false }
     m.cooldown = cooldown
     m.last_hurt = last
-    let damage = taken
+    // A witch shrugs off most magic.
+    let damage = if m.kind == .Witch && cause == .Magic { taken * 0.15 } else { taken }
     let armor = m.kind.armor()
     if armor > 0.0 && !ignores_armor(cause) {
         let share = std.f32.clamp(armor - damage / 2.0, armor * 0.2, 20.0)
@@ -656,6 +661,7 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
     if !m.kind.monster() { w.grow(mut m) }
     if m.kind == .Enderman { w.tick_enderman(mut m, players) }
     if !m.alive() { return true }
+    if m.kind == .Witch { w.tick_witch(mut m, players) }
     let (drive, jump) = if m.kind == .Slime { w.hop(mut m, players) } else { w.think(mut m, players) }
     w.travel_mob(mut m, drive, jump)
     if m.kind == .Slime { w.slime_touch(m, players) }
@@ -755,6 +761,7 @@ fn Mob.look(m: Mob) -> u16 {
     (if m.fire > 0 { 1 } else { 0 }) | (if m.aggressive { 2 } else { 0 }) | (if m.brain.draw >= 0 { 4 } else { 0 }) | (if m.climbing { 8 } else { 0 }) | (if m.swelling > 0 { 16 } else { 0 })
         | (if level_in(m.effects, INVISIBILITY) > 0 { 32 } else { 0 }) | (if level_in(m.effects, GLOWING) > 0 { 64 } else { 0 })
         | (if m.kind == .Enderman { (if m.brain.target >= 0 { 128 } else { 0 }) | (if m.stared { 256 } else { 0 }) | (if m.carried != 0 { 512 } else { 0 }) } else { 0 })
+        | (if !m.drink.is_empty() { 1024 } else { 0 })
 }
 
 fn Mob.state(m: Mob) -> std.bytes.Bytes {
@@ -798,6 +805,11 @@ fn Mob.state(m: Mob) -> std.bytes.Bytes {
         put_varint(mut body, TYPE_BOOLEAN)
         body.push_byte(if m.stared { 1 } else { 0 })
     }
+    if m.kind == .Witch {
+        body.push_byte(WITCH_DRINKING_DATA)
+        put_varint(mut body, TYPE_BOOLEAN)
+        body.push_byte(if m.drink.is_empty() { 0 } else { 1 })
+    }
     if m.kind == .Slime {
         body.push_byte(DATA_SIZE)
         put_varint(mut body, TYPE_INT)
@@ -829,7 +841,8 @@ pub fn show_mobs(mut c: Conn, w: World) {
             if c.mobs_shown.insert(id) {
                 send(mut c, m.appear())
                 send(mut c, m.state())
-                if m.kind == .Skeleton { if w.holding(m.entity, "bow") is .Some(body) { send(mut c, body) } }
+                if m.kind == .Skeleton && w.items.menus.items.find("bow") is .Some(bow) { send(mut c, w.holding(m.entity, inventory.Stack.of(bow, 1))) }
+                if !m.drink.is_empty() { send(mut c, w.holding(m.entity, m.drink)) }
             } else {
                 for body in m.news { send(mut c, body) }
             }
@@ -892,15 +905,14 @@ pub fn World.clear_mob_news(mut w: World) {
 }
 
 /// The equipment packet of a mob that holds one item.
-fn World.holding(w: World, entity: i64, name: str) -> Option<std.bytes.Bytes> {
-    let .Some(item) = w.items.menus.items.find(name) else { return .None }
+fn World.holding(w: World, entity: i64, stack: inventory.Stack) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     vascular.put_var(mut body, vascular.ID_OUT_PLAY_SET_EQUIPMENT)
     vascular.put_var(mut body, entity.to_i32())
     // The main hand, and nothing after it.
     body.push_byte(0)
-    w.items.to_wire(inventory.Stack.of(item, 1)).put(mut body)
-    .Some(body)
+    w.items.to_wire(stack.dup()).put(mut body)
+    body
 }
 
 // ---- saving

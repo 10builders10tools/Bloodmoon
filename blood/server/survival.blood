@@ -753,7 +753,7 @@ fn death_text(name: str, cause: Cause, fell: f64, killer: str) -> vascular.Text 
     text.with.push(vascular.Text.plain(name))
     if !killer.is_empty() {
         // A mob is named by the key of its kind, a player by their name.
-        let mob = (cause == .Mob || cause == .Arrow || cause == .Explosion) && killer.starts_with("entity.")
+        let mob = (cause == .Mob || cause == .Arrow || cause == .Explosion || cause == .Magic) && killer.starts_with("entity.")
         let who = vascular.Text.plain(if mob { "" } else { killer })
         if mob { who.translate = killer.clone() }
         text.with.push(move who)
