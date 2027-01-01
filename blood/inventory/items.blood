@@ -24,6 +24,11 @@ pub struct Item {
     pub dispense: str = ""
     /// Fire and lava do not destroy it.
     pub fireproof: bool = false
+    pub damageable: bool = false
+    /// How well it takes enchantments, 0 when a table offers it nothing.
+    pub enchantable: u64 = 0
+    /// What an anvil mends it with: an item, or a tag behind `#`.
+    pub repair: str = ""
 }
 
 /// Item table indexed by network id. Id 0 is air.
@@ -82,6 +87,9 @@ fn parse_item(name: str, c: std.json.Cursor) -> Item fails { std.json.Bad } {
     let item = Item { name: name.clone() }
     let parts = c.field("components")?
     item.max = parts.u64_or(MAX_STACK_SIZE, 1)?
+    item.damageable = parts.get_field("minecraft:max_damage")? is .Some(_)
+    if parts.get_field("minecraft:enchantable")? is .Some(e) { item.enchantable = e.field("value")?.as_u64()? }
+    if parts.get_field("minecraft:repairable")? is .Some(r) { item.repair = r.field("items")?.as_str()? }
     if parts.get_field("minecraft:cooking_fuel")? is .Some(f) {
         item.fuel = true
         if f.get_field("burn_time")? is .Some(b) { item.burn = strip_namespace(b.as_str()?) }

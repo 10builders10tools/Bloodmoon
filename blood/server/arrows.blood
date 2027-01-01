@@ -234,7 +234,7 @@ fn World.tick_arrow(mut w: World, mut one: Arrow, players: Vec<Prey>) {
             one.vz = next.2 - one.z
             one.shake = ARROW_SHAKE
             one.crit = false
-            one.news.push(position_sync(one.entity, (one.x, one.y, one.z), true))
+            one.news.push(one.moved(true))
             one.news.push(motion(one.entity, (0.0, 0.0, 0.0)))
             one.news.push(one.grounded())
             w.sound("entity.arrow.hit", one.x, one.y, one.z)
@@ -254,7 +254,7 @@ fn World.tick_arrow(mut w: World, mut one: Arrow, players: Vec<Prey>) {
     one.vy -= ARROW_GRAVITY
     if one.y < (MIN_Y - 64).to_f64() { one.done = true }
     if one.time % ARROW_SYNC == 0 {
-        one.news.push(position_sync(one.entity, (one.x, one.y, one.z), false))
+        one.news.push(one.moved(false))
         one.news.push(motion(one.entity, (one.vx, one.vy, one.vz)))
     }
 }
@@ -472,15 +472,25 @@ fn World.fill_arrow(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> 
     true
 }
 
+/// The way it flies, or flew into its block.
+fn Arrow.facing(one: Arrow) -> (f32, f32) {
+    let flat = std.f64.sqrt(one.vx * one.vx + one.vz * one.vz)
+    ((std.f64.atan2(one.vx, one.vz) * 360.0 / TURN).to_f32(), (std.f64.atan2(one.vy, flat) * 360.0 / TURN).to_f32())
+}
+
+/// Where it is now. The client takes the facing in here as it is.
+fn Arrow.moved(one: Arrow, ground: bool) -> std.bytes.Bytes {
+    let (yaw, pitch) = one.facing()
+    facing_sync(one.entity, (one.x, one.y, one.z), yaw, pitch, ground)
+}
+
 fn Arrow.appear(one: Arrow) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
-    let flat = std.f64.sqrt(one.vx * one.vx + one.vz * one.vz)
-    let yaw = (std.f64.atan2(one.vx, one.vz) * 360.0 / TURN).to_f32()
-    let pitch = (std.f64.atan2(one.vy, flat) * 360.0 / TURN).to_f32()
+    let (yaw, pitch) = one.facing()
     let speed = if one.stuck is .Some(_) { vascular.Vec3 { x: 0.0, y: 0.0, z: 0.0 } } else { vascular.Vec3 { x: one.vx, y: one.vy, z: one.vz } }
     let new = vascular.AddEntity {
         entity_id: one.entity.to_i32(), uuid: vascular.Uuid { hi: 2, lo: one.entity.to_u64() }, kind: one.type_id, x: one.x, y: one.y, z: one.z,
-        velocity: speed, pitch: turn_byte(pitch), yaw: turn_byte(yaw), head_yaw: turn_byte(yaw), data: one.owner.to_i32() + 1,
+        velocity: speed, pitch: turn_byte(pitch), yaw: turn_byte(yaw), head_yaw: turn_byte(yaw), data: std.num.max(one.owner, 0).to_i32(),
     }
     new.encode_out_play_add_entity(mut body)
     body

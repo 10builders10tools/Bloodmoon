@@ -139,11 +139,11 @@ fn use_on_block(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), 
 /// Flint and steel in a dispenser.
 fn World.ignite(mut w: World, front: (i32, i32, i32), item: inventory.Stack) -> Used {
     if !w.kindle(front, false) { return .Failed }
-    w.worn(item)
+    w.after_use(item)
 }
 
 /// A tool after one use.
-fn World.worn(mut w: World, item: inventory.Stack) -> Used {
+fn World.after_use(mut w: World, item: inventory.Stack) -> Used {
     let max = w.data.items[item.item].max_damage.to_u64()
     let level = w.survival.level(item, "unbreaking")
     if max == 0 || (level > 0 && w.ground.chance() < level.to_f64() / (level + 1).to_f64()) { return .Now { stack: item.dup() } }
@@ -213,7 +213,7 @@ fn World.use_item_of(mut w: World, at: (i32, i32, i32), slot: u64, facing: str) 
             .Spit
         },
         // shortcut: sheep only, add beehives and the other shearable mobs once the server has them.
-        "shears" => if w.shear_in(front) { w.worn(item) } else { .Failed },
+        "shears" => if w.shear_in(front) { w.after_use(item) } else { .Failed },
         _ => .Spit,
     }
 }

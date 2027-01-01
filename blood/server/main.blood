@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.24"
+pub const VERSION: str = "0.0.25"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -483,6 +483,10 @@ pub fn run(session: SessionServer) needs { std.sys.Clock, std.sys.Dns, std.sys.E
     world.pulse.day_offset = day.wrapping_sub(time)
     world.ops = load_ops(OPS_FILE)?
     world.online = args.online
+    let entropy = try { std.sys.Random.bytes(8)? } catch { _ => fail Bad { why: "no secure random numbers" } }
+    let secret: u64 = 0
+    for b in entropy { secret = (secret << 8) | b.to_u64() }
+    world.secrets = std.rand.seeded(secret)
     let names = state_names(world.data)
     world.survival.mode = args.mode
     assets.spawn = generator.spawn()

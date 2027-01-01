@@ -127,6 +127,8 @@ pub struct Vitals {
     told_absorption: f32,
     /// Speed, slowness, haste, fatigue and absorption levels and the held item's attack speed, as the client has them.
     told_body: (i32, i32, i32, i32, i32, f32),
+    /// Efficiency in the hand, aqua affinity and depth strider as the client last heard them.
+    told_gear: (u64, u64, u64),
     /// The head of the bed slept in.
     sleeping: Option<(i32, i32, i32)>,
     sleep_ticks: i32,
@@ -136,6 +138,8 @@ pub struct Vitals {
     /// The way to the next level, from 0 to 1.
     xp_progress: f32,
     xp_total: i32,
+    /// Where the enchanting table's offers come from, 0 before the first look.
+    xp_seed: i32,
     /// Ticks until the next orb may be taken.
     xp_delay: u8,
     /// The tick the next level up may be heard at.
@@ -149,8 +153,8 @@ pub fn Vitals.new() -> Vitals {
         mode: .Creative, health: MAX_HEALTH, food: MAX_FOOD, saturation: 5.0, exhaustion: 0.0, food_timer: 0, air: MAX_AIR, fire: -FIRE_GRACE,
         fall: 0.0, at: .None, ground: true, sprinting: false, gliding: false, grace: LOAD_GRACE, cooldown: 0, last_hurt: 0.0, dead_ticks: 0,
         digging: Digging { active: false, at: (0, 0, 0), start: 0, delayed: false, delayed_at: (0, 0, 0), delayed_start: 0, stage: -1, face: 0 },
-        using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, 0), effects: [], absorption: 0.0, told_absorption: 0.0, told_body: (0, 0, 0, 0, 0, 0.0),
-        sleeping: .None, sleep_ticks: 0, check_bed: false, xp_level: 0, xp_progress: 0.0, xp_total: 0, xp_delay: 0, level_sound: 0, xp_told: .None,
+        using: .None, moving: false, attack_ticks: 100, weapon: 0, step: 0.0, told: .None, told_air: (MAX_AIR, 0), effects: [], absorption: 0.0, told_absorption: 0.0, told_body: (0, 0, 0, 0, 0, 0.0), told_gear: (0, 0, 0),
+        sleeping: .None, sleep_ticks: 0, check_bed: false, xp_level: 0, xp_progress: 0.0, xp_total: 0, xp_seed: 0, xp_delay: 0, level_sound: 0, xp_told: .None,
     }
 }
 
@@ -321,6 +325,18 @@ fn damage_of(s: inventory.Stack) -> u64 {
 }
 
 /// Vanilla's `hurtAndBreak` on the stack in a slot of the player's inventory.
+/// Vanilla's thorns: what the armor of a player just hurt does back, each piece on its own.
+fn thorns(mut c: Conn, mut w: World) -> f32 {
+    let back = 0.0f32
+    for slot in FIRST_ARMOR..inventory.OFFHAND {
+        let level = w.survival.level(c.bag.menus[c.bag.top()].stacks[slot], "thorns")
+        if level == 0 || w.ground.chance() >= 0.15 * level.to_f64() { continue }
+        back += 1.0 + (w.ground.chance() * 4.0).to_f32()
+        wear(mut c, mut w, slot, 2)
+    }
+    back
+}
+
 fn wear(mut c: Conn, mut w: World, slot: u64, amount: u64) {
     if c.vitals.mode != .Survival { return }
     let menu = c.bag.top()
@@ -605,6 +621,8 @@ fn absorb(mut c: Conn, mut w: World, cause: Cause, amount: f32) -> f32 {
             }
         }
         protection += w.survival.level(s, "protection")
+        if cause == .Explosion { protection += 2 * w.survival.level(s, "blast_protection") }
+        if cause == .Arrow { protection += 2 * w.survival.level(s, "projectile_protection") }
         if cause == .Fall { protection += 3 * w.survival.level(s, "feather_falling") }
         if cause == .Lava || cause == .InFire || cause == .OnFire || cause == .HotFloor { protection += 2 * w.survival.level(s, "fire_protection") }
     }
@@ -748,7 +766,9 @@ fn die(mut c: Conn, mut w: World, cause: Cause, by: Option<Killer>) {
 fn respawn(mut c: Conn, mut w: World) {
     if !c.vitals.dead() { return }
     let mode = c.vitals.mode
+    let seed = c.vitals.xp_seed
     c.vitals = Vitals.new()
+    c.vitals.xp_seed = seed
     c.vitals.mode = mode
     c.vitals.moving = true
     // A bed may be far away in land that is not here yet, it is looked at once it is.
@@ -935,6 +955,7 @@ pub fn survive(mut c: Conn, mut w: World) {
     tick_effects(mut c, mut w)
     if c.vitals.dead() { return report(mut c) }
     tell_body(mut c, w)
+    tell_gear(mut c, w)
     // Creative players hit too, so these come before the rest is skipped.
     let held = c.bag.held(0)
     let weapon = if held.is_empty() { 0 } else { held.item }
@@ -1179,7 +1200,7 @@ pub fn Vitals.fields(v: Vitals) -> Vec<marrow.Field> {
         field("foodSaturationLevel", .Float(v.saturation)), field("foodExhaustionLevel", .Float(v.exhaustion)),
         field("foodTickTimer", .Int(v.food_timer)), field("Air", .Short(std.num.clamp(v.air, -20, MAX_AIR).to_i64().to_i16())),
         field("Fire", .Short(std.num.clamp(v.fire, -FIRE_GRACE, 32000).to_i64().to_i16())), field("fall_distance", .Double(v.fall)),
-        field("XpLevel", .Int(v.xp_level)), field("XpP", .Float(v.xp_progress)), field("XpTotal", .Int(v.xp_total)),
+        field("XpLevel", .Int(v.xp_level)), field("XpP", .Float(v.xp_progress)), field("XpTotal", .Int(v.xp_total)), field("XpSeed", .Int(v.xp_seed)),
         field("AbsorptionAmount", .Float(v.absorption)), field("active_effects", .List(saved_effects(v))),
     ]
 }
@@ -1191,6 +1212,7 @@ pub fn Vitals.restore(mut v: Vitals, f: marrow.Field) {
         if f.name == "foodTickTimer" { v.food_timer = std.num.clamp(n, 0, 80) }
         if f.name == "XpLevel" { v.xp_level = std.num.clamp(n, 0, MAX_LEVEL) }
         if f.name == "XpTotal" { v.xp_total = std.num.max(n, 0) }
+        if f.name == "XpSeed" { v.xp_seed = n }
     } else if f.tag is .Float(n) {
         if !n.is_finite() { return }
         if f.name == "AbsorptionAmount" { v.absorption = std.f32.clamp(n, 0.0, 1024.0) }

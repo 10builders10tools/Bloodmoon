@@ -126,30 +126,32 @@ fn sent(mut w: World, kind: Kind, to: (i32, i32, i32), ticks: u64) -> (f64, f64,
     (m.x, m.y, m.z, m.health)
 }
 
-test "a spider that hangs over the edge of a single block walks off it without spinning" {
+test "a spider that hangs over the edge of a block in the air walks off it without spinning" {
     provide { std.sys.Host } {
-        let w = survival_world()?
-        put(mut w, (0, 0, 0), state_of(w, "stone", []))
-        let places: [(f64, f64); 4] = [(1.1, 0.5), (0.5, -0.3), (-0.2, 1.2), (0.5, 0.5)]
-        for (dx, dz) in places {
-            let .Some(id) = w.spawn_mob(.Spider, dx, 1.0, dz) else { assert false
-                return }
-            let .Some(m) = w.herd.mobs.remove(id) else { return }
-            m.brain.rules.clear()
-            let none: Vec<Prey> = []
-            for _ in 0..3 { w.travel_mob(mut m, 0.0, false) }
-            assert w.walk_to(mut m, (-5, 0, 4), 1.0)
-            let spun: f32 = 0.0
-            for _ in 0..100 {
-                let yaw = m.yaw
-                let (drive, jump) = w.think(mut m, none)
-                w.travel_mob(mut m, drive, jump)
-                let turn = std.f32.abs(m.yaw - yaw)
-                spun += std.f32.min(turn, 360.0 - turn)
+        for top in 1i32..4 {
+            let w = survival_world()?
+            put(mut w, (0, top - 1, 0), state_of(w, "stone", []))
+            let places: [(f64, f64); 4] = [(1.1, 0.5), (0.5, -0.3), (-0.2, 1.2), (0.5, 0.5)]
+            for (dx, dz) in places {
+                let .Some(id) = w.spawn_mob(.Spider, dx, top.to_f64(), dz) else { assert false
+                    return }
+                let .Some(m) = w.herd.mobs.remove(id) else { return }
+                m.brain.rules.clear()
+                let none: Vec<Prey> = []
+                for _ in 0..3 { w.travel_mob(mut m, 0.0, false) }
+                assert w.walk_to(mut m, (-5, 0, 4), 1.0)
+                let spun: f32 = 0.0
+                for _ in 0..100 {
+                    let yaw = m.yaw
+                    let (drive, jump) = w.think(mut m, none)
+                    w.travel_mob(mut m, drive, jump)
+                    let turn = std.f32.abs(m.yaw - yaw)
+                    spun += std.f32.min(turn, 360.0 - turn)
+                }
+                // about one turn while it drops off the block is fine, standing there it made more than twenty
+                assert spun < 540.0
+                assert std.f64.abs(m.x + 4.5) < 1.6 && std.f64.abs(m.z - 4.5) < 1.6 && m.y < 0.5
             }
-            // about one turn while it drops off the block is fine, standing there it made more than twenty
-            assert spun < 720.0
-            assert std.f64.abs(m.x + 4.5) < 1.6 && std.f64.abs(m.z - 4.5) < 1.6 && m.y < 0.5
         }
     }
 }

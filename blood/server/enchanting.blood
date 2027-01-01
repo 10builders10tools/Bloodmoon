@@ -1,0 +1,640 @@
+// The enchanting table, the anvil and the grindstone, as vanilla's menus of those names.
+namespace server
+
+const LAPIS_SLOT: u64 = 42
+const ITEM_SLOT: u64 = 41
+const SHELF_LIMIT: i32 = 15
+/// Makes the numbers beside the slots positive for `Bag.bars`.
+const BAR_ZERO: i64 = 2147483648
+const TOO_EXPENSIVE: u64 = 40
+const MAX_NAME: u64 = 50
+const ANVIL_WEARS: f64 = 0.12
+const ANVIL_BROKE_EVENT: i32 = 1029
+const ANVIL_USED_EVENT: i32 = 1030
+const GRINDSTONE_EVENT: i32 = 1042
+const NAME_PART: str = "minecraft:custom_name"
+const REPAIR_COST_PART: str = "minecraft:repair_cost"
+const STORED_PART: str = "minecraft:stored_enchantments"
+
+/// One enchantment's numbers from the datapack.
+pub struct Enchant {
+    weight: i32,
+    max_level: u64,
+    min_base: i32,
+    min_step: i32,
+    max_base: i32,
+    max_step: i32,
+    anvil_cost: u64,
+    /// Item tags: what it goes on, and what a table offers it for when that is narrower.
+    supported: str,
+    primary: str,
+    exclusive: Vec<u64>,
+    curse: bool,
+    /// Its place among the table's enchantments, which the draw depends on.
+    table: Option<u64>,
+}
+
+fn Enchant.min_cost(e: Enchant, level: u64) -> i32 { e.min_base + e.min_step * (level.to_i64().to_i32() - 1) }
+
+fn Enchant.max_cost(e: Enchant, level: u64) -> i32 { e.max_base + e.max_step * (level.to_i64().to_i32() - 1) }
+
+/// The names a tag of enchantments lists, its own tags followed.
+fn tag_names(datapack: str, tag: str, mut into: Vec<str>, depth: u64) needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let d = std.json.Doc.new()
+    load(mut d, "$datapack/tags/enchantment/${without_namespace(tag)}.json")?
+    let root = d.root()
+    let .Some(values) = root.get("values") else { fail Bad { why: "tag $tag has no values" } }
+    let list = values.elems()
+    while list.next(values) is .Some(one) {
+        let name = one.as_str() ?? ""
+        if !name.starts_with("#") { into.push(without_namespace(name)) } else if depth < 4 { tag_names(datapack, name[1..name.len()].clone(), mut into, depth + 1)? }
+    }
+}
+
+fn index_of(names: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..names.len() { if names[i] == name { return .Some(i) } }
+    .None
+}
+
+fn cost_at(node: std.json.DocNode, key: str, part: str) -> i32 { if node.get(key) is .Some(v) { float_at(v, part, 0.0).to_i32() } else { 0 } }
+
+/// The definitions of `names`, by the same ids.
+fn load_enchants(datapack: str, names: Vec<str>) -> Vec<Enchant> needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let table: Vec<str> = []
+    tag_names(datapack, "in_enchanting_table", mut table, 0)?
+    let curses: Vec<str> = []
+    tag_names(datapack, "curse", mut curses, 0)?
+    let out: Vec<Enchant> = []
+    for name in names {
+        let d = std.json.Doc.new()
+        load(mut d, "$datapack/enchantment/$name.json")?
+        let root = d.root()
+        let exclusive: Vec<u64> = []
+        let set = text_at(root, "exclusive_set")
+        if set.starts_with("#") {
+            let others: Vec<str> = []
+            tag_names(datapack, set[1..set.len()].clone(), mut others, 0)?
+            for other in others { if index_of(names, other) is .Some(i) { exclusive.push(i) } }
+        }
+        let supported = text_at(root, "supported_items")
+        let primary = text_at(root, "primary_items")
+        out.push(Enchant {
+            weight: float_at(root, "weight", 0.0).to_i32(), max_level: float_at(root, "max_level", 1.0).to_i32().to_i64().to_u64(),
+            min_base: cost_at(root, "min_cost", "base"), min_step: cost_at(root, "min_cost", "per_level_above_first"),
+            max_base: cost_at(root, "max_cost", "base"), max_step: cost_at(root, "max_cost", "per_level_above_first"),
+            anvil_cost: float_at(root, "anvil_cost", 1.0).to_i32().to_i64().to_u64(),
+            supported: if supported.starts_with("#") { supported[1..supported.len()].clone() } else { supported },
+            primary: if primary.starts_with("#") { primary[1..primary.len()].clone() } else { primary },
+            exclusive, curse: curses.contains(name), table: index_of(table, name),
+        })
+    }
+    out
+}
+
+// ---- components
+
+/// Enchantment ids and levels of one component.
+fn enchants_in(s: inventory.Stack, part: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for c in s.patch {
+        if c.name != part || c.removed { continue }
+        let r = std.bytes.Reader.new(c.data.view_of())
+        let count = read_varint(mut r) catch { Bad { .. } => 0u64 }
+        for _ in 0..std.num.min(count, 64) {
+            let id = read_varint(mut r) catch { Bad { .. } => return out }
+            let level = read_varint(mut r) catch { Bad { .. } => return out }
+            out.push((id, std.num.min(level, 255)))
+        }
+    }
+    out
+}
+
+/// The stack with the component `name` set to `data`, or without it when `data` is empty.
+fn with_part(s: inventory.Stack, name: str, move data: Vec<u8>) -> inventory.Stack {
+    let out = s.dup()
+    let patch: Vec<inventory.Component> = []
+    for p in out.patch {
+        if p.name != name { patch.push(inventory.Component { name: p.name.clone(), removed: p.removed, data: p.data.clone() }) }
+    }
+    if !data.is_empty() { patch.push(inventory.Component { name: name.clone(), removed: false, data }) }
+    out.patch = move patch
+    out
+}
+
+fn with_number(s: inventory.Stack, name: str, n: u64) -> inventory.Stack {
+    let data = std.bytes.Bytes.new()
+    if n > 0 { put_varint(mut data, n) }
+    with_part(s, name, std.bytes.Bytes.into_vec(move data))
+}
+
+fn number_in(s: inventory.Stack, name: str) -> u64 {
+    for c in s.patch {
+        if c.name != name || c.removed { continue }
+        let r = std.bytes.Reader.new(c.data.view_of())
+        return read_varint(mut r) catch { Bad { .. } => 0u64 }
+    }
+    0
+}
+
+fn with_enchants(s: inventory.Stack, part: str, list: Vec<(u64, u64)>) -> inventory.Stack {
+    let data = std.bytes.Bytes.new()
+    if !list.is_empty() {
+        put_varint(mut data, list.len())
+        for (id, level) in list {
+            put_varint(mut data, id)
+            put_varint(mut data, level)
+        }
+    }
+    with_part(s, part, std.bytes.Bytes.into_vec(move data))
+}
+
+/// A book keeps its enchantments apart, where they do nothing.
+fn World.part_of(w: World, s: inventory.Stack) -> str { if w.item_name(s.item) == "enchanted_book" { STORED_PART.clone() } else { ENCHANTMENTS_PART.clone() } }
+
+fn World.item_in(w: World, tag: str, item: u64) -> bool {
+    if tag.starts_with("minecraft:enchantable/") || tag.starts_with("minecraft:") { tagged(w.data, "item", tag, item) } else { false }
+}
+
+fn World.named(w: World, s: inventory.Stack, name: str) -> inventory.Stack {
+    let .Some(id) = w.items.menus.items.find(name) else { return s.dup() }
+    let out = s.dup()
+    out.item = id
+    out
+}
+
+// ---- the table
+
+/// Java's `Random`, so that a seed gives vanilla's offers.
+struct JavaRandom { seed: u64 }
+
+@overflow(wrap)
+fn JavaRandom.of(seed: i64) -> JavaRandom {
+    let wide = if seed < 0 { 0xFFFFFFFFFFFFFFFF - (-(seed + 1)).to_u64() } else { seed.to_u64() }
+    JavaRandom { seed: (wide ^ 0x5DEECE66D) & 0xFFFFFFFFFFFF }
+}
+
+@overflow(wrap)
+fn JavaRandom.next(mut r: JavaRandom, bits: u32) -> u64 {
+    r.seed = (r.seed * 0x5DEECE66D + 0xB) & 0xFFFFFFFFFFFF
+    r.seed >> (48u32 - bits).to_u64()
+}
+
+fn JavaRandom.below(mut r: JavaRandom, bound: i32) -> i32 {
+    let n = bound.to_i64().to_u64()
+    if (n & (n - 1)) == 0 { return ((n * r.next(31)) >> 31).to_u32().to_i32() }
+    loop (tries: u64 = 0) {
+        let bits = r.next(31)
+        let value = bits % n
+        // Draws past the last full run of `n` are thrown away, as Java does.
+        if bits - value + (n - 1) < 2147483648 || tries > 64 { return value.to_u32().to_i32() }
+        continue(tries + 1)
+    }
+}
+
+fn JavaRandom.float(mut r: JavaRandom) -> f32 { (r.next(24).to_f64() / 16777216.0).to_f32() }
+
+/// Bookshelves two blocks out with nothing in the way.
+fn World.shelves(w: World, at: (i32, i32, i32)) -> i32 {
+    let n = 0i32
+    for dy in 0i32..2 {
+        for dx in -2i32..3 {
+            for dz in -2i32..3 {
+                if dx != -2 && dx != 2 && dz != -2 && dz != 2 { continue }
+                let shelf = w.block(at.0 + dx, at.1 + dy, at.2 + dz) ?? 0
+                if !tagged(w.data, "block", "minecraft:enchantment_power_provider", w.data.states[shelf.to_u64()].block.to_u64()) { continue }
+                let between = w.block(at.0 + dx / 2, at.1 + dy, at.2 + dz / 2) ?? 0
+                if tagged(w.data, "block", "minecraft:enchantment_power_transmitter", w.data.states[between.to_u64()].block.to_u64()) { n += 1 }
+            }
+        }
+    }
+    std.num.min(n, SHELF_LIMIT)
+}
+
+/// What a table's slot of `cost` levels puts on the item, with the draw after it.
+fn World.table_list(w: World, s: inventory.Stack, seed: i32, slot: i32, cost: i32) -> (Vec<(u64, u64)>, JavaRandom) {
+    let random = JavaRandom.of(seed.to_i64() + slot.to_i64())
+    let results: Vec<(u64, u64)> = []
+    let value = w.items.menus.items.list[s.item].enchantable.to_i64().to_i32()
+    if value == 0 { return (results, random) }
+    let power = cost + 1 + random.below(value / 4 + 1) + random.below(value / 4 + 1)
+    let span = (random.float() + random.float() - 1.0) * 0.15
+    power = std.num.max((power.to_f64().to_f32() + power.to_f64().to_f32() * span + 0.5).floor().to_i32(), 1)
+    let book = w.item_name(s.item) == "book"
+    // Every enchantment the power reaches, at its highest such level, in the tag's order.
+    let pool: Vec<(u64, u64)> = []
+    let places: Vec<u64> = []
+    for id in 0..w.survival.defs.len() {
+        let e = w.survival.defs[id].table
+        let .Some(place) = e else { continue }
+        let tag = if w.survival.defs[id].primary.is_empty() { w.survival.defs[id].supported.clone() } else { w.survival.defs[id].primary.clone() }
+        if !book && !w.item_in(tag, s.item) { continue }
+        for down in 0..w.survival.defs[id].max_level {
+            let level = w.survival.defs[id].max_level - down
+            if power >= w.survival.defs[id].min_cost(level) && power <= w.survival.defs[id].max_cost(level) {
+                let at = 0u64
+                while at < places.len() && places[at] < place { at += 1 }
+                places.push(place)
+                pool.push((id, level))
+                for k in 0..places.len() - 1 - at {
+                    let i = places.len() - 1 - k
+                    let (p, q) = (places[i - 1], pool[i - 1])
+                    places[i - 1] = places[i]
+                    pool[i - 1] = pool[i]
+                    places[i] = p
+                    pool[i] = q
+                }
+                break
+            }
+        }
+    }
+    if pool.is_empty() { return (results, random) }
+    results.push(w.weighed(pool, mut random))
+    while random.below(50) <= power {
+        let last = results[results.len() - 1]
+        let left: Vec<(u64, u64)> = []
+        for one in pool { if w.compatible(one.0, last.0) { left.push(one) } }
+        pool = move left
+        if pool.is_empty() { break }
+        results.push(w.weighed(pool, mut random))
+        power = power / 2
+    }
+    if book && results.len() > 1 {
+        let drop = random.below(results.len().to_u32().to_i32()).to_i64().to_u64()
+        let kept: Vec<(u64, u64)> = []
+        for i in 0..results.len() { if i != drop { kept.push(results[i]) } }
+        results = move kept
+    }
+    (results, random)
+}
+
+fn World.weighed(w: World, pool: Vec<(u64, u64)>, mut random: JavaRandom) -> (u64, u64) {
+    let total = 0i32
+    for one in pool { total += w.survival.defs[one.0].weight }
+    let pick = random.below(std.num.max(total, 1))
+    for one in pool {
+        pick -= w.survival.defs[one.0].weight
+        if pick < 0 { return one }
+    }
+    pool[0]
+}
+
+fn World.compatible(w: World, a: u64, b: u64) -> bool {
+    // Ids come from items, which a creative client writes.
+    if a >= w.survival.defs.len() || b >= w.survival.defs.len() { return false }
+    a != b && !w.survival.defs[a].exclusive.contains(b) && !w.survival.defs[b].exclusive.contains(a)
+}
+
+/// Costs, then the enchantment and level hinted at for each, -1 for none.
+fn World.offers(w: World, s: inventory.Stack, seed: i32, shelves: i32) -> Vec<i32> {
+    let out: Vec<i32> = [0, 0, 0, seed, -1, -1, -1, -1, -1, -1]
+    if s.is_empty() || w.items.menus.items.list[s.item].enchantable == 0 || !enchants_in(s, ENCHANTMENTS_PART).is_empty() { return out }
+    let random = JavaRandom.of(seed.to_i64())
+    for i in 0i32..3 {
+        let picked = random.below(8) + 1 + (shelves >> 1) + random.below(shelves + 1)
+        let cost = if i == 0 { std.num.max(picked / 3, 1) } else if i == 1 { picked * 2 / 3 + 1 } else { std.num.max(picked, shelves * 2) }
+        out[i.to_i64().to_u64()] = if cost < i + 1 { 0 } else { cost }
+    }
+    for i in 0i32..3 {
+        let at = i.to_i64().to_u64()
+        if out[at] == 0 { continue }
+        let (list, after) = w.table_list(s, seed, i, out[at])
+        if list.is_empty() { continue }
+        let one = list[after.below(list.len().to_u32().to_i32()).to_i64().to_u64()]
+        out[4 + at] = one.0.to_u32().to_i32()
+        out[7 + at] = one.1.to_u32().to_i32()
+    }
+    out
+}
+
+/// Not 0, which stands for not drawn yet.
+fn World.new_seed(mut w: World) -> i32 {
+    let n = (w.secrets.below(4294967296).to_i64() - 2147483648).to_i32()
+    if n == 0 { 1 } else { n }
+}
+
+/// A button of the enchanting table.
+pub fn press_button(mut c: Conn, mut w: World, button: i32) {
+    let top = c.bag.top()
+    if button < 0 || button > 2 || c.bag.menus[top].kind != inventory.Kind.Enchant { return }
+    let s = c.bag.menus[top].stacks[ITEM_SLOT].dup()
+    let lapis = c.bag.menus[top].stacks[LAPIS_SLOT].count
+    let paid = button.to_i64().to_u64() + 1
+    let creative = c.vitals.mode == .Creative
+    if s.is_empty() || c.bag.bars.len() < 3 { return }
+    // The cost the client was shown.
+    let cost = (c.bag.bars[button.to_i64().to_u64()].to_i64() - BAR_ZERO).to_i32()
+    let level = c.vitals.xp_level
+    if cost <= 0 || !enchants_in(s, ENCHANTMENTS_PART).is_empty() { return }
+    if !creative && (lapis < paid || level < paid.to_u32().to_i32() || level < cost) { return }
+    let (list, _) = w.table_list(s, c.vitals.xp_seed, button, cost)
+    if list.is_empty() { return }
+    let made = if w.item_name(s.item) == "book" { w.named(s, "enchanted_book") } else { s }
+    let part = w.part_of(made)
+    c.bag.menus[top].stacks[ITEM_SLOT] = with_enchants(made, part, list)
+    if !creative {
+        c.bag.menus[top].stacks[LAPIS_SLOT].shrink(paid)
+        give_levels(mut c, mut w, -(paid.to_i64().to_u64().to_i64()))
+    }
+    c.vitals.xp_seed = w.new_seed()
+    let at = c.window_at
+    w.sound("block.enchantment_table.use", at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5)
+    show_station(mut c, mut w)
+}
+
+// ---- the anvil
+
+/// The text of a custom name written as a plain string.
+fn name_in(s: inventory.Stack) -> Option<str> {
+    for c in s.patch {
+        if c.name != NAME_PART || c.removed { continue }
+        if c.data.len() < 3 || c.data[0] != TAG_STRING { return .Some("") }
+        return .Some(std.text.from_utf8(c.data.slice(3, c.data.len())) catch { std.Malformed { .. } => "" })
+    }
+    .None
+}
+
+fn named_part(s: inventory.Stack, name: str) -> inventory.Stack {
+    let data = std.bytes.Bytes.new()
+    if !name.is_empty() {
+        data.push_byte(TAG_STRING)
+        data.push_u16_be(name.len().to_u16())
+        data.push_str(name)
+    }
+    with_part(s, NAME_PART, std.bytes.Bytes.into_vec(move data))
+}
+
+/// What a player typed, without colors and control characters. `.None` when it is too long.
+fn clean_name(typed: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let length = 0u64
+    let at = 0u64
+    let chars = typed.chars()
+    while chars.next() is .Some(ch) {
+        let u: u32 = ch
+        let from = at
+        at += if u < 128 { 1u64 } else if u < 2048 { 2 } else if u < 65536 { 3 } else { 4 }
+        // shortcut: nothing past the basic plane, the name's NBT would need Java's pairs.
+        if u < 32 || u == 127 || u == 167 || u > 65535 { continue }
+        for i in from..at { out.push_byte(typed.byte(i)) }
+        length += 1
+        if length > MAX_NAME { return .None }
+    }
+    .Some(out.to_str() catch { std.Malformed { .. } => "" })
+}
+
+fn World.repairs(w: World, s: inventory.Stack, with: inventory.Stack) -> bool {
+    let by = w.items.menus.items.list[s.item].repair.clone()
+    if by.starts_with("#") { tagged(w.data, "item", by[1..by.len()].clone(), with.item) } else { !by.is_empty() && without_namespace(by) == w.item_name(with.item) }
+}
+
+struct Forged { result: inventory.Stack, cost: u64, uses: u64 }
+
+fn nothing() -> Forged { Forged { result: inventory.Stack.empty(), cost: 0, uses: 0 } }
+
+/// Vanilla's `AnvilMenu.createResult`.
+fn World.forge(w: World, input: inventory.Stack, extra: inventory.Stack, rename: Option<str>, creative: bool) -> Forged {
+    if input.is_empty() { return nothing() }
+    let result = input.dup()
+    let part = w.part_of(input)
+    let list = enchants_in(result, part)
+    let tax = number_in(input, REPAIR_COST_PART) + number_in(extra, REPAIR_COST_PART)
+    let price = 0u64
+    let uses = 0u64
+    let max = w.data.items[input.item].max_damage.to_u64()
+    if !extra.is_empty() {
+        let book = !enchants_in(extra, STORED_PART).is_empty()
+        if max > 0 && w.repairs(input, extra) {
+            let mend = std.num.min(damage_of(result), max / 4)
+            if mend == 0 { return nothing() }
+            while mend > 0 && uses < extra.count {
+                let left = damage_of(result) - mend
+                result = with_number(result, DAMAGE_PART, left)
+                price += 1
+                uses += 1
+                mend = std.num.min(left, max / 4)
+            }
+        } else {
+            if !book && (input.item != extra.item || max == 0) { return nothing() }
+            uses = extra.count
+            if !book {
+                let first = max.saturating_sub(damage_of(input))
+                let second = max.saturating_sub(damage_of(extra))
+                let damage = max.saturating_sub(first + second + max * 12 / 100)
+                if damage < damage_of(result) {
+                    result = with_number(result, DAMAGE_PART, damage)
+                    price += 2
+                }
+            }
+            let fits = false
+            let refused = false
+            let from: str = if book { STORED_PART.clone() } else { w.part_of(extra) }
+            for (id, theirs) in enchants_in(extra, from) {
+                if id >= w.survival.defs.len() { continue }
+                let mine = 0u64
+                let at: Option<u64> = .None
+                for i in 0..list.len() {
+                    if list[i].0 == id {
+                        mine = list[i].1
+                        at = .Some(i)
+                    }
+                }
+                let level = if mine == theirs { theirs + 1 } else { std.num.max(theirs, mine) }
+                let ok = creative || w.item_name(input.item) == "enchanted_book" || w.item_in(w.survival.defs[id].supported.clone(), input.item)
+                for other in list {
+                    if other.0 != id && !w.compatible(id, other.0) {
+                        ok = false
+                        price += 1
+                    }
+                }
+                if !ok {
+                    refused = true
+                    continue
+                }
+                fits = true
+                level = std.num.min(level, w.survival.defs[id].max_level)
+                if at is .Some(i) { list[i] = (id, level) } else { list.push((id, level)) }
+                let fee = w.survival.defs[id].anvil_cost
+                if book { fee = std.num.max(1, fee / 2) }
+                price += fee * level
+                if input.count > 1 { price = TOO_EXPENSIVE }
+            }
+            if refused && !fits { return nothing() }
+        }
+    }
+    let naming = 0u64
+    if rename is .Some(typed) {
+        let old = name_in(input)
+        if !typed.is_empty() {
+            if !(old is .Some(had) && had == typed) {
+                naming = 1
+                result = named_part(result, typed)
+            }
+        } else if old is .Some(_) {
+            naming = 1
+            result = named_part(result, "")
+        }
+        price += naming
+    }
+    if price == 0 { return nothing() }
+    let cost = std.num.min(tax + price, 2147483647)
+    let only_name = naming == price
+    if only_name && cost >= TOO_EXPENSIVE { cost = TOO_EXPENSIVE - 1 }
+    if cost >= TOO_EXPENSIVE && !creative { return Forged { result: inventory.Stack.empty(), cost, uses: 0 } }
+    let base = std.num.max(number_in(result, REPAIR_COST_PART), number_in(extra, REPAIR_COST_PART))
+    if !only_name { base = std.num.min(base * 2 + 1, 2147483647) }
+    result = with_number(result, REPAIR_COST_PART, base)
+    result = with_enchants(result, part, list)
+    Forged { result, cost, uses }
+}
+
+/// What was typed into the anvil's name field.
+pub fn rename(mut c: Conn, mut w: World, typed: str) {
+    let top = c.bag.top()
+    if c.bag.menus[top].kind != inventory.Kind.Anvil { return }
+    let .Some(name) = clean_name(typed) else { return }
+    c.bag.rename = .Some(name)
+    show_station(mut c, mut w)
+}
+
+// ---- the grindstone
+
+fn World.worn(w: World, s: inventory.Stack) -> Vec<(u64, u64)> { enchants_in(s, w.part_of(s)) }
+
+/// Only the curses stay, and the item is as cheap at an anvil as its curses make it.
+fn World.stripped(w: World, s: inventory.Stack, list: Vec<(u64, u64)>) -> inventory.Stack {
+    let curses: Vec<(u64, u64)> = []
+    let tax = 0u64
+    for one in list {
+        if one.0 < w.survival.defs.len() && w.survival.defs[one.0].curse {
+            curses.push(one)
+            tax = tax * 2 + 1
+        }
+    }
+    let out = with_enchants(s, w.part_of(s), [])
+    if w.item_name(out.item) == "enchanted_book" && curses.is_empty() { out = w.named(out, "book") }
+    let part = w.part_of(out)
+    with_number(with_enchants(out, part, curses), REPAIR_COST_PART, tax)
+}
+
+/// Vanilla's `GrindstoneMenu.computeResult`.
+fn World.ground_down(w: World, a: inventory.Stack, b: inventory.Stack) -> inventory.Stack {
+    if a.count > 1 || b.count > 1 || (a.is_empty() && b.is_empty()) { return inventory.Stack.empty() }
+    if a.is_empty() || b.is_empty() {
+        let one = if a.is_empty() { b.dup() } else { a.dup() }
+        let list = w.worn(one)
+        return if list.is_empty() { inventory.Stack.empty() } else { w.stripped(one, list) }
+    }
+    if a.item != b.item { return inventory.Stack.empty() }
+    let max = w.data.items[a.item].max_damage.to_u64()
+    let out = a.dup()
+    if max > 0 {
+        let left = max.saturating_sub(damage_of(a)) + max.saturating_sub(damage_of(b)) + max * 5 / 100
+        out = with_number(out, DAMAGE_PART, max.saturating_sub(left))
+    } else {
+        if a.max_size(w.items.menus.items) < 2 || !a.same(b) { return inventory.Stack.empty() }
+        out.count = 2
+    }
+    let list = w.worn(out)
+    for (id, level) in w.worn(b) {
+        let at: Option<u64> = .None
+        for i in 0..list.len() { if list[i].0 == id { at = .Some(i) } }
+        if at is .Some(i) {
+            if !(id < w.survival.defs.len() && w.survival.defs[id].curse) { list[i] = (id, std.num.max(level, list[i].1)) }
+        } else {
+            list.push((id, level))
+        }
+    }
+    w.stripped(out, list)
+}
+
+/// The levels' worth of what a grindstone takes off.
+fn World.value_of(w: World, s: inventory.Stack) -> u64 {
+    let n = 0u64
+    for (id, level) in w.worn(s) {
+        if id < w.survival.defs.len() && !w.survival.defs[id].curse { n += std.num.max(w.survival.defs[id].min_cost(level), 0).to_i64().to_u64() }
+    }
+    n
+}
+
+// ---- the windows
+
+/// Before a click, so that an anvil knows what the player can pay.
+fn station_level(mut c: Conn) {
+    let top = c.bag.top()
+    c.bag.menus[top].levels = c.vitals.xp_level.to_i64().to_u64()
+    c.bag.menus[top].creative = c.vitals.mode == .Creative
+}
+
+/// Settles a result just taken, then shows what is there now.
+fn settle_station(mut c: Conn, mut w: World) {
+    let top = c.bag.top()
+    let paid = std.mem.replace(mut c.bag.menus[top].paid, .None)
+    let kind = c.bag.menus[top].kind
+    let at = c.window_at
+    if paid is .Some(amount) && kind == inventory.Kind.Anvil {
+        if c.vitals.mode != .Creative { give_levels(mut c, mut w, -(amount.to_i64())) }
+        let state = w.block(at.0, at.1, at.2) ?? 0
+        let event = ANVIL_USED_EVENT
+        // another player may have swapped the block since the window was last looked at
+        if c.vitals.mode != .Creative && w.opens(at) == .Anvil && w.ground.chance() < ANVIL_WEARS {
+            let next = w.pulse.worn_anvil(state)
+            if next is .None { event = ANVIL_BROKE_EVENT }
+            w.put_state(at, next ?? 0)
+        }
+        w.level_event(at.0, at.1, at.2, event, 0, -1)
+        c.bag.rename = .None
+    }
+    if paid is .Some(amount) && kind == inventory.Kind.Grindstone {
+        if amount > 0 {
+            let half = (amount + 1) / 2
+            w.award((at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5), half + w.herd.below(half))
+        }
+        w.level_event(at.0, at.1, at.2, GRINDSTONE_EVENT, 0, -1)
+    }
+    show_station(mut c, mut w)
+}
+
+/// The low 16 bits, which is what the protocol carries and all a client learns of a seed.
+fn short_of(n: i32) -> i16 { (((n.to_i64() + BAR_ZERO + 32768) % 65536) - 32768).to_i16() }
+
+/// Opens with the window: draws the first seed.
+pub fn station(mut c: Conn, mut w: World) {
+    if c.vitals.xp_seed == 0 { c.vitals.xp_seed = w.new_seed() }
+    show_station(mut c, mut w)
+}
+
+/// Works out the result or the offers and sends the numbers beside the slots that changed.
+fn show_station(mut c: Conn, mut w: World) {
+    let top = c.bag.top()
+    let kind = c.bag.menus[top].kind
+    if c.bag.window == 0 { return }
+    let first = c.bag.menus[top].stacks[ITEM_SLOT].dup()
+    let now: Vec<i32> = []
+    if kind == inventory.Kind.Enchant {
+        now = w.offers(first, c.vitals.xp_seed, w.shelves(c.window_at))
+    } else if kind == inventory.Kind.Anvil {
+        if first.is_empty() { c.bag.rename = .None }
+        let made = w.forge(first, c.bag.menus[top].stacks[LAPIS_SLOT].dup(), c.bag.rename.clone(), c.vitals.mode == .Creative)
+        now.push(std.num.min(made.cost, 32767).to_u32().to_i32())
+        c.bag.menus[top].result = made.result.dup()
+        c.bag.menus[top].cost = made.cost
+        c.bag.menus[top].uses = made.uses
+    } else if kind == inventory.Kind.Grindstone {
+        let second = c.bag.menus[top].stacks[LAPIS_SLOT].dup()
+        c.bag.menus[top].result = w.ground_down(first, second)
+        c.bag.menus[top].cost = w.value_of(first) + w.value_of(second)
+    } else {
+        return
+    }
+    for i in 0..now.len() {
+        let value = (now[i].to_i64() + BAR_ZERO).to_u64()
+        if i < c.bag.bars.len() && c.bag.bars[i] == value { continue }
+        let body = std.bytes.Bytes.new()
+        let data = vascular.ContainerData { window: c.bag.window, property: i.to_u32().to_i32().to_i16(), value: short_of(now[i]) }
+        data.encode_out_play_container_set_data(mut body)
+        send(mut c, body)
+    }
+    let told: Vec<u64> = []
+    for n in now { told.push((n.to_i64() + BAR_ZERO).to_u64()) }
+    c.bag.bars = move told
+}

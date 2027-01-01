@@ -23,10 +23,10 @@ pub fn Mode.from_wire(n: u64) -> Option<Mode> {
 }
 
 @derive(Copy, Eq)
-pub enum Kind { Player, Crafting, Chest, Furnace }
+pub enum Kind { Player, Crafting, Chest, Furnace, Enchant, Anvil, Grindstone }
 
 @derive(Copy, Eq)
-pub enum SlotKind { Box, Normal, Armor { equip: Equip }, Fuel, Output, Result, Disabled }
+pub enum SlotKind { Box, Normal, Armor { equip: Equip }, Fuel, Output, Result, Disabled, Single, Lapis, Worn }
 
 @derive(Copy)
 pub struct Slot { pub at: u64, pub kind: SlotKind }
@@ -48,6 +48,15 @@ pub struct Menu {
     pub selected: u64 = 0
     pub cooker: Cooker = Cooker.Smelting
     pub creative: bool = false
+    /// Slots after the player's that go back to them when the window closes.
+    pub inputs: u64 = 0
+    /// An anvil or grindstone: what its result costs in levels (or gives in experience), the
+    /// player's levels, and how many of the second input taking it uses up.
+    pub cost: u64 = 0
+    pub levels: u64 = 0
+    pub uses: u64 = 0
+    /// The cost of a result just taken, for the caller to settle.
+    pub paid: Option<u64> = Option.None
     drag: Vec<u64>
 }
 
@@ -77,6 +86,7 @@ fn blank(kind: Kind, extra: u64) -> Menu {
 fn crafting(kind: Kind, width: u64) -> Menu {
     let m = blank(kind, width * width)
     m.grid_width = width
+    m.inputs = width * width
     m.add(0, .Result)
     for i in 0..width * width { m.add(PLAYER_SIZE + i, .Normal) }
     m
@@ -129,6 +139,28 @@ pub fn Menu.furnace(cooker: Cooker) -> Menu {
     m
 }
 
+/// The item and the lapis of an enchanting table.
+pub fn Menu.enchanting() -> Menu {
+    let m = blank(.Enchant, 2)
+    m.inputs = 2
+    m.add(PLAYER_SIZE, .Single)
+    m.add(PLAYER_SIZE + 1, .Lapis)
+    m.add_player()
+    m
+}
+
+/// Two inputs and a result the caller works out, for an anvil or a grindstone.
+pub fn Menu.station(kind: Kind) -> Menu {
+    let m = blank(kind, 2)
+    m.inputs = 2
+    let slot: SlotKind = if kind == .Grindstone { .Worn } else { .Normal }
+    m.add(PLAYER_SIZE, slot)
+    m.add(PLAYER_SIZE + 1, slot)
+    m.add(0, .Result)
+    m.add_player()
+    m
+}
+
 /// Everything a click needs to read.
 pub struct Rules {
     pub items: Items
@@ -177,13 +209,22 @@ fn can_insert(kind: SlotKind, s: Stack, items: Items) -> bool {
         },
         .Output => false,
         .Result => false,
+        .Single => true,
+        .Lapis => items.list[s.item].name == "lapis_lazuli",
+        // Only what has wear or enchantments to take off.
+        .Worn => items.list[s.item].damageable || items.list[s.item].name == "enchanted_book" || enchanted(s),
         .Disabled => false,
     }
 }
 
+fn enchanted(s: Stack) -> bool {
+    for c in s.patch { if c.name == ENCHANTMENTS && !c.removed && !c.data.is_empty() && c.data[0] != 0 { return true } }
+    false
+}
+
 fn max_for(kind: SlotKind, s: Stack, items: Items) -> u64 {
     let max = std.num.min(s.max_size(items), MAX_COUNT)
-    if kind is .Armor { .. } { return std.num.min(max, 1) }
+    if kind is .Armor { .. } || kind == SlotKind.Single { return std.num.min(max, 1) }
     if kind == SlotKind.Fuel && !s.is_empty() && s.item < items.list.len() && items.list[s.item].name == "bucket" {
         return 1
     }
@@ -191,6 +232,7 @@ fn max_for(kind: SlotKind, s: Stack, items: Items) -> u64 {
 }
 
 fn Menu.can_take(m: Menu, i: u64) -> bool {
+    if m.slots[i].kind == SlotKind.Result && m.kind == Kind.Anvil { return m.cost > 0 && (m.creative || m.levels >= m.cost) }
     if m.slots[i].kind is .Armor { .. } {
         return m.creative || !m.stacks[m.slots[i].at].binds()
     }
@@ -309,6 +351,7 @@ fn Menu.give_or_drop(mut m: Menu, move stack: Stack, rules: Rules) {
 // Taking a result consumes one of each grid item and leaves remainders behind.
 fn Menu.on_take(mut m: Menu, i: u64, rules: Rules) {
     if m.slots[i].kind != SlotKind.Result { return }
+    if m.kind == Kind.Anvil || m.kind == Kind.Grindstone { return m.spend() }
     // A shift-click also drops what did not fit, so the whole result is created, not only `taken`.
     m.produced.push(m.result.dup())
     for g in 0..m.grid_width * m.grid_width {
@@ -328,6 +371,19 @@ fn Menu.on_take(mut m: Menu, i: u64, rules: Rules) {
         }
     }
     m.refresh(rules)
+}
+
+// Taking an anvil's or a grindstone's result uses its inputs up, once.
+fn Menu.spend(mut m: Menu) {
+    m.stacks[PLAYER_SIZE] = Stack.empty()
+    if m.kind == Kind.Grindstone {
+        m.stacks[PLAYER_SIZE + 1] = Stack.empty()
+    } else {
+        m.stacks[PLAYER_SIZE + 1].shrink(m.uses)
+    }
+    m.paid = .Some(m.cost)
+    m.result = Stack.empty()
+    m.cost = 0
 }
 
 pub fn Menu.grid(m: Menu) -> Vec<Stack> {
@@ -369,6 +425,8 @@ fn Menu.quick_move(mut m: Menu, i: u64, rules: Rules) -> Stack {
         .Furnace => m.furnace_move(i, mut rest, rules),
         .Crafting => m.table_move(i, mut rest, rules),
         .Player => m.player_move(i, mut rest, rules),
+        .Enchant => m.enchant_move(i, mut rest, rules),
+        .Anvil | .Grindstone => m.station_move(i, mut rest, rules),
     }
     if !moved { return Stack.empty() }
     if !m.finish_move(i, rest, prev.count, rules) { return Stack.empty() }
@@ -397,6 +455,21 @@ fn Menu.table_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool {
     if m.insert_item(mut rest, 1, 10, false, rules) { return true }
     if i < 37 { return m.insert_item(mut rest, 37, 46, false, rules) }
     m.insert_item(mut rest, 10, 37, false, rules)
+}
+
+fn Menu.enchant_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool {
+    if i < 2 { return m.insert_item(mut rest, 2, 38, true, rules) }
+    if rest.item < rules.items.list.len() && rules.items.list[rest.item].name == "lapis_lazuli" { return m.insert_item(mut rest, 1, 2, true, rules) }
+    m.insert_item(mut rest, 0, 1, false, rules)
+}
+
+fn Menu.station_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool {
+    if i == 2 { return m.insert_item(mut rest, 3, 39, true, rules) }
+    if i < 2 { return m.insert_item(mut rest, 3, 39, false, rules) }
+    // A grindstone with both inputs filled only moves between the hotbar and the rest.
+    if (m.kind == Kind.Anvil || !(m.filled(0) && m.filled(1))) && m.insert_item(mut rest, 0, 2, false, rules) { return true }
+    if i < 30 { return m.insert_item(mut rest, 30, 39, false, rules) }
+    m.insert_item(mut rest, 3, 30, false, rules)
 }
 
 fn armor_index(equip: Equip) -> Option<u64> {
@@ -633,7 +706,8 @@ fn Menu.drag_end(mut m: Menu, style: i64, rules: Rules) {
 pub fn Menu.close(mut m: Menu, rules: Rules) {
     let cursor = std.mem.replace(mut m.cursor, Stack.empty())
     m.give_or_drop(move cursor, rules)
-    for g in 0..m.grid_width * m.grid_width {
+    m.result = Stack.empty()
+    for g in 0..m.inputs {
         let s = std.mem.replace(mut m.stacks[PLAYER_SIZE + g], Stack.empty())
         m.give_or_drop(move s, rules)
     }
