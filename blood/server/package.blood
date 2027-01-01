@@ -1,6 +1,6 @@
 Package {
     name: "bloodserver"
-    version: "0.0.22"
+    version: "0.0.23"
     entry: "server.main"
     test_caps: [.Fs, .Env]
     deps: [
