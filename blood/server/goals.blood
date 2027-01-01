@@ -14,7 +14,7 @@ const HEAD_MOST: f32 = 75.0
 const STUCK_EVERY: i32 = 100
 
 @derive(Copy, Eq)
-pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Leap, Swell, Stroll, LookAtPlayer, LookAround }
+pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Leap, Swell, Stroll, LookAtPlayer, LookAround, Breed, FollowParent, EatGrass }
 
 @derive(Copy)
 struct Rule {
@@ -106,6 +106,12 @@ pub struct Brain {
     stuck_at: (f64, f64, f64),
     node_ticks: i32,
     node_limit: f64,
+    /// Whom it breeds with and follows, -1 for nobody, and the timers of those goals and of eating grass.
+    mate: i64,
+    court: i32,
+    parent: i64,
+    parent_wait: i32,
+    eating: i32,
 }
 
 /// Vanilla's `registerGoals`, the ones there are.
@@ -134,18 +140,22 @@ pub fn Brain.new(kind: Kind) -> Brain {
             Rule { priority: 6, flags: LOOK_FLAG, goal: .LookAtPlayer }, Rule { priority: 6, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
         ]
     } else {
-        [
+        let all: Vec<Rule> = [
             Rule { priority: 0, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 1, flags: MOVE_FLAG, goal: .Panic },
-            Rule { priority: if kind == .Pig { 4 } else { 3 }, flags: MOVE_FLAG | LOOK_FLAG, goal: .Tempt },
-            Rule { priority: 5, flags: MOVE_FLAG, goal: .Stroll },
-            Rule { priority: 6, flags: LOOK_FLAG, goal: .LookAtPlayer }, Rule { priority: 7, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
+            Rule { priority: 2, flags: MOVE_FLAG | LOOK_FLAG, goal: .Breed }, Rule { priority: 3, flags: MOVE_FLAG | LOOK_FLAG, goal: .Tempt },
+            Rule { priority: 4, flags: 0, goal: .FollowParent },
         ]
+        if kind == .Sheep { all.push(Rule { priority: 5, flags: MOVE_FLAG | LOOK_FLAG | JUMP_FLAG, goal: .EatGrass }) }
+        all.push(Rule { priority: 6, flags: MOVE_FLAG, goal: .Stroll })
+        all.push(Rule { priority: 7, flags: LOOK_FLAG, goal: .LookAtPlayer })
+        all.push(Rule { priority: 8, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround })
+        all
     }
     Brain {
         hurt_by: -1, hurt_at: 0, answered: 0, target: -1, unseen: 0, memory: 0, asked: -20, path_wait: 0, hit_wait: 0,
         pathed: (0.0, 0.0, 0.0), raised: 0, seen: 0, strafed: -1, strafe_back: false, strafe_right: false, draw: -1, draw_wait: -1, strafe: (0.0, 0.0), panic: 0, calm: 0, rules, running: 0, ticks: 0, path: [], next: 0, goal: (0, 0, 0), pace: 0.0, moving: 0, wanted: (0.0, 0.0, 0.0), jump: false,
         jump_delay: 0, look: (0.0, 0.0, 0.0), look_ticks: 0, watched: -1, look_time: 0, around: (0.0, 0.0), stuck_ticks: 0,
-        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0,
+        stuck_at: (0.0, 0.0, 0.0), node_ticks: 0, node_limit: 0.0, mate: -1, court: 0, parent: -1, parent_wait: 0, eating: 0,
     }
 }
 
@@ -474,7 +484,9 @@ fn World.shade_near(mut w: World, m: Mob) -> Option<(i32, i32, i32)> {
 
 /// Ends what a goal had going.
 fn give_up(mut m: Mob, goal: Goal) {
-    if goal == .Stroll || goal == .Attack || goal == .Panic || goal == .Tempt || goal == .FleeSun || goal == .Bow { m.brain.stop() }
+    if goal == .Stroll || goal == .Attack || goal == .Panic || goal == .Tempt || goal == .FleeSun || goal == .Bow || goal == .Breed { m.brain.stop() }
+    if goal == .Breed { m.brain.court = 0 }
+    if goal == .EatGrass { m.brain.eating = 0 }
     if goal == .Tempt { m.brain.calm = CALM_TICKS }
     if goal == .Attack || goal == .Bow { m.aggressive = false }
     if goal == .Swell { m.swelling = -1 }
@@ -553,12 +565,18 @@ fn World.can_start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) -> 
             found >= 0
         }
         .LookAround => w.herd.chance() < 0.02,
+        .Breed => w.want_mate(mut m),
+        .FollowParent => w.want_parent(mut m),
+        .EatGrass => w.want_grass(m),
     }
 }
 
 fn World.start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
     match goal {
         .Float => {}
+        .Breed => {}
+        .FollowParent => m.brain.parent_wait = 0,
+        .EatGrass => w.start_eating(mut m),
         .Attack => {
             m.brain.path_wait = 0
             m.brain.hit_wait = 0
@@ -618,12 +636,19 @@ fn keeps_on(m: Mob, goal: Goal, players: Vec<Prey>, swimming: bool) -> bool {
             distance_to(m, p.x, p.y, p.z) <= range_of(m.kind) && m.brain.look_time > 0
         }
         .LookAround => m.brain.look_time >= 0,
+        // Asked through `keeps_kin`, which sees the other animals.
+        .Breed => false,
+        .FollowParent => false,
+        .EatGrass => false,
     }
 }
 
 fn World.pursue(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
     match goal {
         .Float => if w.herd.chance() < 0.8 { m.brain.jump = true }
+        .Breed => w.court(mut m),
+        .FollowParent => w.follow_parent(mut m),
+        .EatGrass => w.graze(mut m),
         .Attack => w.attack_tick(mut m, players),
         .Panic => {}
         .Tempt => {
@@ -665,7 +690,10 @@ fn World.select(mut w: World, mut m: Mob, players: Vec<Prey>) {
         if m.kind.monster() { w.choose_target(mut m, players) }
         for i in 0..m.brain.rules.len() {
             let bit = 1u32 << i.to_u32()
-            if (m.brain.running & bit) != 0 && !keeps_on(m, m.brain.rules[i].goal, players, swimming) {
+            if (m.brain.running & bit) == 0 { continue }
+            let goal = m.brain.rules[i].goal
+            let keeps = if goal == .Breed || goal == .FollowParent || goal == .EatGrass { w.keeps_kin(m, goal) } else { keeps_on(m, goal, players, swimming) }
+            if !keeps {
                 m.brain.running = m.brain.running & ~bit
                 give_up(mut m, m.brain.rules[i].goal)
             }

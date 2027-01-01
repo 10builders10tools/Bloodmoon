@@ -41,6 +41,7 @@ pub enum Action {
     Say { text: str },
     Command { text: str },
     Survival { ask: Request },
+    Interact { entity: i32, hand: i32 },
 }
 
 /// Turns a play packet into an action. `false` when it is none.
@@ -55,6 +56,9 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             let p = vascular.UseItemOn.get(mut r)?
             acknowledge(mut c, p.sequence)?
             Action.Place { hand: p.hand, position: p.position, face: p.face, cursor: [p.cursor_x, p.cursor_y, p.cursor_z], pose: c.pose.clone() }
+        } else if id == vascular.ID_IN_PLAY_INTERACT {
+            let p = vascular.Interact.get(mut r)?
+            Action.Interact { entity: p.entity_id, hand: p.hand }
         } else if id == vascular.ID_IN_PLAY_USE_ITEM {
             let p = vascular.UseItem.get(mut r)?
             acknowledge(mut c, p.sequence)?
@@ -297,9 +301,11 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 c.pose = now
             },
             .Use { hand, pose } => {
+                throw_egg(mut c, mut w, hand, pose.clone())
                 use_bucket(mut c, mut w, hand, pose)
                 start_using(mut c, w, hand)
             },
+            .Interact { entity, hand } => interact(mut c, mut w, entity, hand),
             .Hold { slot } => c.bag.select(slot),
             .Creative { slot, item } => {
                 if c.vitals.mode != .Creative { continue }

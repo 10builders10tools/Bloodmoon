@@ -1,0 +1,126 @@
+namespace server
+
+fn holding(mut c: Client, w: World, name: str, count: u64) {
+    c.conn.bag.menus[0].stacks[c.conn.bag.hand_slot(0)] = item(w, name, count)
+}
+
+fn held_count(c: Client) -> u64 { let s = c.conn.bag.held(0)
+    if s.is_empty() { 0 } else { s.count } }
+
+fn tended(mut w: World, mut c: Client, id: i64) -> bool {
+    let .Some(m) = w.herd.mobs.remove(id) else { return false }
+    let did = w.tend(mut c.conn, mut m, 0)
+    w.herd.mobs.insert(id, move m)
+    did
+}
+
+fn ids(w: World) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for id in w.herd.mobs.keys_view() { out.push(id) }
+    out
+}
+
+fn babies(w: World) -> u64 {
+    let n = 0u64
+    for id in w.herd.mobs.keys_view() { if w.herd.mobs.get_view(id) is .Some(m) && m.age < 0 { n += 1 } }
+    n
+}
+
+test "two fed cows have one young, rest, and the young grows up" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        w.survival.mode = .Survival
+        let c = joined(w, 1, "a", 1)
+        let one = alone(mut w, .Cow, 2.5, 2.5)
+        let two = alone(mut w, .Cow, 4.5, 2.5)
+        holding(mut c, w, "wheat", 3)
+        assert tended(mut w, mut c, one) && tended(mut w, mut c, two)
+        // In love already: nothing more is eaten.
+        assert !tended(mut w, mut c, one) && held_count(c) == 1
+        settle(mut w, 200)
+        assert w.herd.mobs.len() == 3 && babies(w) == 1
+        assert w.herd.mobs.get_view(one) is .Some(m) && m.age > 5000 && m.love == 0
+        settle(mut w, 200)
+        assert w.herd.mobs.len() == 3
+        for id in ids(w) {
+            let .Some(m) = w.herd.mobs.remove(id) else { continue }
+            if m.age < 0 {
+                assert m.height < 1.0
+                m.age = -1
+            }
+            w.herd.mobs.insert(id, move m)
+        }
+        settle(mut w, 2)
+        assert babies(w) == 0
+        for id in w.herd.mobs.keys_view() { assert w.herd.mobs.get_view(id) is .Some(m) && m.height > 1.0 }
+    }
+}
+
+test "wool, age and love survive the save, and a shorn sheep or a young one leaves no more" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        w.survival.mode = .Survival
+        let c = joined(w, 1, "a", 1)
+        let sheep = alone(mut w, .Sheep, 2.5, 2.5)
+        holding(mut c, w, "red_dye", 2)
+        assert tended(mut w, mut c, sheep) && !tended(mut w, mut c, sheep)
+        assert held_count(c) == 1
+        holding(mut c, w, "shears", 1)
+        assert tended(mut w, mut c, sheep) && !tended(mut w, mut c, sheep)
+        let wool = lying_named(w, "red_wool")
+        assert wool >= 1 && wool <= 3
+        let batch = w.take_changes()
+        let again = survival_world()?
+        again.fill_ground((0, 0), saved(batch, (0, 0)))
+        assert again.herd.mobs.len() == 1 && lying_named(again, "red_wool") == wool
+        for id in ids(again) {
+            let .Some(m) = again.herd.mobs.remove(id) else { continue }
+            assert m.sheared && m.color == 14
+            let _ = m.hurt_by(mut again, .Player, 100.0, .None)
+            again.herd.mobs.insert(id, move m)
+        }
+        assert lying_named(again, "red_wool") == wool
+        let before = again.ground.items.len()
+        let calf = alone(mut again, .Cow, 6.5, 2.5)
+        let .Some(m) = again.herd.mobs.remove(calf) else { return }
+        m.age = -100
+        let _ = m.hurt_by(mut again, .Player, 100.0, .None)
+        assert again.ground.items.len() == before
+    }
+}
+
+test "some thrown eggs hatch" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        for _ in 0..200 {
+            let e = Egg { entity: 5, type_id: 0, owner: 1, x: 2.5, y: 1.0, z: 2.5, vx: 0.0, vy: 0.0, vz: 0.0, time: 0, done: false }
+            w.break_egg(mut e)
+        }
+        assert babies(w) > 5 && babies(w) == w.herd.mobs.len()
+    }
+}
+
+test "a young one walks after its parent and a shorn sheep grazes its wool back" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let _ = alone(mut w, .Cow, 2.5, 2.5)
+        let calf = alone(mut w, .Cow, 9.5, 2.5)
+        let .Some(young) = w.herd.mobs.remove(calf) else { return }
+        young.age = -20000
+        w.herd.mobs.insert(calf, move young)
+        settle(mut w, 100)
+        assert w.herd.mobs.get_view(calf) is .Some(m) && m.x < 7.0
+        for x in 0i32..16 {
+            for z in 0i32..16 { set_with(mut w, (x, -1, z), "grass_block", []) }
+        }
+        let sheep = alone(mut w, .Sheep, 8.5, 8.5)
+        let .Some(m) = w.herd.mobs.remove(sheep) else { return }
+        m.sheared = true
+        w.herd.mobs.insert(sheep, move m)
+        for _ in 0..200 {
+            settle(mut w, 100)
+            if w.herd.mobs.get_view(sheep) is .Some(s) && !s.sheared { break }
+        }
+        assert w.herd.mobs.get_view(sheep) is .Some(s) && !s.sheared
+    }
+}
