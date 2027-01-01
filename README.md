@@ -80,6 +80,11 @@ The TLS and cryptography libraries of Blood, and the AES here, are not audited.
 
 Run the tests with `blood test` inside `blood/`.
 
+## Contributors
+
+- [10builders10tools](https://github.com/10builders10tools): owner, direction and play testing
+- [Claude](https://github.com/claude) by Anthropic: design, code, review and testing across the whole project
+
 ## License and credits
 
 Bloodmoon is based on [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin), a Minecraft server in Rust, and keeps its [GPLv3 license](LICENSE). See the [data notice](assets/NOTICE.md) for third-party data.
