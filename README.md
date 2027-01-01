@@ -8,7 +8,7 @@
 
 # Bloodmoon
 
-Bloodmoon is a private Minecraft server written in Blood and built by Blood's own compiler. This is version 0.0.23, for Minecraft Java Edition 26.4.1.
+Bloodmoon is a private Minecraft server written in Blood and built by Blood's own compiler. This is version 0.0.24, for Minecraft Java Edition 26.4.1.
 
 The goal is to keep anarchy gameplay unrestricted apart from flight and speed hacks.
 
