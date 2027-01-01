@@ -144,3 +144,25 @@ test "water puts out the fire, campfires and candles around where it broke" {
         assert (w.block(0, 0, 1) ?? 1) == 0
     }
 }
+
+test "a falling anvil hurts what it lands on, more from higher, and no more than forty" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let cow = w.spawn_mob(.Cow, 0.5, 0.0, 0.5) ?? -1
+        let pig = w.spawn_mob(.Pig, 3.5, 0.0, 0.5) ?? -1
+        let anvil = state_of(w, "anvil", [])
+        put(mut w, (0, -1, 0), state_of(w, "stone", []))
+        w.fall((0, 4, 0), anvil)
+        for _ in 0..40 {
+            let old = std.mem.replace(mut w.ground.falling, [])
+            for one in move old {
+                w.tick_fall(mut one)
+                if !one.done { w.ground.falling.push(move one) }
+            }
+        }
+        assert w.crushed.len() == 1 && w.crushed[0].3 == 6.0
+        assert w.herd.mobs.get_view(cow) is .Some(m) && m.health == 4.0
+        assert w.herd.mobs.get_view(pig) is .Some(other) && other.health == 10.0
+        assert !hit_by_falling((0.5, 2.0, 0.5), (0.5, 0.0, 0.5), 0.9, 1.4)
+    }
+}

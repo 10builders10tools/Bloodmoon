@@ -45,7 +45,7 @@ pub enum GameMode { Survival, Creative }
 pub fn GameMode.id(m: GameMode) -> i32 { if m == .Survival { 0 } else { 1 } }
 
 @derive(Copy, Eq)
-pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow, Explosion, Kill, Magic, Wither }
+pub enum Cause { Fall, Drown, Starve, Lava, InFire, OnFire, Cactus, HotFloor, InWall, Void, Player, Mob, Cramming, Arrow, Explosion, Kill, Magic, Wither, Anvil }
 
 /// Who did it, for the damage packet and the death message.
 pub struct Killer {
@@ -619,7 +619,7 @@ fn type_name(cause: Cause) -> str {
         .Fall => "fall", .Drown => "drown", .Starve => "starve", .Lava => "lava", .InFire => "in_fire", .OnFire => "on_fire",
         .Cactus => "cactus", .HotFloor => "hot_floor", .InWall => "in_wall", .Void => "out_of_world", .Player => "player_attack",
         .Mob => "mob_attack", .Cramming => "cramming", .Arrow => "arrow", .Explosion => "player_explosion", .Kill => "generic_kill",
-        .Magic => "magic", .Wither => "wither",
+        .Magic => "magic", .Wither => "wither", .Anvil => "falling_anvil",
     }
 }
 
@@ -629,6 +629,7 @@ fn message_of(cause: Cause, fell: f64) -> (str, str) {
         .Fall => if fell > 5.0 { ("death.fell.accident.generic", "fell from a high place") } else { ("death.attack.fall", "hit the ground too hard") },
         .Drown => ("death.attack.drown", "drowned"),
         .Starve => ("death.attack.starve", "starved to death"),
+        .Anvil => ("death.attack.anvil", "was squashed by a falling anvil"),
         .Lava => ("death.attack.lava", "tried to swim in lava"),
         .InFire => ("death.attack.inFire", "went up in flames"),
         .OnFire => ("death.attack.onFire", "burned to death"),
@@ -710,6 +711,11 @@ pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<
     c.vitals.last_hurt = last
     wake(mut c, mut w)
     let taken = part
+    // A helmet takes a quarter off what falls on the head, and wears for it.
+    if cause == .Anvil && !c.bag.menus[c.bag.top()].stacks[FIRST_ARMOR].is_empty() {
+        wear(mut c, mut w, FIRST_ARMOR, std.num.clamp((taken / 4.0).floor().to_u64(), 1, 10000))
+        taken = taken * 0.75
+    }
     taken = absorb(mut c, mut w, cause, taken)
     if cause != .Void && cause != .Kill && cause != .Starve {
         taken = taken * std.num.max(25 - 5 * c.vitals.level(RESISTANCE), 0).to_f64().to_f32() / 25.0
@@ -718,7 +724,7 @@ pub fn hurt_by(mut c: Conn, mut w: World, cause: Cause, amount: f32, by: Option<
     let soaked = std.f32.min(taken, c.vitals.absorption)
     c.vitals.absorption -= soaked
     taken -= soaked
-    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player || cause == .Mob || cause == .Arrow || cause == .Explosion { 0.1 } else { 0.0 }
+    let tiring: f32 = if cause == .Lava || cause == .InFire || cause == .Cactus || cause == .HotFloor || cause == .Player || cause == .Mob || cause == .Arrow || cause == .Explosion || cause == .Anvil { 0.1 } else { 0.0 }
     if taken > 0.0 {
         c.vitals.exhaust(tiring)
         c.vitals.health = std.f32.max(c.vitals.health - taken, 0.0)
