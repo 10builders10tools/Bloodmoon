@@ -496,13 +496,14 @@ fn serve(
             cross_portals(mut above, mut below, mut world, mut nether)
             put_back_clients(mut clients, mut above)
             put_back_clients(mut clients, mut below)
-            run_commands(mut clients, mut world, mut nether)
             // who changed dimension this tick
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }
                 if std.mem.replace(mut client.conn.travel, .None) is .Some(dim) { client.conn.dim = dim }
                 clients.insert(fd, move client)
             }
+            // after that, so that a command finds everyone where they are now
+            run_commands(mut clients, mut world, mut nether)
             crowd = gather(mut clients, crowd, world.items)
             let news = world.take_news(mut view)
             let below_news = nether.take_news(mut nether_view)

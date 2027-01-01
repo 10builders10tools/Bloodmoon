@@ -652,6 +652,8 @@ fn teleport(mut clients: Map<i32, Client>, mut w: World, mut other: World, s: So
             // the other dimension is `other` while `w` is the one they leave
             send_through(mut client.conn, mut w, other, Exit { x: to.0, y: to.1, z: to.2, turned: false })
             client.conn.portal_cool = 0
+            // saved as being where they arrived
+            turn_to(mut w, mut other, level)
         }
         w.keep(client.conn)
         clients.insert(fd, move client)

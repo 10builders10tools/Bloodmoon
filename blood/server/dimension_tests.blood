@@ -98,6 +98,12 @@ test "a respawn at an anchor takes a charge, and an empty one sends the player t
         c.vitals.check_bed = true
         assert !check_anchor(mut c, mut w, mut over)
         assert w.charges((1, 0, 1)) == .Some(0) && !c.vitals.check_bed
+        assert c.pose.x == 1.5 && c.pose.y == 0.0 && c.pose.z == 0.5
+        // someone who left before the chunk came still owes the charge
+        c.vitals.check_bed = true
+        let later = survivor()
+        w.restore(mut later, w.player_data(c).data) catch { _ => assert false }
+        assert later.vitals.check_bed && later.respawn_nether
         c.vitals.check_bed = true
         assert check_anchor(mut c, mut w, mut over)
         assert c.respawn_at is .None && !c.respawn_nether
