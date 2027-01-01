@@ -271,3 +271,14 @@ test "the big trees grow" {
         }
     }
 }
+
+test "the flower noises are vanilla's" {
+    // Printed by 26.4.1 itself for seed 2345.
+    let cases: Vec<(i64, f64, f64, u32)> = [
+        (0, 100.0, 200.0, 0xbe0141b1), (0, -1234.0, 77.0, 0x3e66d7d6), (-3, 5000.0, -9000.0, 0xbec3534b), (-10, 100.0, 200.0, 0x3dab9e99),
+    ]
+    for (octave, x, z, bits) in cases {
+        let noise = NormalNoise.legacy(2345, octave, 0.955388882960065)
+        assert noise.get(x * 0.005, 64.0 * 0.005, z * 0.005).to_bits() == bits
+    }
+}

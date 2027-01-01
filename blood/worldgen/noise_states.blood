@@ -1,0 +1,142 @@
+namespace worldgen
+
+// Vanilla's `NoiseBasedStateProvider`s, which lay flowers out in patches. Their noises start from
+// a seed in the data pack, so the patches say nothing about the world's.
+
+@overflow(wrap)
+fn java_hash_of(name: str) -> i32 {
+    let out: i32 = 0
+    for b in std.bytes.of_str(name).view_of() { out = out * 31 + b.to_i32() }
+    out
+}
+
+fn Perlin.legacy(mut r: LegacyRandom) -> Perlin {
+    let ox = r.next_f64() * 256.0
+    let oy = r.next_f64() * 256.0
+    let oz = r.next_f64() * 256.0
+    let perms = Vec.with_capacity<u8>(256)
+    for i in 0..256 { perms.push(i.to_u8()) }
+    for i in 0..256 {
+        let n: u64 = i
+        let other = r.next_bounded((256 - n).to_i32()).to_u64() + n
+        let a = perms[n]
+        perms[n] = perms[other]
+        perms[other] = a
+    }
+    Perlin { perms, ox, oy, oz }
+}
+
+/// `NormalNoise` of one octave from a legacy random source.
+fn NormalNoise.legacy(seed: u64, octave: i64, amplitude: f64) -> NormalNoise {
+    let octaves = build_octaves(octave, amplitude, [1.0])
+    let target = amplitude_sum(octaves.view_of())
+    let factor = normalization(target, octaves.view_of())
+    let r = legacy(seed)
+    let (first, second) = (r.next_i64(), r.next_i64())
+    let layers: Vec<Layer> = []
+    for o in octaves {
+        let name = java_hash_of("octave_${o.index}").to_i64()
+        let value = (factor * o.amplitude).to_f32()
+        let a = legacy((name ^ first).to_u64())
+        layers.push(Layer { noise: Perlin.legacy(mut a), frequency: o.frequency, amplitude: value })
+        let b = legacy((name ^ second).to_u64())
+        layers.push(Layer { noise: Perlin.legacy(mut b), frequency: o.frequency * INPUT_FACTOR, amplitude: value })
+    }
+    NormalNoise { layers, max: (target * TARGET_DEVIATION * 6.0).to_f32() }
+}
+
+struct Patches {
+    noise: NormalNoise
+    scale: f32
+    // noise_threshold
+    threshold: f32 = 0.0
+    high_chance: f32 = 0.0
+    fallback: u16 = 0
+    low: Vec<u16> = []
+    // The states of `noise`, the high ones of `noise_threshold`.
+    states: Vec<u16> = []
+    // dual_noise
+    slow: Vec<NormalNoise> = []
+    slow_scale: f32 = 0.0
+    fewest: i32 = 0
+    most: i32 = 0
+}
+
+fn Features.state_list(f: Features, c: std.json.Cursor) -> Vec<u16> fails { std.json.Bad, DataError } {
+    let out: Vec<u16> = []
+    let list = c.clone()
+    while list.next_elem()? is .Some(v) {
+        if out.len() >= 64 { fail bad("too many states") }
+        out.push(f.block_state(v)?)
+    }
+    if out.is_empty() { fail bad("no states") }
+    out
+}
+
+fn data_noise(c: std.json.Cursor, seed: u64) -> NormalNoise fails { std.json.Bad, DataError } {
+    let octave = int_of(need(c, ["base_octave"])?)?
+    if !(octave >= -32.0 && octave <= 32.0) { fail bad("noise octave out of range") }
+    NormalNoise.legacy(seed, octave.to_i64(), decimal(c, "base_amplitude")?)
+}
+
+fn Features.patches(mut f: Features, kind: str, c: std.json.Cursor) -> u64 fails { std.json.Bad, DataError } {
+    let seed = int_of(need(c, ["seed"])?)?.to_i64().to_u64()
+    let out = Patches { noise: data_noise(need(c, ["noise"])?, seed)?, scale: decimal(c, "scale")?.to_f32() }
+    if kind == "noise_threshold" {
+        out.threshold = decimal(c, "threshold")?.to_f32()
+        out.high_chance = decimal(c, "high_chance")?.to_f32()
+        out.fallback = f.block_state(need(c, ["default_state"])?)?
+        out.low = f.state_list(need(c, ["low_states"])?)?
+        out.states = f.state_list(need(c, ["high_states"])?)?
+    } else {
+        out.states = f.state_list(need(c, ["states"])?)?
+    }
+    if kind == "dual_noise" {
+        out.slow.push(data_noise(need(c, ["slow_noise"])?, seed)?)
+        out.slow_scale = decimal(c, "slow_scale")?.to_f32()
+        let variety = need(c, ["variety"])?
+        let range: Vec<i32> = []
+        while variety.next_elem()? is .Some(v) { range.push(std.num.clamp(int_of(v)?.to_i32(), 1, 64)) }
+        if range.len() != 2 { fail bad("variety needs two ends") }
+        out.fewest = range[0]
+        out.most = range[1]
+    }
+    f.patches.push(move out)
+    f.patches.len() - 1
+}
+
+fn state_at(states: Vec<u16>, noise: f32) -> u16 {
+    let at = std.f32.min(std.f32.max((1.0f32 + noise) / 2.0, 0.0), 0.9999)
+    states[(at * states.len().to_u32().to_f32()).to_i32().to_i64().to_u64()]
+}
+
+fn noise_at(n: NormalNoise, scale: f32, x: i32, y: i32, z: i32) -> f32 {
+    let s = scale.to_f64()
+    n.get(x.to_f64() * s, y.to_f64() * s, z.to_f64() * s)
+}
+
+fn Features.slow_noise(f: Features, at: u64, x: i32, y: i32, z: i32) -> f32 {
+    // Multiplied as floats, as vanilla does.
+    let s = f.patches[at].slow_scale
+    f.patches[at].slow[0].get((x.to_f32() * s).to_f64(), (y.to_f32() * s).to_f64(), (z.to_f32() * s).to_f64())
+}
+
+fn Features.threshold_state(f: Features, mut r: Rand, at: u64, x: i32, y: i32, z: i32) -> u16 {
+    let value = noise_at(f.patches[at].noise, f.patches[at].scale, x, y, z)
+    if value < f.patches[at].threshold {
+        return f.patches[at].low[r.bounded(f.patches[at].low.len().to_u32().to_i32()).to_i64().to_u64()]
+    }
+    if r.float() < f.patches[at].high_chance {
+        return f.patches[at].states[r.bounded(f.patches[at].states.len().to_u32().to_i32()).to_i64().to_u64()]
+    }
+    f.patches[at].fallback
+}
+
+fn Features.dual_state(f: Features, at: u64, x: i32, y: i32, z: i32) -> u16 {
+    let (low, high) = (f.patches[at].fewest.to_f64(), f.patches[at].most.to_f64() + 1.0)
+    let slow = f.slow_noise(at, x, y, z).to_f64()
+    let count = std.num.clamp(low + (slow + 1.0) / 2.0 * (high - low), low, high).to_i32()
+    let possible: Vec<u16> = []
+    for i in 0..count { possible.push(state_at(f.patches[at].states, f.slow_noise(at, x + i * 54545, y, z + i * 34234))) }
+    state_at(possible, noise_at(f.patches[at].noise, f.patches[at].scale, x, y, z))
+}

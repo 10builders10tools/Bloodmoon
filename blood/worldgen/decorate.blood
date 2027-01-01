@@ -177,6 +177,16 @@ fn Features.provide_state(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: 
         }
         return f.provide_state(mut d, f.providers[at].fallback, x, y, z)
     }
+    if kind == P_NOISE {
+        let n = f.providers[at].patches
+        return .Some(state_at(f.patches[n].states, noise_at(f.patches[n].noise, f.patches[n].scale, x, y, z)))
+    }
+    if kind == P_THRESHOLD {
+        return .Some(f.threshold_state(mut d.rand, f.providers[at].patches, x, y, z))
+    }
+    if kind == P_DUAL {
+        return .Some(f.dual_state(f.providers[at].patches, x, y, z))
+    }
     let .Some(state) = f.provide_state(mut d, f.providers[at].source, x, y, z) else {
         return .None
     }
