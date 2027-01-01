@@ -1322,3 +1322,14 @@ test "a player's TNT gets experience out of ores, and unstable TNT lights when b
         assert w.ground.items.len() == before
     }
 }
+
+test "honey leaves what is in the air above it" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        push_with(mut w, "east", "honey_block")
+        w.drop(item(w, "diamond", 1), (4.5, 2.4, 3.5), (0.0, 0.0, 0.0), 100)
+        power_from_west(mut w)
+        pass_ticks(mut w, 2)
+        assert w.ground.items[0].x == 4.5
+    }
+}

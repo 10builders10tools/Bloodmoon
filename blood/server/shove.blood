@@ -26,12 +26,14 @@ struct Ride {
     flung: [f64; 3],
     pushed: bool,
     carried: bool,
+    /// Stands on something, which honey asks of what it carries.
+    ground: bool,
 }
 
-fn ride(what: Rider, at: i64, x: f64, y: f64, z: f64, width: f64, height: f64) -> Ride {
+fn ride(what: Rider, at: i64, x: f64, y: f64, z: f64, width: f64, height: f64, ground: bool) -> Ride {
     let half = width / 2.0
     let none: [f64; 3] = [0.0, 0.0, 0.0]
-    Ride { what, at, low: [x - half, y, z - half], high: [x + half, y + height, z + half], moved: none, flung: none, pushed: false, carried: false }
+    Ride { what, at, low: [x - half, y, z - half], high: [x + half, y + height, z + half], moved: none, flung: none, pushed: false, carried: false, ground }
 }
 
 fn overlaps(r: Ride, low: [f64; 3], high: [f64; 3]) -> bool {
@@ -53,26 +55,26 @@ fn World.riders(w: World) -> Vec<Ride> {
     let out: Vec<Ride> = []
     for i in 0..w.ground.items.len() {
         let e = w.ground.items[i]
-        out.push(ride(.Item, i.to_i64(), e.x, e.y, e.z, ITEM_SIZE, ITEM_SIZE))
+        out.push(ride(.Item, i.to_i64(), e.x, e.y, e.z, ITEM_SIZE, ITEM_SIZE, e.ground))
     }
     for i in 0..w.ground.tnt.len() {
         let e = w.ground.tnt[i]
-        out.push(ride(.Tnt, i.to_i64(), e.x, e.y, e.z, TNT_SIZE, TNT_SIZE))
+        out.push(ride(.Tnt, i.to_i64(), e.x, e.y, e.z, TNT_SIZE, TNT_SIZE, e.ground))
     }
     for i in 0..w.ground.orbs.len() {
         let e = w.ground.orbs[i]
-        out.push(ride(.Orb, i.to_i64(), e.x, e.y, e.z, ORB_SIZE, ORB_SIZE))
+        out.push(ride(.Orb, i.to_i64(), e.x, e.y, e.z, ORB_SIZE, ORB_SIZE, e.ground))
     }
     for i in 0..w.ground.falling.len() {
         let e = w.ground.falling[i]
-        out.push(ride(.Fall, i.to_i64(), e.x, e.y, e.z, FALLING_SIZE, FALLING_SIZE))
+        out.push(ride(.Fall, i.to_i64(), e.x, e.y, e.z, FALLING_SIZE, FALLING_SIZE, e.ground))
     }
     for i in 0..w.herd.arrows.len() {
         let e = w.herd.arrows[i]
-        out.push(ride(.Arrow, i.to_i64(), e.x, e.y, e.z, 2.0 * ARROW_HALF, 2.0 * ARROW_HALF))
+        out.push(ride(.Arrow, i.to_i64(), e.x, e.y, e.z, 2.0 * ARROW_HALF, 2.0 * ARROW_HALF, false))
     }
     for id in w.herd.mobs.keys_view() {
-        if w.herd.mobs.get_view(id) is .Some(m) && m.alive() { out.push(ride(.Mob, id, m.x, m.y, m.z, m.width, m.height)) }
+        if w.herd.mobs.get_view(id) is .Some(m) && m.alive() { out.push(ride(.Mob, id, m.x, m.y, m.z, m.width, m.height, m.ground)) }
     }
     out
 }
@@ -136,7 +138,7 @@ fn World.shove_by(w: World, m: pulse.Moving, mut riders: Vec<Ride>) {
                 }
             }
         }
-        if honey && axis != 1 {
+        if honey && axis != 1 && r.ground {
             let x = (r.low[0] + r.high[0]) / 2.0
             let z = (r.low[2] + r.high[2]) / 2.0
             let over = x >= at[0] && x <= at[0] + 1.0 && z >= at[2] && z <= at[2] + 1.0
