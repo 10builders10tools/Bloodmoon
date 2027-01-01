@@ -1,0 +1,66 @@
+namespace server
+
+fn netted(mut w: World, id: i64) -> Mob fails { Bad } {
+    let .Some(m) = w.herd.mobs.remove(id) else { fail Bad { why: "no mob" } }
+    m
+}
+
+fn pool(mut w: World, low: i32, high: i32) fails { Bad } {
+    let .Some(water) = w.state_named("water") else { fail Bad { why: "no water" } }
+    for x in -3i32..4 {
+        for y in low..high { for z in -3i32..4 { w.put_state((x, y, z), water) } }
+    }
+}
+
+test "a fish on land flops and suffocates, in water it does not" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let dry = netted(mut w, w.spawn_mob(.Cod, 8.5, 0.0, 8.5) ?? -1)?
+        pool(mut w, 0, 4)?
+        let wet = netted(mut w, w.spawn_mob(.Cod, 0.5, 1.0, 0.5) ?? -1)?
+        let flopped = false
+        for _ in 0..400 {
+            if dry.alive() { let _ = w.tick_mob(mut dry, []) }
+            let _ = w.tick_mob(mut wet, [])
+            if dry.y > 0.2 { flopped = true }
+        }
+        assert flopped && !dry.alive()
+        assert wet.alive() && wet.health == 3.0 && wet.brain.air == 300
+    }
+}
+
+test "a fish keeps its health and size through a bucket and a save, and stays" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        pool(mut w, 0, 4)?
+        let m = netted(mut w, w.spawn_mob(.Salmon, 0.5, 1.0, 0.5) ?? -1)?
+        w.size_salmon(mut m, 2)
+        m.health = 2.0
+        let .Some(bucket) = w.fish_bucket(m) else { fail Bad { why: "no bucket" } }
+        w.tip_fish(bucket, (0, 1, 0))
+        let ids: Vec<i64> = []
+        for id in w.herd.mobs.keys_view() { ids.push(id) }
+        assert ids.len() == 1
+        let out = netted(mut w, ids[0])?
+        assert out.from_bucket && out.stays() && out.health == 2.0 && out.color == 2 && out.width > 1.0
+        let .Compound(fields) = out.tag(w.names) else { fail Bad { why: "no tag" } }
+        w.fill_mob((0, 0), fields)
+        let back: Vec<i64> = []
+        for id in w.herd.mobs.keys_view() { back.push(id) }
+        let m = netted(mut w, back[0])?
+        assert m.from_bucket && m.health == 2.0 && m.color == 2 && m.width > 1.0
+        // what a client made up is left out
+        let junk: Vec<u8> = [10, 5, 0, 6, 1, 2]
+        assert bucket_health(junk) is .None
+    }
+}
+
+test "squid and fish spawn only in water under water" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        pool(mut w, 60, 63)?
+        assert w.may_stand(.Squid, 0, 61, 0) && w.may_stand(.Cod, 0, 61, 0)
+        // the top layer has air over it
+        assert !w.may_stand(.Cod, 0, 62, 0) && !w.may_stand(.Cod, 0, 60, 0) && !w.may_stand(.Cow, 0, 61, 0)
+    }
+}

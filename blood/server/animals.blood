@@ -47,7 +47,7 @@ pub struct Egg {
 
 /// Width, height and eye height of the young.
 fn baby_size(kind: Kind) -> (f64, f64, f64) {
-    if kind == .Pig { (0.45, 0.45, 0.40625) } else if kind == .Cow { (0.45, 0.7, 0.665) } else if kind == .Sheep { (0.45, 0.65, 0.65625) } else { (0.3, 0.4, 0.28125) }
+    if kind == .Squid { (0.25, 0.5, 0.37) } else if kind == .Rabbit { (0.24, 0.4, 0.39) } else if kind == .Pig { (0.45, 0.45, 0.40625) } else if kind == .Cow { (0.45, 0.7, 0.665) } else if kind == .Sheep { (0.45, 0.65, 0.65625) } else { (0.3, 0.4, 0.28125) }
 }
 
 /// The size that goes with the age.
@@ -91,6 +91,10 @@ pub fn interact(mut c: Conn, mut w: World, target: i32, hand: i32) {
     let slot = c.bag.hand_slot(hand)
     if slot < c.bag.seen.len() { c.bag.seen[slot] = .None }
     let .Some(m) = w.herd.mobs.remove(target.to_i64()) else { return }
+    if m.alive() && near_enough(c, m.standing()) && w.net_fish(mut c, m, hand) {
+        c.swung = .Some(hand)
+        return
+    }
     if m.alive() && near_enough(c, m.standing()) && w.tend(mut c, mut m, hand) {
         m.kept = false
         c.swung = .Some(hand)
@@ -101,7 +105,7 @@ pub fn interact(mut c: Conn, mut w: World, target: i32, hand: i32) {
 /// `false` when the held item does nothing for this mob.
 fn World.tend(mut w: World, mut c: Conn, mut m: Mob, hand: i32) -> bool {
     let held = c.bag.held(hand)
-    if held.is_empty() || m.kind.monster() { return false }
+    if held.is_empty() || !m.kind.animal() { return false }
     let item = held.item
     let name = w.items.menus.items.list[item].name.clone()
     if name == "shears" { return w.shear(mut c, mut m, hand) }
@@ -252,6 +256,7 @@ fn World.keeps_kin(w: World, m: Mob, goal: Goal) -> bool {
         return m.love > 0 && o.alive() && o.love > 0 && o.brain.panic == 0 && m.brain.court < 2 * COURT_CALLS
     }
     if goal == .EatGrass { return m.brain.eating > 0 }
+    if goal == .Raid { return m.brain.raid_ticks < RAID_LIMIT && w.ripe_carrots(m.brain.crop) }
     let .Some(o) = w.herd.mobs.get_view(m.brain.parent) else { return false }
     let d = distance_to(m, o.x, o.y, o.z)
     m.age < 0 && o.alive() && d >= 3.0 && d <= 16.0
@@ -262,7 +267,7 @@ fn World.court(mut w: World, mut m: Mob) {
     let at: (f64, f64, f64) = (o.x, o.y, o.z)
     let eyes = o.y + o.eyes
     m.brain.look_at(at.0, eyes, at.2)
-    let _ = w.walk_to(mut m, (at.0.floor().to_i32(), at.1.floor().to_i32(), at.2.floor().to_i32()), 1.0)
+    let _ = w.walk_to(mut m, (at.0.floor().to_i32(), at.1.floor().to_i32(), at.2.floor().to_i32()), if m.kind == .Rabbit { 0.8 } else { 1.0 })
     m.brain.court += 1
     let d = distance_to(m, at.0, at.1, at.2)
     if m.brain.court >= COURT_CALLS && d < 3.0 { w.breed(mut m) }
@@ -272,7 +277,8 @@ fn World.court(mut w: World, mut m: Mob) {
 fn World.breed(mut w: World, mut m: Mob) {
     let .Some(o) = w.herd.mobs.remove(m.brain.mate) else { return }
     if o.love > 0 && m.love > 0 && w.herd.mobs.len() < MAX_MOBS {
-        let color = if m.kind == .Sheep { w.mixed(m.color, o.color) } else { 0 }
+        let color = if m.kind == .Sheep { w.mixed(m.color, o.color) }
+            else if w.herd.below(2) == 0 { o.color } else { m.color }
         m.age = PARENT_AGE
         o.age = PARENT_AGE
         m.love = 0
@@ -282,7 +288,8 @@ fn World.breed(mut w: World, mut m: Mob) {
         m.news.push(entity_event(m.entity, HEARTS_EVENT))
         if w.spawn_mob(m.kind, m.x, m.y, m.z) is .Some(id) && w.herd.mobs.remove(id) is .Some(baby) {
             baby.age = BABY_AGE
-            baby.color = color
+            // one young rabbit in twenty goes by the land instead of a parent
+            if m.kind != .Rabbit || w.herd.below(20) != 0 { baby.color = color }
             w.fit(mut baby)
             w.herd.mobs.insert(id, move baby)
         }
