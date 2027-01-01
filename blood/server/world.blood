@@ -46,13 +46,14 @@ pub struct World {
     obsidian: u16,
     fire_block: u16,
     /// Where portal blocks are, loaded or not, and whether that has changed since the last save.
-    // shortcut: portals already in a world from elsewhere are not known until something sets them.
+    // shortcut: portals already in a world from elsewhere are not known until their chunk loads.
     portals: Map<u64, u8>,
     portals_changed: bool,
-    /// Entities that came through a portal, by the ticks left before one takes them again.
-    cooling: Map<u64, i32>,
-    /// The portal block each entity touched, for those still waiting for the other side.
-    entering: Map<u64, u64>,
+    /// Entities that came through a portal, by the tick from which one takes them again.
+    cooling: Map<u64, u64>,
+    /// The portal block each entity touched, for those still waiting for the other side, and the
+    /// tick they were last seen.
+    entering: Map<u64, (u64, u64)>,
     /// Chunks a crossing waits for.
     held: Vec<(i64, i64)>,
     /// Chunk of an arrival and the tick its ticket runs out.
@@ -341,6 +342,7 @@ pub fn World.insert(mut w: World, move one: Made) {
         let growing = w.count_growing(blocks)
         w.columns.insert(key, Column { at, parts, climate, biomes, dirty: 0, edited: false, growing })
         w.fill_boxes(at, boxes)
+        if !fresh { w.find_portals(at, blocks) }
         w.load_things(at, ground)
         w.fill_ticks(at, ticks)
         // Saved with the chunk as soon as there is one, so it is never settled twice.
@@ -412,8 +414,7 @@ fn World.frame(w: World, at: (i64, i64)) -> Ready {
             }
         }
     }
-    let (from, count) = if w.dim == NETHER { (NETHER_FIRST_SECTION, NETHER_SECTIONS) } else { (0u64, SECTIONS) }
-    let _ = w.light.encode_light_of(at.0.to_i32(), at.1.to_i32(), from, count, mut packet)
+    w.put_light(at, mut packet)
     let frame = std.bytes.Bytes.new()
     put_frame(mut frame, packet.view_of(), true)
     Ready { at, frame }
@@ -596,6 +597,12 @@ fn World.flush_blocks(mut w: World) {
     }
 }
 
+/// The light of the sections the dimension shows.
+fn World.put_light(w: World, at: (i64, i64), mut out: std.bytes.Bytes) {
+    let (from, count) = if w.dim == NETHER { (NETHER_FIRST_SECTION, NETHER_SECTIONS) } else { (0u64, SECTIONS) }
+    let _ = w.light.encode_light_of(at.0.to_i32(), at.1.to_i32(), from, count, mut out)
+}
+
 /// Everything that changed since the last call, as packets.
 pub fn World.take_news(mut w: World, mut v: View) -> Vec<News> {
     w.flush_blocks()
@@ -609,7 +616,7 @@ pub fn World.take_news(mut w: World, mut v: View) -> Vec<News> {
         vascular.put_var(mut body, vascular.ID_OUT_PLAY_LIGHT_UPDATE)
         vascular.put_var(mut body, cx)
         vascular.put_var(mut body, cz)
-        let _ = w.light.encode_light(cx, cz, mut body)
+        w.put_light(at, mut body)
         out.push(News { at, body, edge: true, except: -1 })
     }
     out

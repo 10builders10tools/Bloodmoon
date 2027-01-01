@@ -425,7 +425,7 @@ fn World.save_arrows(mut w: World, mut ground: Map<u64, Vec<marrow.Tag>>) {
         let edited = if w.columns.get_view(chunk) is .Some(column) { column.edited } else { false }
         if !edited { continue }
         let list = ground.remove(chunk) ?? []
-        list.push(w.arrow_tag(w.herd.arrows[i]))
+        list.push(w.cooled(w.herd.arrows[i].entity, w.arrow_tag(w.herd.arrows[i])))
         ground.insert(chunk, move list)
         w.herd.arrows[i].kept = true
     }

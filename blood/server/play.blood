@@ -308,6 +308,8 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
     for action in std.mem.take(mut c.actions) {
         // The dead only get to talk and respawn.
         if c.vitals.dead() && !(action is .Survival { .. } || action is .Say { .. } || action is .Command { .. }) { continue }
+        // What else came with a respawn in the other dimension is not meant for this one.
+        if c.travel is .Some(_) && !(action is .Say { .. } || action is .Command { .. }) { continue }
         match action {
             .Dig { status, position } => dig(mut c, mut w, status, unpack_position(position)),
             .Place { hand, position, face, cursor, pose } => {
@@ -357,6 +359,8 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
             .Command { text } => w.commands.push((c.entity, text.clone())),
         }
     }
+    // who respawned in the other dimension has nothing more to do with this one
+    if c.travel is .Some(_) { return }
     check_window(mut c, mut w)
     survive(mut c, mut w)
     w.throw(mut c)

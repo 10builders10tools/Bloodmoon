@@ -29,6 +29,8 @@ fn share(mut from: World, mut to: World) {
 pub fn World.become_nether(mut w: World, over: World) {
     w.dim = NETHER
     w.pulse.nether = true
+    w.pulse.rules.min_y = 0
+    w.pulse.rules.max_y = NETHER_TOP
     w.survival.mode = over.survival.mode
     w.survival.spawn = over.spawn_point
     w.survival.dimension_type = over.survival.dimension_type

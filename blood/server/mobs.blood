@@ -1018,7 +1018,7 @@ fn World.save_mobs(mut w: World, mut ground: Map<u64, Vec<marrow.Tag>>) {
         // The dying are gone: what they had lies on the ground.
         if edited && m.alive() {
             let list = ground.remove(chunk) ?? []
-            list.push(m.tag(w.names))
+            list.push(w.cooled(m.entity, m.tag(w.names)))
             ground.insert(chunk, move list)
             m.kept = true
         }

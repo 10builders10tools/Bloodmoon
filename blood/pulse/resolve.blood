@@ -42,7 +42,7 @@ fn Engine.sticks(e: Engine, a: u16, b: u16) -> bool {
 /// Vanilla `isPushable`. `motion` is where it would go, `connection` the side it is taken from.
 fn Engine.pushable<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, motion: u8, can_break: bool, connection: u8) -> bool {
     // an unloaded block stays where it is
-    if !e.loaded(l, p) { return false }
+    if !e.loaded(l, p) || p.y < e.rules.min_y || p.y > e.rules.max_y { return false }
     if e.rules.is_air(state) { return true }
     if (motion == placing.DOWN && p.y == e.rules.min_y) || (motion == placing.UP && p.y == e.rules.max_y) { return false }
     let info = e.info[e.rules.block(state)]
