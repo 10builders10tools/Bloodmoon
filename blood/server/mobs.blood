@@ -742,8 +742,21 @@ pub fn show_mobs(mut c: Conn, w: World) {
     for one in w.herd.eggs {
         if !near((chunk_of(one.x), chunk_of(one.z)), here) { continue }
         let _ = present.insert(one.entity)
-        if c.mobs_shown.insert(one.entity) { send(mut c, one.appear()) }
-        if one.done { send(mut c, entity_event(one.entity, EGG_BROKE_EVENT)) }
+        if c.mobs_shown.insert(one.entity) {
+            send(mut c, one.appear())
+            if !one.potion.is_empty() { send(mut c, item_data(one.entity, one.potion, w.items)) }
+        }
+        if one.done && one.potion.is_empty() { send(mut c, entity_event(one.entity, EGG_BROKE_EVENT)) }
+    }
+    for one in w.clouds {
+        if !near((chunk_of(one.x), chunk_of(one.z)), here) { continue }
+        let _ = present.insert(one.entity)
+        if c.mobs_shown.insert(one.entity) {
+            send(mut c, one.appear())
+            send(mut c, one.size())
+        } else if one.age % 5 == 0 {
+            send(mut c, one.size())
+        }
     }
     let gone: Vec<i64> = []
     for entity in c.mobs_shown.items_view() {

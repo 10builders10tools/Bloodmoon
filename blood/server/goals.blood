@@ -42,6 +42,8 @@ pub struct Prey {
 
 /// A mob's hit on a player.
 pub struct Bite {
+    /// The tipped arrow that hit, else empty.
+    tip: inventory.Stack,
     mob: i64,
     /// The key of the mob's name.
     name: str,
@@ -401,7 +403,7 @@ fn World.attack_tick(mut w: World, mut m: Mob, players: Vec<Prey>) {
         let body = std.bytes.Bytes.new()
         vascular.Animate { entity_id: m.entity.to_i32(), action: 0 }.encode_out_play_animate(mut body)
         m.news.push(move body)
-        w.bites.push(Bite { mob: m.entity, name: "entity.minecraft.${m.kind.name()}", target: p.entity, damage: if m.kind == .Spider { SPIDER_DAMAGE } else { ZOMBIE_DAMAGE }, x: m.x, z: m.z, arrow: false, punch: 0, flame: false })
+        w.bites.push(Bite { mob: m.entity, name: "entity.minecraft.${m.kind.name()}", target: p.entity, damage: if m.kind == .Spider { SPIDER_DAMAGE } else { ZOMBIE_DAMAGE }, x: m.x, z: m.z, arrow: false, punch: 0, flame: false, tip: inventory.Stack.empty() })
     }
     m.brain.raised += 1
     m.aggressive = m.brain.raised >= 5 && m.brain.hit_wait < ATTACK_EVERY / 2

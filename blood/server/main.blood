@@ -410,6 +410,7 @@ fn serve(
             maul(mut clients, mut world)
             tick_tnt(mut clients, mut world, centers(clients))
             explosions(mut clients, mut world)
+            potions(mut clients, mut world)
             tick_sleep(mut clients, mut world)
             for fd in fds(clients) {
                 let .Some(client) = clients.remove(fd) else { continue }

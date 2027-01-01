@@ -234,6 +234,7 @@ fn World.tick_furnaces(mut w: World, centers: Vec<(i64, i64)>) {
 
 /// What a window of the furnace at `at` shows as its bars.
 fn World.furnace_bars(w: World, at: (i32, i32, i32)) -> Option<Vec<u64>> {
+    if w.stands.lookup(box_key(at)) is .Some(s) { return .Some([s.brew, s.fuel, BREW_TICKS, FUEL_USES]) }
     let i = w.furnaces.index.lookup(box_key(at)) ?? return .None
     let f = w.furnaces.list[i]
     .Some([f.lit, f.lit_total, f.done, f.total])

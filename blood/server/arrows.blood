@@ -134,7 +134,7 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
             let blocked = p.guard is .Some(yaw) && faces(yaw, at.0 - one.vx - p.x, at.2 - one.vz - p.z)
             // one already on its way back is left alone
             if blocked && (p.x - one.x) * one.vx + (p.z - one.z) * one.vz <= 0.0 { return false }
-            w.bites.push(Bite { mob: one.owner, name: one.shooter.clone(), target: p.entity, damage, x: at.0 - one.vx, z: at.2 - one.vz, arrow: true, punch: one.punch, flame: one.flame })
+            w.bites.push(Bite { mob: one.owner, name: one.shooter.clone(), target: p.entity, damage, x: at.0 - one.vx, z: at.2 - one.vz, arrow: true, punch: one.punch, flame: one.flame, tip: one.item.dup() })
             if blocked { w.bounce(mut one) } else { one.done = true }
             return true
         }
@@ -157,6 +157,7 @@ fn World.arrow_hits(mut w: World, mut one: Arrow, at: (f64, f64, f64), players: 
     if one.flame { m.fire = std.num.max(m.fire, FLAME_TICKS) }
     let hurt = m.hurt_by(mut w, .Arrow, damage, by)
     if !hurt { m.fire = burning }
+    if hurt { w.tip_mob(mut m, one.item) }
     let flat = std.f64.sqrt(one.vx * one.vx + one.vz * one.vz)
     if hurt && one.punch > 0 && flat > 0.0 {
         let push = one.punch.to_u32().to_f64() * PUNCH_KNOCKBACK / flat

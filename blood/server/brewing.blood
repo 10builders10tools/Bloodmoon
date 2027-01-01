@@ -1,0 +1,126 @@
+/// Brewing stands: vanilla's `BrewingStandBlockEntity`.
+namespace server
+
+const INGREDIENT: u64 = 3
+const POWDER: u64 = 4
+const STAND_SLOTS: u64 = 5
+const BREW_TICKS: u64 = 400
+/// Brews one blaze powder pays for.
+const FUEL_USES: u64 = 20
+const BREW_EVENT: i32 = 1035
+
+@derive(Copy)
+struct Stand {
+    at: (i32, i32, i32)
+    /// Ticks left of the brewing, 0 when none runs.
+    brew: u64
+    fuel: u64
+    /// The item being brewed in, which has to stay.
+    ingredient: u64
+}
+
+fn World.add_stand(mut w: World, at: (i32, i32, i32)) {
+    let key = box_key(at)
+    if !w.boxes.items.contains(key) { w.boxes.items.insert(key, Vec.filled(STAND_SLOTS, inventory.Stack.empty())) }
+    if !w.stands.contains(key) { w.stands.insert(key, Stand { at, brew: 0, fuel: 0, ingredient: 0 }) }
+}
+
+/// Where a hopper may put what: the reagent from above, bottles and fuel from the sides.
+fn World.stand_takes(w: World, slot: u64, stack: inventory.Stack, side: u8) -> bool {
+    let item = w.items.menus.items.list[stack.item].clone()
+    if side == placing.UP { return slot == INGREDIENT && item.reagent }
+    if slot == POWDER { return item.name == "blaze_powder" }
+    slot < INGREDIENT && item.bottle
+}
+
+/// One tick of one stand. True when its items changed.
+fn World.tick_stand(mut w: World, mut s: Stand) -> bool {
+    let key = box_key(s.at)
+    let .Some(stacks) = w.boxes.items.remove(key) else { return false }
+    let changed = false
+    if s.fuel == 0 && !stacks[POWDER].is_empty() && w.item_name(stacks[POWDER].item) == "blaze_powder" {
+        s.fuel = FUEL_USES
+        stacks[POWDER].shrink(1)
+        changed = true
+    }
+    let ingredient = if stacks[INGREDIENT].is_empty() { 0 } else { stacks[INGREDIENT].item }
+    let brewable = false
+    for i in 0..INGREDIENT { brewable = brewable || w.items.menus.recipes.brew(stacks[i], ingredient) is .Some(_) }
+    let spilled: Vec<inventory.Stack> = []
+    if s.brew > 0 {
+        s.brew -= 1
+        if s.brew == 0 && brewable {
+            for i in 0..INGREDIENT {
+                if w.items.menus.recipes.brew(stacks[i], ingredient) is .Some(made) { stacks[i] = move made }
+            }
+            let remainder = w.items.menus.items.find(w.items.menus.items.list[ingredient].remainder) ?? 0
+            stacks[INGREDIENT].shrink(1)
+            if remainder != 0 {
+                if stacks[INGREDIENT].is_empty() {
+                    stacks[INGREDIENT] = inventory.Stack.of(remainder, 1)
+                } else {
+                    spilled.push(inventory.Stack.of(remainder, 1))
+                }
+            }
+            changed = true
+            w.level_event(s.at.0, s.at.1, s.at.2, BREW_EVENT, 0, -1)
+        } else if !brewable || ingredient != s.ingredient {
+            s.brew = 0
+        }
+    } else if brewable && s.fuel > 0 {
+        s.fuel -= 1
+        s.brew = BREW_TICKS
+        s.ingredient = ingredient
+    }
+    // Which bottles stand there, as the block shows it: "true" comes first for each.
+    let shown = 0u16
+    for i in 0..INGREDIENT { shown = shown * 2 + (if stacks[i].is_empty() { 1u16 } else { 0 }) }
+    w.boxes.items.insert(key, move stacks)
+    w.spill(s.at, spilled)
+    let state = w.block(s.at.0, s.at.1, s.at.2) ?? 0
+    let first = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].first_state
+    if state != first + shown { w.put_state(s.at, first + shown) }
+    changed
+}
+
+/// Runs the stands near players, once a tick.
+fn World.tick_stands(mut w: World, centers: Vec<(i64, i64)>) {
+    let keys: Vec<u64> = []
+    for key in w.stands.keys_view() { keys.push(key) }
+    for key in keys {
+        let .Some(s) = w.stands.lookup(key) else { continue }
+        if w.opens(s.at) != .Brewing {
+            // its land has gone, what it held is in the chunk's file
+            let _ = w.stands.remove(key)
+            continue
+        }
+        let here = chunk_at(s.at.0, s.at.2)
+        let active = false
+        for c in centers { active = active || near(here, c) }
+        if !active { continue }
+        let before = (s.brew, s.fuel)
+        let changed = w.tick_stand(mut s)
+        w.stands.insert(key, s)
+        // progress is saved with the items, in one piece
+        if changed || before.0 != s.brew || before.1 != s.fuel { let _ = w.boxes.changed.insert(key) }
+        if changed { w.contents_changed([s.at]) }
+    }
+}
+
+fn World.stand_tag(w: World, at: (i32, i32, i32), mut fields: Vec<marrow.Field>) {
+    let .Some(s) = w.stands.lookup(box_key(at)) else { return }
+    fields.push(field("BrewTime", .Int(s.brew.to_u32().to_i32())))
+    fields.push(field("total_brew_time", .Int(BREW_TICKS.to_u32().to_i32())))
+    fields.push(field("Fuel", .Int(s.fuel.to_u32().to_i32())))
+    fields.push(field("total_fuel", .Int(FUEL_USES.to_u32().to_i32())))
+}
+
+fn World.fill_stand(mut w: World, at: (i32, i32, i32), fields: Vec<marrow.Field>) {
+    w.add_stand(at)
+    let ingredient = 0u64
+    if w.boxes.items.get_view(box_key(at)) is .Some(stacks) {
+        if !stacks[INGREDIENT].is_empty() { ingredient = stacks[INGREDIENT].item }
+    }
+    let brew = std.num.min(saved_ticks_of(fields, "BrewTime"), BREW_TICKS)
+    w.stands.insert(box_key(at), Stand { at, brew, fuel: std.num.min(saved_ticks_of(fields, "Fuel"), FUEL_USES), ingredient })
+}

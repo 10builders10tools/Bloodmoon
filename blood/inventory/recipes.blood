@@ -12,7 +12,13 @@ pub enum Recipe {
     Shapeless { parts: Vec<Ingredient> }
     /// One input keeps its components; materials are consumed.
     Transmute { input: Ingredient, material: Ingredient, min: u64, max: u64, add_count: bool }
+    /// Materials around a source, whose potion the results take.
+    Imbue { material: Ingredient, source: Ingredient }
 }
+
+/// One brewing: what an item holding a potion and a reagent turn into.
+@derive(Copy)
+pub struct Brew { pub input: u64, pub potion: u64, pub reagent: u64, pub output: u64, pub made: u64 }
 
 pub struct Crafting {
     pub name: str
@@ -37,11 +43,14 @@ pub struct Recipes {
     /// Match order is insertion order; add files sorted by name.
     pub crafting: Vec<Crafting>
     pub cooking: Vec<Cooking>
+    pub brewing: Vec<Brew>
+    /// Potion names to their ids, which brewing recipes are read with.
+    pub potions: Map<str, u64>
     /// Recipe types this package does not handle, by file.
     pub skipped: Vec<str>
 }
 
-pub fn Recipes.new() -> Recipes { Recipes { tags: Map.new(), crafting: [], cooking: [], skipped: [] } }
+pub fn Recipes.new() -> Recipes { Recipes { tags: Map.new(), crafting: [], cooking: [], brewing: [], potions: Map.new(), skipped: [] } }
 
 /// Adds an item tag file. Add every tag before the recipes that use it.
 pub fn Recipes.add_tag(mut r: Recipes, name: str, json: [u8]) fails { std.json.Bad, BadData } {
@@ -201,6 +210,26 @@ pub fn Recipes.add(mut r: Recipes, name: str, json: [u8], items: Items) fails { 
     let c = std.json.Cursor.new(json)
     let full = c.field("type")?.as_str()?
     let kind = strip_namespace(full)
+    if kind == "brewing" && !r.potions.keys_view().is_empty() {
+        let input = c.field("input")?
+        let output = c.field("output")?
+        let from = input.field("potion_contents")?.field("potions")?.as_str()?
+        let to = output.field("components")?.field("minecraft:potion_contents")?.field("potion")?.as_str()?
+        let one = Brew {
+            input: r.one_item(input.field("item")?, items)?, potion: r.potion_id(from)?,
+            reagent: r.one_item(c.field("reagent")?.field("item")?, items)?,
+            output: r.one_item(output.field("id")?, items)?, made: r.potion_id(to)?,
+        }
+        r.brewing.push(one)
+        return
+    }
+    if kind == "crafting_imbue" {
+        let material = r.ingredient(c.field("material")?, items)?
+        let source = r.ingredient(c.field("source")?, items)?
+        let result = result_of(c, items, false)?
+        r.crafting.push(Crafting { name: name.clone(), recipe: .Imbue { material, source }, result })
+        return
+    }
     if cooker_of(kind) is .Some(cooker) {
         let ingredient = r.ingredient(c.field("ingredient")?, items)?
         let result = result_of(c, items, false)?
@@ -277,6 +306,13 @@ fn try_recipe(entry: Crafting, grid: Vec<Stack>, g: Grid, items: Items) -> Optio
                 && (shaped_fits(grid, g, cells, false) || shaped_fits(grid, g, cells, true))
         },
         .Shapeless { parts } => shapeless_fits(grid, g, parts),
+        .Imbue { material, source } => {
+            if g.w != 3 || g.h != 3 || g.count != 9 || !accepts(source, grid[4]) { return .None }
+            for i in 0..9 { if i != 4 && !accepts(material, grid[i]) { return .None } }
+            let out = entry.result.dup()
+            for c in grid[4].patch { if c.name == POTION_CONTENTS { out.patch.push(inventory.Component { name: c.name.clone(), removed: c.removed, data: c.data.clone() }) } }
+            return .Some(out)
+        },
         .Transmute { input, material, min, max, add_count } => {
             return transmute(grid, g, entry.result, input, material, min, max, add_count, items)
         },
@@ -364,4 +400,66 @@ pub fn Recipes.cooking_for(r: Recipes, cooker: Cooker, item: u64) -> Option<u64>
         if r.cooking[i].cooker == cooker && r.cooking[i].ingredient.ids.contains(item) { return .Some(i) }
     }
     .None
+}
+
+const POTION_CONTENTS: str = "minecraft:potion_contents"
+
+fn Recipes.potion_id(r: Recipes, name: str) -> u64 fails { BadData } {
+    let .Some(id) = r.potions.lookup(strip_namespace(name)) else { fail BadData { why: "unknown potion" } }
+    id
+}
+
+fn Recipes.one_item(r: Recipes, c: std.json.Cursor, items: Items) -> u64 fails { std.json.Bad, BadData } {
+    let .Some(id) = items.find(strip_namespace(c.as_str()?)) else { fail BadData { why: "unknown item" } }
+    id
+}
+
+/// The potion an item holds, `.None` without one.
+pub fn potion_of(s: Stack) -> Option<u64> {
+    for c in s.patch {
+        if c.name != POTION_CONTENTS || c.removed || c.data.len() < 2 || c.data[0] != 1 { continue }
+        let value = 0u64
+        for i in 1..std.num.min(c.data.len(), 6) {
+            value = value | ((c.data[i].to_u64() & 127) << ((i - 1) * 7))
+            if c.data[i] < 128 { return .Some(value) }
+        }
+    }
+    .None
+}
+
+/// One of `item` holding only the potion `potion`.
+pub fn bottle(item: u64, potion: u64) -> Stack {
+    let data: Vec<u8> = [1]
+    let rest = potion
+    loop (more: bool = true) {
+        if !more { break }
+        data.push(((rest & 127) | (if rest >= 128 { 128u64 } else { 0 })).to_u8())
+        let next = rest >= 128
+        rest = rest >> 7
+        continue(next)
+    }
+    // no color, no effects of its own, no name
+    for _ in 0..3 { data.push(0) }
+    let out = Stack.of(item, 1)
+    out.patch.push(Component { name: POTION_CONTENTS.clone(), removed: false, data })
+    out
+}
+
+/// What brewing `reagent` makes of the bottle, if anything.
+pub fn Recipes.brew(r: Recipes, s: Stack, reagent: u64) -> Option<Stack> {
+    if s.is_empty() { return .None }
+    let .Some(potion) = potion_of(s) else { return .None }
+    for one in r.brewing {
+        if one.input == s.item && one.potion == potion && one.reagent == reagent { return .Some(bottle(one.output, one.made)) }
+    }
+    .None
+}
+
+/// Reads the ids of `potion.json`.
+pub fn Recipes.add_potions(mut r: Recipes, json: [u8]) fails { std.json.Bad, BadData } {
+    let c = std.json.Cursor.new(json)
+    while c.next_field()? is .Some(field) {
+        let name = key_text(field.key_raw)?
+        r.potions.insert(move name, field.value.field("id")?.as_u64()?)
+    }
 }

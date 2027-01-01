@@ -20,9 +20,12 @@ const EGG_DRAG: f64 = 0.99
 const EGG_SPREAD: f64 = 0.0172275
 // shortcut: a hard limit on eggs in the air, only creative throwing reaches it.
 const MAX_EGGS: u64 = 256
+const POTION_SPEED: f64 = 0.5
+const POTION_GRAVITY: f64 = 0.05
 const EGG_BROKE_EVENT: i8 = 3
 
-/// A thrown egg. It is not saved.
+/// A thrown egg, or a thrown potion when it holds one. Neither is saved.
+// shortcut: a potion in the air at a crash is gone, save the thrown with their chunk if it matters.
 pub struct Egg {
     entity: i64,
     type_id: i32,
@@ -36,6 +39,8 @@ pub struct Egg {
     time: i32,
     /// Broke, and stays one more tick for the clients to see it.
     done: bool,
+    /// Empty for an egg.
+    potion: inventory.Stack,
 }
 
 /// Width, height and eye height of the young.
@@ -298,20 +303,26 @@ fn World.graze(mut w: World, mut m: Mob) {
 pub fn throw_egg(mut c: Conn, mut w: World, hand: i32, pose: Pose) {
     if c.bag.window != 0 || hand < 0 || hand > 1 || (c.vitals.mode != .Survival && c.vitals.mode != .Creative) { return }
     let held = c.bag.held(hand)
-    if held.is_empty() || w.items.menus.items.list[held.item].name != "egg" || w.herd.eggs.len() >= MAX_EGGS { return }
-    let .Some(type_id) = w.entity_type("egg") else { return }
+    if held.is_empty() || w.herd.eggs.len() >= MAX_EGGS { return }
+    let name = w.items.menus.items.list[held.item].name.clone()
+    let thrown = name == "splash_potion" || name == "lingering_potion"
+    if !thrown && name != "egg" { return }
+    let .Some(type_id) = w.entity_type(name) else { return }
     if !pose.x.is_finite() || !pose.y.is_finite() || !pose.z.is_finite() { return }
     let yaw = pose.yaw.to_f64() * TURN / 360.0
     let pitch = pose.pitch.to_f64() * TURN / 360.0
     let flat = std.f64.cos(pitch)
-    let vx = (-std.f64.sin(yaw) * flat + w.herd.triangle(0.0, EGG_SPREAD)) * EGG_SPEED
-    let vy = (-std.f64.sin(pitch) + w.herd.triangle(0.0, EGG_SPREAD)) * EGG_SPEED
-    let vz = (std.f64.cos(yaw) * flat + w.herd.triangle(0.0, EGG_SPREAD)) * EGG_SPEED
+    let vx = (-std.f64.sin(yaw) * flat + w.herd.triangle(0.0, EGG_SPREAD)) * (if thrown { POTION_SPEED } else { EGG_SPEED })
+    // a potion is lobbed, 20 degrees above where the player looks
+    let lift = if thrown { pitch - 20.0 * TURN / 360.0 } else { pitch }
+    let speed = if thrown { POTION_SPEED } else { EGG_SPEED }
+    let vy = (-std.f64.sin(lift) + w.herd.triangle(0.0, EGG_SPREAD)) * speed
+    let vz = (std.f64.cos(yaw) * flat + w.herd.triangle(0.0, EGG_SPREAD)) * (if thrown { POTION_SPEED } else { EGG_SPEED })
     let entity = w.ground.next
     w.ground.next += 1
     let y = pose.y + (if pose.sneaking { SNEAKING_EYES } else { EYES }) - 0.1
-    w.herd.eggs.push(Egg { entity, type_id, owner: c.entity, x: pose.x, y, z: pose.z, vx, vy, vz, time: 0, done: false })
-    w.sound("entity.egg.throw", pose.x, pose.y, pose.z)
+    w.herd.eggs.push(Egg { entity, type_id, owner: c.entity, x: pose.x, y, z: pose.z, vx, vy, vz, time: 0, done: false, potion: if thrown { held.with_count(1) } else { inventory.Stack.empty() } })
+    w.sound(if thrown { "entity.splash_potion.throw" } else { "entity.egg.throw" }, pose.x, pose.y, pose.z)
     c.swung = .Some(hand)
     use_up(mut c, mut w, hand)
 }
@@ -346,7 +357,7 @@ fn World.egg_meets(w: World, e: Egg, x: f64, y: f64, z: f64, players: Vec<Prey>)
 
 fn World.tick_egg(mut w: World, mut e: Egg, players: Vec<Prey>) {
     e.time += 1
-    e.vy -= EGG_GRAVITY
+    e.vy -= if e.potion.is_empty() { EGG_GRAVITY } else { POTION_GRAVITY }
     e.vx = e.vx * EGG_DRAG
     e.vy = e.vy * EGG_DRAG
     e.vz = e.vz * EGG_DRAG
@@ -365,6 +376,10 @@ fn World.tick_egg(mut w: World, mut e: Egg, players: Vec<Prey>) {
 /// One in eight hatches a chick, one in 32 of those four.
 fn World.break_egg(mut w: World, mut e: Egg) {
     e.done = true
+    if !e.potion.is_empty() {
+        w.splashes.push(Splash { x: e.x, y: e.y, z: e.z, owner: e.owner, potion: e.potion.dup() })
+        return
+    }
     if w.herd.below(8) != 0 { return }
     let count: u64 = if w.herd.below(32) == 0 { 4 } else { 1 }
     for _ in 0u64..count {
@@ -383,6 +398,8 @@ fn World.tick_eggs(mut w: World, centers: Vec<(i64, i64)>, players: Vec<Prey>) {
     let left: Vec<Egg> = []
     for e in move std.mem.replace(mut w.herd.eggs, []) {
         if e.done || !near_any((chunk_of(e.x), chunk_of(e.z)), centers) || e.y < (MIN_Y - 64).to_f64() { continue }
+        // its thrower left, and was saved with it still in the bag
+        if !e.potion.is_empty() && player_in(players, e.owner) is .None { continue }
         w.tick_egg(mut e, players)
         left.push(move e)
     }

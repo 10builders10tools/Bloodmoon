@@ -73,6 +73,7 @@ fn World.is_bare(w: World, parts: Vec<(i32, i32, i32)>) -> bool {
 fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.Stack, side: u8) -> bool {
     w.make_boxes(parts)
     let furnace = w.is_furnace(parts[0])
+    let stand = w.opens(parts[0]) == .Brewing
     if w.opens(parts[0]) == .Shulker && w.is_shulker_item(stack.item) { return false }
     let bare = w.is_bare(parts)
     let moved = false
@@ -85,10 +86,11 @@ fn World.put_in(mut w: World, parts: Vec<(i32, i32, i32)>, mut stack: inventory.
         for i in 0..stacks.len() {
             if stack.is_empty() { break }
             if furnace && !w.fits(i, stack, stacks[FUEL], side) { continue }
+            if stand && !w.stand_takes(i, stack, side) { continue }
             if crafter && !crafter_takes(stacks, off, i) { continue }
             if stacks[i].is_empty() {
                 // an empty bucket waits alone in the fuel slot
-                let most = if furnace && i == FUEL && w.item_name(stack.item) == "bucket" { 1 } else { stack.max_size(w.items.menus.items) }
+                let most = if (stand && i < INGREDIENT) || (furnace && i == FUEL && w.item_name(stack.item) == "bucket") { 1 } else { stack.max_size(w.items.menus.items) }
                 stacks[i] = stack.split(most)
                 moved = true
             } else if stacks[i].same(stack) && stacks[i].count < stacks[i].max_size(w.items.menus.items) {
@@ -133,7 +135,9 @@ fn World.out_slots(w: World, at: (i32, i32, i32)) -> Vec<u64> {
         }
         return out
     }
-    for i in 0..w.slots(at) { out.push(i) }
+    // only the bottles leave a brewing stand from below
+    let slots = if w.opens(at) == .Brewing { INGREDIENT } else { w.slots(at) }
+    for i in 0..slots { out.push(i) }
     out
 }
 

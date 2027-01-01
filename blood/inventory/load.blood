@@ -14,12 +14,18 @@ fails { std.sys.IoError, std.json.Bad, BadData } {
             BadData { why } => fail BadData { why: "tag $name: $why" },
         }
     }
+    let potions = std.sys.Fs.read("$assets/potion.json")?
+    recipes.add_potions(potions.view_of())?
     for name in json_files("$base/recipe", "")? {
         let json = std.sys.Fs.read("$base/recipe/$name.json")?
         try { recipes.add(name, json.view_of(), items)? } catch {
             std.json.Bad { .. } => fail BadData { why: "recipe $name" },
             BadData { why } => fail BadData { why: "recipe $name: $why" },
         }
+    }
+    for one in recipes.brewing {
+        items.list[one.input].bottle = true
+        items.list[one.reagent].reagent = true
     }
     Rules { items, recipes }
 }

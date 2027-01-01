@@ -29,6 +29,9 @@ pub struct Item {
     pub enchantable: u64 = 0
     /// What an anvil mends it with: an item, or a tag behind `#`.
     pub repair: str = ""
+    /// Goes into a brewing stand, as the bottle or as what is brewed in.
+    pub bottle: bool = false
+    pub reagent: bool = false
 }
 
 /// Item table indexed by network id. Id 0 is air.

@@ -6,7 +6,7 @@ const LID_EVENT: u8 = 1
 const WINDOW_REACH: f64 = 9.0
 
 @derive(Copy, Eq)
-pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper, Crafter, Furnace, BlastFurnace, Smoker, Shulker, Enchanting, Anvil, Grindstone }
+pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper, Crafter, Furnace, BlastFurnace, Smoker, Brewing, Shulker, Enchanting, Anvil, Grindstone }
 
 /// The items of every container block by position, and how many players look into it.
 pub struct Boxes {
@@ -27,6 +27,7 @@ pub fn Opens.size(o: Opens) -> u64 {
         .Dispenser | .Dropper | .Crafter => 9,
         .Furnace | .BlastFurnace | .Smoker => FURNACE_SLOTS,
         .Shulker => SHULKER_SLOTS,
+        .Brewing => STAND_SLOTS,
         .Table | .Enchanting | .Anvil | .Grindstone | .Nothing => 0,
     }
 }
@@ -48,6 +49,7 @@ pub fn opening_blocks(data: bloodmoon_data.Data) -> Vec<Opens> {
             else if name == "furnace" { .Furnace }
             else if name == "blast_furnace" { .BlastFurnace }
             else if name == "smoker" { .Smoker }
+            else if name == "brewing_stand" { .Brewing }
             else if name.ends_with("shulker_box") { .Shulker }
             else if name == "enchanting_table" { .Enchanting }
             else if name == "anvil" || name == "chipped_anvil" || name == "damaged_anvil" { .Anvil }
@@ -147,6 +149,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
         .Furnace => ("furnace", "container.furnace"),
         .BlastFurnace => ("blast_furnace", "container.blast_furnace"),
         .Smoker => ("smoker", "container.smoker"),
+        .Brewing => ("brewing_stand", "container.brewing"),
         .Shulker => ("shulker_box", "container.shulkerBox"),
         .Table | .Nothing => ("crafting", "container.crafting"),
         .Enchanting => ("enchantment", "container.enchant"),
@@ -157,6 +160,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
         if !w.boxes.items.contains(box_key(p)) { w.boxes.items.insert(box_key(p), Vec.filled(size, inventory.Stack.empty())) }
     }
     if w.is_furnace(at) { w.add_furnace(at) }
+    if kind == .Brewing { w.add_stand(at) }
     if kind == .Crafter && !w.boxes.off.contains(box_key(at)) { w.boxes.off.insert(box_key(at), 0) }
     close_window(mut c, mut w, false)
     let menu = if kind == .Table { inventory.Menu.crafting_table() }
@@ -164,6 +168,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
         else if kind == .Anvil { inventory.Menu.station(.Anvil) }
         else if kind == .Grindstone { inventory.Menu.station(.Grindstone) }
         else if size == FURNACE_SLOTS && w.is_furnace(at) { inventory.Menu.furnace(cooker_of(kind)) }
+        else if kind == .Brewing { inventory.Menu.brewing() }
         else if kind == .Shulker { inventory.Menu.shulker(size) }
         else { inventory.Menu.chest(size * parts.len()) }
     let body = c.bag.open(move menu, w.items.screens.lookup(screen) ?? 0, title.clone(), parts, w.items)

@@ -105,6 +105,10 @@ fn World.player_data(w: World, c: Conn) -> SavedPlayer {
     for s in c.bag.loose() {
         if !s.is_empty() { loose.push(.Compound(w.items.item_fields(s))) }
     }
+    // A potion still in the air is not saved by itself: after a crash it is back in the bag.
+    for e in w.herd.eggs {
+        if e.owner == c.entity && !e.done && !e.potion.is_empty() { loose.push(.Compound(w.items.item_fields(e.potion))) }
+    }
     let place: Vec<marrow.Tag> = [.Double(c.pose.x), .Double(c.pose.y), .Double(c.pose.z)]
     let turned: Vec<marrow.Tag> = [.Float(c.pose.yaw), .Float(c.pose.pitch)]
     let abilities: Vec<marrow.Field> = [field("flying", .Byte(if c.flying { 1 } else { 0 }))]
@@ -243,7 +247,8 @@ fn World.box_tag(w: World, at: (i32, i32, i32), stacks: Vec<inventory.Stack>) ->
     for one in w.boxes.crafting {
         if one.key == box_key(at) { ticks = one.ticks }
     }
-    if !any && !hopper && !furnace && off == 0 && ticks == 0 { return .None }
+    let stand = w.opens(at) == .Brewing
+    if !any && !hopper && !furnace && !stand && off == 0 && ticks == 0 { return .None }
     let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
     let id = if name.ends_with("copper_chest") { "chest" }
         else if name.ends_with("shulker_box") { "shulker_box" }
@@ -254,6 +259,7 @@ fn World.box_tag(w: World, at: (i32, i32, i32), stacks: Vec<inventory.Stack>) ->
     ]
     if hopper && w.hoppers.index.lookup(box_key(at)) is .Some(i) { fields.push(field("TransferCooldown", .Int(w.hoppers.list[i].cooldown))) }
     if furnace { w.furnace_tag(at, mut fields) }
+    if stand { w.stand_tag(at, mut fields) }
     if w.opens(at) == .Crafter {
         let slots: Vec<i32> = []
         for i in 0..9u32 { if (off & (1u16 << i.to_u16())) != 0 { slots.push(i.to_i64().to_i32()) } }
@@ -279,6 +285,7 @@ fn World.fill_boxes(mut w: World, at: (i64, i64), tags: Vec<marrow.Tag>) {
         w.boxes.items.insert(box_key((x, y, z)), move stacks)
         if w.opens((x, y, z)) == .Hopper { w.add_hopper((x, y, z), marrow.int_field(fields, "TransferCooldown") ?? 0) }
         if w.is_furnace((x, y, z)) { w.fill_furnace((x, y, z), fields) }
+        if w.opens((x, y, z)) == .Brewing { w.fill_stand((x, y, z), fields) }
         if w.opens((x, y, z)) == .Crafter { w.fill_crafter((x, y, z), fields) }
     }
 }

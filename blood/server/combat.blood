@@ -366,6 +366,7 @@ pub fn maul(mut clients: Map<i32, Client>, mut w: World) {
             let back = thorns(mut victim.conn, mut w)
             if back > 0.0 { prick(mut clients, mut w, victim.conn, bite.mob, back) }
         }
+        if hurt { tip_player(mut victim.conn, mut w, bite.tip) }
         if hurt && bite.flame { victim.conn.vitals.fire = std.num.max(victim.conn.vitals.fire, FLAME_TICKS) }
         // shortcut: punch adds to the ordinary knockback, vanilla pushes a second time along the arrow.
         if hurt && fresh {
