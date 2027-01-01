@@ -8,6 +8,7 @@ pub const HOLDS_ZOMBIE: u8 = 2
 pub const HOLDS_SKELETON: u8 = 3
 pub const HOLDS_SPIDER: u8 = 4
 pub const HOLDS_MINE_CHEST: u8 = 5
+pub const HOLDS_CAVE_SPIDER: u8 = 6
 
 const FOUR_WAYS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]
 const FACING_BACK: [str; 4] = ["south", "west", "north", "east"]

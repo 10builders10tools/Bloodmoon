@@ -45,36 +45,37 @@ const DAWN: u64 = 23460
 const EGG_TIME: i32 = 6000
 
 @derive(Copy, Eq)
-pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton, Spider, Creeper, Enderman, Slime, Witch, Squid, Cod, Salmon, Rabbit, Wolf }
+pub enum Kind { Pig, Cow, Sheep, Chicken, Zombie, Skeleton, Spider, Creeper, Enderman, Slime, Witch, Squid, Cod, Salmon, Rabbit, Wolf, CaveSpider }
 
 pub fn Kind.name(k: Kind) -> str {
-    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton", .Spider => "spider", .Creeper => "creeper", .Enderman => "enderman", .Slime => "slime", .Witch => "witch", .Squid => "squid", .Cod => "cod", .Salmon => "salmon", .Rabbit => "rabbit", .Wolf => "wolf" }
+    match k { .Pig => "pig", .Cow => "cow", .Sheep => "sheep", .Chicken => "chicken", .Zombie => "zombie", .Skeleton => "skeleton", .Spider => "spider", .Creeper => "creeper", .Enderman => "enderman", .Slime => "slime", .Witch => "witch", .Squid => "squid", .Cod => "cod", .Salmon => "salmon", .Rabbit => "rabbit", .Wolf => "wolf", .CaveSpider => "cave_spider" }
 }
 
 pub fn kind_named(name: str) -> Option<Kind> {
     if name == "pig" { .Some(.Pig) } else if name == "cow" { .Some(.Cow) } else if name == "sheep" { .Some(.Sheep) }
     else if name == "chicken" { .Some(.Chicken) } else if name == "zombie" { .Some(.Zombie) } else if name == "skeleton" { .Some(.Skeleton) } else if name == "spider" { .Some(.Spider) } else if name == "creeper" { .Some(.Creeper) }
     else if name == "enderman" { .Some(.Enderman) } else if name == "slime" { .Some(.Slime) } else if name == "witch" { .Some(.Witch) } else if name == "squid" { .Some(.Squid) }
-    else if name == "cod" { .Some(.Cod) } else if name == "salmon" { .Some(.Salmon) } else if name == "rabbit" { .Some(.Rabbit) } else if name == "wolf" { .Some(.Wolf) } else { .None }
+    else if name == "cod" { .Some(.Cod) } else if name == "salmon" { .Some(.Salmon) } else if name == "rabbit" { .Some(.Rabbit) } else if name == "wolf" { .Some(.Wolf) } else if name == "cave_spider" { .Some(.CaveSpider) } else { .None }
 }
 
 /// A monster's name for the log, which has no translations.
 fn mob_title(key: str) -> Option<str> {
     if key == "entity.minecraft.zombie" { .Some("Zombie") } else if key == "entity.minecraft.skeleton" { .Some("Skeleton") }
     else if key == "entity.minecraft.spider" { .Some("Spider") } else if key == "entity.minecraft.creeper" { .Some("Creeper") }
-    else if key == "entity.minecraft.enderman" { .Some("Enderman") } else if key == "entity.minecraft.slime" { .Some("Slime") } else if key == "entity.minecraft.witch" { .Some("Witch") } else { .None }
+    else if key == "entity.minecraft.enderman" { .Some("Enderman") } else if key == "entity.minecraft.slime" { .Some("Slime") } else if key == "entity.minecraft.witch" { .Some("Witch") }
+    else if key == "entity.minecraft.cave_spider" { .Some("Cave Spider") } else if key == "entity.minecraft.wolf" { .Some("Wolf") } else { .None }
 }
 
 /// Vanilla's `createAttributes`: health and walking speed.
 pub fn Kind.health(k: Kind) -> f32 {
-    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0, .Spider => 16.0, .Creeper => 20.0, .Enderman => 40.0, .Slime => 1.0, .Witch => 26.0, .Squid => 10.0, .Cod => 3.0, .Salmon => 3.0, .Rabbit => 3.0, .Wolf => 8.0 }
+    match k { .Pig => 10.0, .Cow => 10.0, .Sheep => 8.0, .Chicken => 4.0, .Zombie => 20.0, .Skeleton => 20.0, .Spider => 16.0, .Creeper => 20.0, .Enderman => 40.0, .Slime => 1.0, .Witch => 26.0, .Squid => 10.0, .Cod => 3.0, .Salmon => 3.0, .Rabbit => 3.0, .Wolf => 8.0, .CaveSpider => 12.0 }
 }
 
 pub fn Kind.speed(k: Kind) -> f64 {
-    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25, .Spider => 0.3, .Creeper => 0.25, .Enderman => 0.3, .Slime => 0.3, .Witch => 0.25, .Squid => 0.2, .Cod => 0.7, .Salmon => 0.7, .Rabbit => 0.3, .Wolf => 0.3 }
+    match k { .Pig => 0.25, .Cow => 0.2, .Sheep => 0.23, .Chicken => 0.25, .Zombie => 0.23, .Skeleton => 0.25, .Spider => 0.3, .Creeper => 0.25, .Enderman => 0.3, .Slime => 0.3, .Witch => 0.25, .Squid => 0.2, .Cod => 0.7, .Salmon => 0.7, .Rabbit => 0.3, .Wolf => 0.3, .CaveSpider => 0.3 }
 }
 
-pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton || k == .Spider || k == .Creeper || k == .Enderman || k == .Slime || k == .Witch }
+pub fn Kind.monster(k: Kind) -> bool { k == .Zombie || k == .Skeleton || k == .Spider || k == .Creeper || k == .Enderman || k == .Slime || k == .Witch || k == .CaveSpider }
 
 /// The ones with an age: they are born small, grow, and most breed.
 pub fn Kind.animal(k: Kind) -> bool { !k.monster() && !k.swims() }
@@ -86,14 +87,16 @@ pub fn Kind.category(k: Kind) -> u64 { if k.monster() { 0 } else if k.fish() { 3
 /// Vanilla's entity tags `undead` and `arthropod`.
 pub fn Kind.undead(k: Kind) -> bool { k == .Zombie || k == .Skeleton }
 
-pub fn Kind.arthropod(k: Kind) -> bool { k == .Spider }
+pub fn Kind.spider(k: Kind) -> bool { k == .Spider || k == .CaveSpider }
+
+pub fn Kind.arthropod(k: Kind) -> bool { k.spider() }
 
 /// Vanilla's `canBeAffected`.
-fn Kind.immune(k: Kind, effect: u64) -> bool { (effect == POISON && (k.undead() || k == .Spider)) || (effect == REGENERATION && k.undead()) }
+fn Kind.immune(k: Kind, effect: u64) -> bool { (effect == POISON && (k.undead() || k.spider())) || (effect == REGENERATION && k.undead()) }
 
 /// What a bare hit of it takes, vanilla's `ATTACK_DAMAGE`.
 fn Kind.attack(k: Kind) -> f32 {
-    match k { .Spider => 2.0, .Zombie => 3.0, .Enderman => 7.0, .Pig | .Cow | .Sheep | .Chicken | .Skeleton | .Creeper | .Slime | .Witch | .Squid | .Cod | .Salmon | .Rabbit => 2.0, .Wolf => 4.0 }
+    match k { .Spider => 2.0, .Zombie => 3.0, .Enderman => 7.0, .Pig | .Cow | .Sheep | .Chicken | .Skeleton | .Creeper | .Slime | .Witch | .Squid | .Cod | .Salmon | .Rabbit => 2.0, .Wolf => 4.0, .CaveSpider => 2.0 }
 }
 
 /// Vanilla's `MOVEMENT_SPEED` as it is now.
@@ -350,7 +353,7 @@ fn World.walk_mob(w: World, mut m: Mob) -> bool {
     }
     let next: [f64; 3] = [from[0] + got[0], from[1] + got[1], from[2] + got[2]]
     if w.block(next[0].floor().to_i32(), 0, next[2].floor().to_i32()) is .None { return false }
-    m.climbing = m.kind == .Spider && blocked
+    m.climbing = m.kind.spider() && blocked
     m.x = next[0]
     m.y = next[1]
     m.z = next[2]
@@ -844,7 +847,7 @@ fn Mob.state(m: Mob) -> std.bytes.Bytes {
         put_varint(mut body, TYPE_BYTE)
         body.push_byte(if m.aggressive { FLAG_AGGRESSIVE } else { 0 })
     }
-    if m.kind == .Spider {
+    if m.kind.spider() {
         body.push_byte(DATA_CLIMBING)
         put_varint(mut body, TYPE_BYTE)
         body.push_byte(if m.climbing { 1 } else { 0 })

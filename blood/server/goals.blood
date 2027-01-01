@@ -189,7 +189,7 @@ pub fn Brain.new(kind: Kind) -> Brain {
             Rule { priority: 5, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 6, flags: LOOK_FLAG, goal: .LookAtPlayer },
             Rule { priority: 6, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
         ]
-    } else if kind == .Spider {
+    } else if kind.spider() {
         [
             Rule { priority: 1, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 3, flags: JUMP_FLAG | MOVE_FLAG, goal: .Leap },
             Rule { priority: 4, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 5, flags: MOVE_FLAG, goal: .Stroll },
@@ -284,7 +284,7 @@ pub fn World.walk_to(w: World, mut m: Mob, target: (i32, i32, i32), pace: f64) -
     m.brain.path = move path
     m.brain.next = 0
     m.brain.goal = target
-    m.brain.climb_to = if m.kind == .Spider { .Some(target) } else { .None }
+    m.brain.climb_to = if m.kind.spider() { .Some(target) } else { .None }
     m.brain.stuck_ticks = 0
     m.brain.stuck_at = (m.x, m.y, m.z)
     m.brain.node_ticks = 0
@@ -374,7 +374,7 @@ fn World.bitten(mut w: World, mob: i64, victim: i64) {
 }
 
 fn tempt_bit(kind: Kind) -> u8 {
-    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0, .Squid => 0, .Cod => 0, .Salmon => 0, .Rabbit => 16, .Wolf => 0 }
+    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0, .Squid => 0, .Cod => 0, .Salmon => 0, .Rabbit => 16, .Wolf => 0, .CaveSpider => 0 }
 }
 
 /// The nearest player in range holding what draws this mob.
@@ -434,7 +434,7 @@ fn World.choose_target(mut w: World, mut m: Mob, players: Vec<Prey>) {
             m.brain.memory = HURT_MEMORY
         }
     }
-    let calm = m.kind == .Spider && w.brightness(m) >= SPIDER_CALM_LIGHT
+    let calm = m.kind.spider() && w.brightness(m) >= SPIDER_CALM_LIGHT
     if calm && m.brain.target >= 0 && w.herd.below(100) == 0 { m.brain.target = -1 }
     // An enderman picks no fight with one who leaves it be, see `stare`.
     if calm || m.kind == .Enderman || m.brain.target >= 0 || w.herd.below(5) != 0 { return }
@@ -472,7 +472,7 @@ fn World.attack_tick(mut w: World, mut m: Mob, players: Vec<Prey>) {
         m.brain.path_wait = 4 + w.herd.below(7).to_i64().to_i32()
         let far = distance_to(m, p.x, p.y, p.z)
         if far > 32.0 { m.brain.path_wait += 10 } else if far > 16.0 { m.brain.path_wait += 5 }
-        if !w.walk_to(mut m, block_of(p), 1.0) && m.kind != .Spider { m.brain.path_wait += 15 }
+        if !w.walk_to(mut m, block_of(p), 1.0) && !m.kind.spider() { m.brain.path_wait += 15 }
     }
     m.brain.hit_wait = std.num.max(m.brain.hit_wait - 1, 0)
     if m.brain.hit_wait == 0 && m.kind != .Creeper && in_melee(m, p) && w.sees_player(m, p) {
@@ -715,7 +715,7 @@ fn World.start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
         .Stroll => {
             let to = m.brain.goal
             m.brain.path.clear()
-            let _ = w.walk_to(mut m, to, if m.kind == .Spider { 0.8 } else if m.kind == .Rabbit { 0.6 } else { 1.0 })
+            let _ = w.walk_to(mut m, to, if m.kind.spider() { 0.8 } else if m.kind == .Rabbit { 0.6 } else { 1.0 })
         }
         .LookAtPlayer => m.brain.look_time = (40 + w.herd.below(40).to_i64().to_i32() + 1) / 2,
         .LookAround => {
@@ -731,7 +731,7 @@ fn keeps_on(m: Mob, goal: Goal, players: Vec<Prey>, swimming: bool) -> bool {
         .Float => swimming,
         .Panic => m.brain.walking(),
         .Tempt => tempter(m, players) is .Some(_),
-        .Attack => quarry(m, players) is .Some(_) && (m.brain.walking() || m.kind == .Spider),
+        .Attack => quarry(m, players) is .Some(_) && (m.brain.walking() || m.kind.spider()),
         .Stroll => m.brain.walking(),
         .FleeSun => m.brain.walking(),
         .Bow => quarry(m, players) is .Some(_) || m.brain.walking(),

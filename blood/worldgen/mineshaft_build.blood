@@ -208,11 +208,10 @@ fn Features.corridor(f: Features, mut d: Deco, piece: Piece, t: Timber) {
         if d.rand.bounded(100) == 0 { f.mine_chest(mut d, piece, 2, 0, z - 1) }
         if d.rand.bounded(100) == 0 { f.mine_chest(mut d, piece, 0, 0, z + 1) }
         if piece.webbed && section == 0 && f.indoors(d, piece, 1, 0, piece.spawner) {
-            // Ordinary spiders until there are cave spiders.
             let (bx, by, bz) = (piece.wx(1, piece.spawner), piece.wy(0), piece.wz(1, piece.spawner))
             let spawner = p.state("spawner") ?? p.air
             d.area.set(p, bx, by, bz, spawner)
-            d.area.hold(bx, by, bz, spawner, HOLDS_SPIDER, 0)
+            d.area.hold(bx, by, bz, spawner, HOLDS_CAVE_SPIDER, 0)
         }
     }
     for x in 0i32..3 {

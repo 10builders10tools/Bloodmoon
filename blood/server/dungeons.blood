@@ -29,7 +29,8 @@ fn held_entity(one: worldgen.Write) -> Option<marrow.Tag> {
         return .Some(.Compound(at))
     }
     let mob = if one.holds == worldgen.HOLDS_ZOMBIE { "minecraft:zombie" } else if one.holds == worldgen.HOLDS_SKELETON { "minecraft:skeleton" }
-        else if one.holds == worldgen.HOLDS_SPIDER { "minecraft:spider" } else { return .None }
+        else if one.holds == worldgen.HOLDS_SPIDER { "minecraft:spider" }
+        else if one.holds == worldgen.HOLDS_CAVE_SPIDER { "minecraft:cave_spider" } else { return .None }
     at.push(field("id", .Str("minecraft:mob_spawner")))
     at.push(field("Delay", .Short(FIRST_DELAY.to_i16())))
     at.push(spawn_data(mob))
