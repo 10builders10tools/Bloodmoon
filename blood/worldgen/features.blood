@@ -15,6 +15,7 @@ const INT_BIASED: u64 = 3
 const INT_VERY_BIASED: u64 = 4
 const INT_CLAMPED: u64 = 5
 const INT_TRAPEZOID: u64 = 6
+const INT_NORMAL: u64 = 7
 
 const HEIGHT_CONSTANT: u64 = 0
 const HEIGHT_UNIFORM: u64 = 1
@@ -76,6 +77,13 @@ const F_ROOM: u64 = 14
 const F_GEODE: u64 = 15
 const F_BLOB: u64 = 16
 const F_LICHEN: u64 = 17
+const F_CLUSTER: u64 = 18
+const F_SPIKE: u64 = 19
+const F_LARGE: u64 = 20
+const F_PATCH: u64 = 21
+const F_ROOTS: u64 = 22
+const F_VINES: u64 = 23
+const F_SCULK: u64 = 24
 
 // The order vanilla lists the overworld biomes in, which breaks ties between features.
 const BIOME_ORDER: [str; 57] = [
@@ -95,6 +103,8 @@ struct IntRange {
     low: i32 = 0
     high: i32 = 0
     plateau: i32 = 0
+    mean: f64 = 0.0
+    deviation: f64 = 0.0
     // Weight and provider of a weighted list, or the source of a clamped one.
     entries: Vec<(i32, u64)> = []
 }
@@ -197,6 +207,13 @@ pub struct Features {
     geodes: Vec<Geode> = []
     blobs: Vec<Blob> = []
     lichens: Vec<Lichen> = []
+    clusters: Vec<Cluster> = []
+    spikes: Vec<Spike> = []
+    larges: Vec<Large> = []
+    patches_grown: Vec<Patch> = []
+    roots_grown: Vec<Roots> = []
+    // sculk, what it replaces, charges and the steps of each
+    sculks: Vec<(u16, u64, i32, i32)> = []
     // Blocks a room or lake leaves alone.
     kept_tag: u64 = 0
     no_snow: u64 = 0
@@ -337,6 +354,12 @@ fn Features.int(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 fails { 
             out.high = small(c, "max_inclusive", 4096)?
             let source = f.int(need(c, ["source"])?, depth + 1)?
             out.entries.push((0, source))
+        } else if kind == "clamped_normal" {
+            out.kind = INT_NORMAL
+            out.low = small(c, "min_inclusive", 4096)?.to_u32().to_i32()
+            out.high = small(c, "max_inclusive", 4096)?.to_u32().to_i32()
+            out.mean = decimal(c, "mean")?
+            out.deviation = decimal(c, "deviation")?
         } else if kind == "weighted_list" {
             out.kind = INT_WEIGHTED
             let list = need(c, ["distribution"])?
@@ -769,10 +792,21 @@ fn Features.configured(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 n
         let blob = Blob { on: f.predicate(need(c, ["can_place_on"])?, 0)?, state: f.block_state(need(c, ["state"])?)? }
         f.blobs.push(move blob)
         out = Feature { kind: F_BLOB, at: f.blobs.len() - 1 }
-    // shortcut: sculk veins are left out with the rest of the sculk growth.
-    } else if kind == "multiface_growth" && need(c, ["block"])?.as_str()? == "minecraft:glow_lichen" {
+    } else if kind == "speleothem_cluster" || kind == "speleothem" || kind == "large_speleothem" || kind == "vegetation_patch"
+        || kind == "waterlogged_vegetation_patch" || kind == "root_system" || kind == "vines" || kind == "sculk_patch" {
+        let (made, at) = f.cave_config(kind, c, depth + 1)?
+        out = Feature { kind: made, at }
+    } else if kind == "multiface_growth" {
+        let faces: Vec<u64> = []
+        // vanilla's order: the ceiling, the floor, then north, east, south and west
+        if field(c, ["can_place_on_ceiling"])? is .Some(v) && v.as_bool()? { faces.push(1) }
+        if field(c, ["can_place_on_floor"])? is .Some(v) && v.as_bool()? { faces.push(0) }
+        if field(c, ["can_place_on_wall"])? is .Some(v) && v.as_bool()? {
+            for side in [2u64, 5, 3, 4] { faces.push(side) }
+        }
         let lichen = Lichen {
-            state: f.palette.state("glow_lichen")?,
+            faces,
+            state: f.palette.state(need(c, ["block"])?.as_str()?)?,
             on: f.block_set(name_list(need(c, ["can_be_placed_on"])?)?)?,
             search: small(c, "search_range", 64)?.to_u32().to_i32(),
             spread: if field(c, ["chance_of_spreading"])? is .Some(_) { decimal(c, "chance_of_spreading")?.to_f32() } else { 0.5 },

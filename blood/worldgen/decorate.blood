@@ -49,6 +49,9 @@ fn Features.int_get(f: Features, at: u64, mut r: Rand) -> i32 {
         let a = r.bounded(range - start + 1)
         return low + a + r.bounded(start + 1)
     }
+    if kind == INT_NORMAL {
+        return toward_zero(std.f64.clamp(f.ints[at].mean + r.gaussian() * f.ints[at].deviation, low.to_f64(), high.to_f64()))
+    }
     if kind == INT_CLAMPED {
         return std.num.max(std.num.min(f.int_get(f.ints[at].entries[0].1, mut r), high), low)
     }
@@ -369,6 +372,20 @@ fn Features.run_feature(f: Features, mut d: Deco, at: u64, top: u64, depth: u64,
         f.blob(mut d, config, x, y, z)
     } else if kind == F_LICHEN {
         f.lichen(mut d, config, x, y, z)
+    } else if kind == F_CLUSTER {
+        f.cluster(mut d, config, x, y, z)
+    } else if kind == F_SPIKE {
+        f.spike(mut d, config, x, y, z)
+    } else if kind == F_LARGE {
+        f.large(mut d, config, x, y, z)
+    } else if kind == F_PATCH {
+        f.cave_patch(mut d, config, top, depth, x, y, z)
+    } else if kind == F_ROOTS {
+        f.roots(mut d, config, top, depth, x, y, z)
+    } else if kind == F_VINES {
+        f.vines(mut d, x, y, z)
+    } else if kind == F_SCULK {
+        f.sculk(mut d, config, x, y, z)
     } else if kind == F_ROOM {
         f.monster_room(mut d, x, y, z)
     } else if kind == F_TREE {

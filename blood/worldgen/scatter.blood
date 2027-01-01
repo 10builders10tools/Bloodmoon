@@ -31,6 +31,8 @@ struct Lichen {
     on: Vec<bool>
     search: i32
     spread: f32
+    // The sides it may sit against.
+    faces: Vec<u64>
 }
 
 fn Features.geode_config(mut f: Features, c: std.json.Cursor) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
@@ -169,9 +171,9 @@ fn shuffled(mut d: Deco, mut list: Vec<u64>) {
 }
 
 // Vanilla's `isValidStateForPlacement`: a face the block does not have yet, against a whole block.
-fn Features.clings(f: Features, area: Area, state: u16, x: i32, y: i32, z: i32, side: u64) -> bool {
+fn Features.clings(f: Features, area: Area, at: u64, state: u16, x: i32, y: i32, z: i32, side: u64) -> bool {
     let p = f.palette
-    (p.block[state.to_u64()] != p.block[f.lichens[0].state.to_u64()] || p.with(state, SIDE_NAMES[side].clone(), "true") != state)
+    (p.block[state.to_u64()] != p.block[f.lichens[at].state.to_u64()] || p.with(state, SIDE_NAMES[side].clone(), "true") != state)
         && p.has(area.get(p, x + SIDES[side].0, y + SIDES[side].1, z + SIDES[side].2), FLAG_FULL_CUBE)
 }
 
@@ -195,7 +197,7 @@ fn Features.grow_lichen(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i3
     for side in sides {
         let beside = d.area.get(p, x + SIDES[side].0, y + SIDES[side].1, z + SIDES[side].2)
         if !f.lichens[at].on[p.block[beside.to_u64()].to_u64()] { continue }
-        if !f.clings(d.area, old, x, y, z, side) { return false }
+        if !f.clings(d.area, at, old, x, y, z, side) { return false }
         let state = f.with_face(at, old, side)
         d.area.set(p, x, y, z, state)
         if d.rand.float() < f.lichens[at].spread { f.spread_lichen(mut d, at, state, x, y, z, side) }
@@ -218,7 +220,7 @@ fn Features.spread_lichen(f: Features, mut d: Deco, at: u64, state: u16, x: i32,
         for (bx, by, bz, face) in [(x, y, z, side), (x + sx, y + sy, z + sz, from), (x + sx + fx, y + sy + fy, z + sz + fz, side ^ 1)] {
             let old = d.area.get(p, bx, by, bz)
             let ours = p.block[old.to_u64()] == p.block[state.to_u64()]
-            if (ours || f.open_to_lichen(old)) && f.clings(d.area, old, bx, by, bz, face) {
+            if (ours || f.open_to_lichen(old)) && f.clings(d.area, at, old, bx, by, bz, face) {
                 d.area.set(p, bx, by, bz, f.with_face(at, old, face))
                 return
             }
@@ -226,17 +228,16 @@ fn Features.spread_lichen(f: Features, mut d: Deco, at: u64, state: u16, x: i32,
     }
 }
 
-// shortcut: lichen grows on ceilings and walls only, which is all the data pack asks for.
+// Glow lichen and sculk veins.
 fn Features.lichen(f: Features, mut d: Deco, at: u64, x: i32, y: i32, z: i32) {
     let p = f.palette
     if !f.open_to_lichen(d.area.get(p, x, y, z)) { return }
-    // up, then north, east, south, west
-    let sides: Vec<u64> = [1, 2, 5, 3, 4]
+    let sides = f.lichens[at].faces.clone()
     shuffled(mut d, mut sides)
     if f.grow_lichen(mut d, at, x, y, z, sides) { return }
     for toward in sides {
         let others: Vec<u64> = []
-        for side in [1u64, 2, 5, 3, 4] {
+        for side in f.lichens[at].faces.clone() {
             if side != (toward ^ 1) { others.push(side) }
         }
         shuffled(mut d, mut others)

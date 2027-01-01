@@ -336,7 +336,8 @@ test "a geode is hollow and lined, a rock sits on the ground and lichen clings t
             biomes.push(Vec.filled<u8>(1536, 0))
         }
         let d = Deco { area: Area.new(p, 0, 0, around)?, rand: Rand.new(3), biomes, chunk_x: 0, chunk_z: 0 }
-        assert f.geodes.len() == 1 && f.blobs.len() == 1 && f.lichens.len() == 1
+        assert f.geodes.len() == 1 && f.blobs.len() == 1 && f.lichens.len() == 2
+        let glow: u64 = if p.is(f.lichens[0].state, "glow_lichen") { 0 } else { 1 }
         f.geode(mut d, 0, 0, 0, 0)
         let (basalt, amethyst, hollow, buds) = (0u64, 0u64, 0u64, 0u64)
         for w in d.area.writes {
@@ -350,8 +351,79 @@ test "a geode is hollow and lined, a rock sits on the ground and lichen clings t
         assert p.is(d.area.get(p, 8, 101, 8), "mossy_cobblestone")
         // a pocket of air in the stone
         d.area.set(p, 12, 20, 12, p.air)
-        f.lichen(mut d, 0, 12, 20, 12)
+        f.lichen(mut d, glow, 12, 20, 12)
         assert p.is(d.area.get(p, 12, 20, 12), "glow_lichen")
         assert d.area.get(p, 12, 20, 12) != p.state("glow_lichen")?
+    }
+}
+
+// A cave from y 0 to 7 through solid stone.
+fn cave(p: Palette) -> Deco fails { DataError } {
+    let stone = p.state("stone")?
+    let around: Vec<Vec<u16>> = []
+    let biomes: Vec<Vec<u8>> = []
+    for _ in 0..9 {
+        let chunk = Vec.filled<u16>(98304, stone)
+        for column in 0u64..256 {
+            for y in 64u64..72 { chunk[column * 384 + y] = p.air }
+        }
+        around.push(chunk)
+        biomes.push(Vec.filled<u8>(1536, 0))
+    }
+    Deco { area: Area.new(p, 0, 0, around)?, rand: Rand.new(5), biomes, chunk_x: 0, chunk_z: 0 }
+}
+
+fn count_named(p: Palette, d: Deco, name: str) -> u64 {
+    let out = 0u64
+    for w in d.area.writes { if p.is(w.state, name) { out += 1 } }
+    out
+}
+
+test "cave features leave dripstone, moss, pools, vines and sculk" {
+    provide { std.sys.Host } {
+        let f = load_features(overworld_tree()?, 0)?
+        let p = f.palette
+        assert f.clusters.len() >= 1 && f.spikes.len() >= 1 && f.larges.len() >= 1
+        let stone: u64 = 0
+        while !p.is(f.clusters[stone].base, "dripstone_block") { stone += 1 }
+        let d = cave(p)?
+        f.cluster(mut d, stone, 8, 2, 8)
+        assert count_named(p, d, "pointed_dripstone") > 5 && count_named(p, d, "dripstone_block") > 20
+        let d = cave(p)?
+        f.large(mut d, 0, 8, 2, 8)
+        assert count_named(p, d, "dripstone_block") > 20
+        let d = cave(p)?
+        f.spike(mut d, 0, 8, 0, 8)
+        assert count_named(p, d, "pointed_dripstone") >= 1
+        for i in 0..f.patches_grown.len() {
+            if f.patches_grown[i].ceiling { continue }
+            let d = cave(p)?
+            f.cave_patch(mut d, i, 0, 0, 8, 2, 8)
+            assert d.area.writes.len() > 10
+            if f.patches_grown[i].flooded { assert count_named(p, d, "water") > 3 }
+        }
+        let d = cave(p)?
+        f.vines(mut d, 8, 7, 8)
+        assert count_named(p, d, "vine") == 1
+        f.sculk(mut d, 0, 8, 0, 8)
+        assert count_named(p, d, "sculk") > 10
+    }
+}
+
+test "roots carry an azalea tree up through a cave ceiling" {
+    provide { std.sys.Host } {
+        let f = load_features(overworld_tree()?, 0)?
+        let p = f.palette
+        let d = cave(p)?
+        // open air above the ground at y 20
+        for x in -8i32..24 {
+            for z in -8i32..24 {
+                for y in 21i32..40 { d.area.set(p, x, y, z, p.air) }
+                d.area.set(p, x, 20, z, p.state("grass_block")?)
+            }
+        }
+        f.roots(mut d, 0, 0, 0, 8, 7, 8)
+        assert count_named(p, d, "oak_log") > 3 && count_named(p, d, "azalea_leaves") > 5
+        assert count_named(p, d, "rooted_dirt") > 5 && count_named(p, d, "hanging_roots") > 0
     }
 }

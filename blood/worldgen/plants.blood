@@ -72,7 +72,19 @@ fn Features.survives(f: Features, area: Area, state: u16, x: i32, y: i32, z: i32
     if name == "seagrass" || name == "tall_seagrass" {
         return p.sturdy(below, 1) && !p.is(below, "magma_block")
     }
-    if name == "pumpkin" || name == "melon" || name == "moss_block" {
+    if name == "moss_carpet" {
+        return !p.is_air(below)
+    }
+    if name == "spore_blossom" || name == "hanging_roots" {
+        return p.sturdy(area.get(p, x, y + 1, z), 0)
+    }
+    if name == "small_dripleaf" {
+        return f.tagged(below, "supports_small_dripleaf") || (f.wet(area.get(p, x, y, z)) && f.tagged(below, "supports_vegetation"))
+    }
+    if name == "azalea" || name == "flowering_azalea" {
+        return f.tagged(below, "supports_azalea")
+    }
+    if name == "pumpkin" || name == "melon" || name == "moss_block" || name == "sculk_catalyst" {
         return true
     }
     f.tagged(below, "supports_vegetation")
