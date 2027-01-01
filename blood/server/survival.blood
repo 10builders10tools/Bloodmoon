@@ -232,6 +232,12 @@ pub fn read_request(id: i32, mut r: std.bytes.Reader) -> Option<Request> fails {
 /// The on ground flag that ends a move packet.
 pub fn moved(mut c: Conn, mut r: std.bytes.Reader) fails { Bad } {
     let .Some(flags) = r.u8() else { fail Bad { why: "packet too short" } }
+    let went = (c.pose.x - c.known_at.0, c.pose.y - c.known_at.1, c.pose.z - c.known_at.2)
+    // farther than a client moves is a teleport
+    c.known = if went.0 * went.0 + went.1 * went.1 + went.2 * went.2 < 100.0 { went } else { (0.0, 0.0, 0.0) }
+    c.known_at = (c.pose.x, c.pose.y, c.pose.z)
+    c.stirred = true
+    c.stood = flags % 2 == 1
     if c.actions.len() == MAX_ACTIONS { fail Bad { why: "too many packets" } }
     c.actions.push(Action.Survival { ask: .Moved { pose: c.pose.clone(), ground: flags % 2 == 1, placed: true } })
 }

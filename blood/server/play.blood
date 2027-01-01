@@ -52,6 +52,8 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
         if id == vascular.ID_IN_PLAY_PLAYER_ACTION {
             let p = vascular.PlayerAction.get(mut r)?
             acknowledge(mut c, p.sequence)?
+            // letting go of a bow, with the movement of this moment
+            if p.status == RELEASE_USE { c.shot_from = (c.known.0, if c.stood { 0.0 } else { c.known.1 }, c.known.2) }
             c.vitals.digging.face = p.face.to_i32()
             Action.Dig { status: p.status, position: p.position }
         } else if id == vascular.ID_IN_PLAY_USE_ITEM_ON {
@@ -107,6 +109,10 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             c.swung = .Some(0)
             // In order with the attack it follows, as it restarts the cooldown.
             Action.Survival { ask: .Punch }
+        } else if id == vascular.ID_IN_PLAY_CLIENT_TICK_END {
+            if !c.stirred { c.known = (0.0, 0.0, 0.0) }
+            c.stirred = false
+            return true
         } else if id == vascular.ID_IN_PLAY_PLAYER_INPUT {
             c.pose.sneaking = (vascular.PlayerInput.get(mut r)?.flags & SNEAK_FLAG) != 0
             return true

@@ -333,6 +333,17 @@ test "a skeleton shoots a player it sees, and its arrow hurts once or sticks" {
         assert w.bites.len() == 1
         assert w.bites[0].arrow && w.bites[0].damage >= 2.0
         assert w.herd.arrows.is_empty()
+        // one who is safe for the moment sends it back
+        w.bites.clear()
+        let safe: Vec<Prey> = [Prey { entity: 1, x: 6.5, y: 0.0, z: 0.5, eye: 1.62, sneaking: false, attackable: true, safe: 100.0, tempts: 0, guard: .None }]
+        w.shoot(m, safe[0])
+        let back = false
+        for _ in 0..8 {
+            w.tick_arrows([(0, 0)], safe)
+            back = back || (!w.herd.arrows.is_empty() && w.herd.arrows[0].vx < 0.0)
+        }
+        assert back && w.bites.is_empty()
+        w.herd.arrows.clear()
         w.shoot(m, Prey { entity: 1, x: 8.5, y: -3.0, z: 0.5, eye: 0.0, sneaking: false, attackable: false, tempts: 0, guard: .None })
         for _ in 0..40 { w.tick_arrows([(0, 0)], []) }
         assert w.herd.arrows.len() == 1 && w.herd.arrows[0].stuck is .Some(_)

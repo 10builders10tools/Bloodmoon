@@ -139,7 +139,15 @@ fn color_named(name: str) -> Option<u8> {
 }
 
 fn World.shear(mut w: World, mut c: Conn, mut m: Mob, hand: i32) -> bool {
-    if m.kind != .Sheep || m.sheared || m.age < 0 { return false }
+    if !w.fleece(mut m) { return false }
+    let slot = c.bag.hand_slot(hand)
+    wear(mut c, mut w, slot, 1)
+    true
+}
+
+/// The wool off a grown sheep that has some.
+fn World.fleece(mut w: World, mut m: Mob) -> bool {
+    if m.kind != .Sheep || m.sheared || m.age < 0 || !m.alive() { return false }
     m.sheared = true
     m.news.push(m.state())
     if w.items.menus.items.find("${WOOL[m.color.to_u64()]}_wool") is .Some(wool) {
@@ -148,10 +156,28 @@ fn World.shear(mut w: World, mut c: Conn, mut m: Mob, hand: i32) -> bool {
             w.drop(inventory.Stack.of(wool, 1), (m.x, m.y + 1.0, m.z), speed, PICKUP_DELAY)
         }
     }
-    let slot = c.bag.hand_slot(hand)
-    wear(mut c, mut w, slot, 1)
     w.sound("entity.sheep.shear", m.x, m.y, m.z)
     true
+}
+
+/// A dispenser's shears: the first sheep that reaches into the cell.
+fn World.shear_in(mut w: World, cell: (i32, i32, i32)) -> bool {
+    let (x, y, z) = (cell.0.to_f64(), cell.1.to_f64(), cell.2.to_f64())
+    let found: Option<i64> = .None
+    for id in w.herd.mobs.keys_view() {
+        let .Some(m) = w.herd.mobs.get_view(id) else { continue }
+        if m.kind != .Sheep || m.sheared || m.age < 0 || !m.alive() { continue }
+        let half = m.width / 2.0
+        if m.x + half > x && m.x - half < x + 1.0 && m.y + m.height > y && m.y < y + 1.0 && m.z + half > z && m.z - half < z + 1.0 {
+            found = .Some(id)
+            break
+        }
+    }
+    let .Some(id) = found else { return false }
+    let .Some(m) = w.herd.mobs.remove(id) else { return false }
+    let done = w.fleece(mut m)
+    w.herd.mobs.insert(id, move m)
+    done
 }
 
 // ---- goals
@@ -298,6 +324,23 @@ fn World.graze(mut w: World, mut m: Mob) {
 }
 
 // ---- thrown eggs
+
+/// An egg out of a dispenser's mouth, no one's own.
+fn World.shoot_egg(mut w: World, at: (i32, i32, i32), d: (i32, i32, i32)) -> bool {
+    if w.herd.eggs.len() >= MAX_EGGS { return false }
+    let .Some(type_id) = w.entity_type("egg") else { return false }
+    let (dx, dy, dz) = (d.0.to_f64(), d.1.to_f64(), d.2.to_f64())
+    let vx = (dx + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
+    let vy = (dy + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
+    let vz = (dz + w.herd.triangle(0.0, SHOT_SPREAD)) * SHOT_POWER
+    let entity = w.ground.next
+    w.ground.next += 1
+    let x = at.0.to_f64() + 0.5 + 0.7 * dx
+    let y = at.1.to_f64() + 0.6 + 0.7 * dy
+    let z = at.2.to_f64() + 0.5 + 0.7 * dz
+    w.herd.eggs.push(Egg { entity, type_id, owner: -1, x, y, z, vx, vy, vz, time: 0, done: false, potion: inventory.Stack.empty() })
+    true
+}
 
 /// An egg out of a player's hand.
 pub fn throw_egg(mut c: Conn, mut w: World, hand: i32, pose: Pose) {

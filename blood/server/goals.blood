@@ -34,6 +34,8 @@ pub struct Prey {
     sneaking: bool,
     /// In survival.
     attackable: bool,
+    /// A hit no harder than this comes to nothing for now.
+    safe: f32 = 0.0,
     /// Bit k: what they hold in a hand draws kind k.
     tempts: u8,
     /// The way they face with a shield up.

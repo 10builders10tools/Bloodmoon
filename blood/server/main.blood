@@ -3,7 +3,7 @@
 namespace server
 
 /// Keep in step with `package.blood`.
-pub const VERSION: str = "0.0.25"
+pub const VERSION: str = "0.0.26"
 pub const MAX_CONNECTIONS: u64 = 100
 pub const TICK: u64 = 50000000
 /// A server this far behind skips ticks instead of catching up.
@@ -44,6 +44,7 @@ fn prey(clients: Map<i32, Client>, w: World) -> Vec<Prey> {
                 entity: c.entity, x: c.pose.x, y: c.pose.y, z: c.pose.z, eye: c.pose.y + (if c.pose.sneaking { SNEAKING_EYES } else { EYES }),
                 sneaking: c.pose.sneaking, // The dead still keep monsters from despawning.
                 attackable: c.vitals.mode == .Survival && !c.vitals.dead(),
+                safe: if c.vitals.grace > 0 { std.f32.MAX } else if c.vitals.cooldown > 10 { c.vitals.last_hurt } else { 0.0 },
                 tempts: tempting(w.data, w.items.menus.items, c.bag.held(0), c.bag.held(1)),
                 guard: guard_of(c, w),
             }) }
@@ -410,6 +411,7 @@ fn serve(
             maul(mut clients, mut world)
             tick_tnt(mut clients, mut world, centers(clients))
             explosions(mut clients, mut world)
+            world.move_pistons()
             potions(mut clients, mut world)
             tick_sleep(mut clients, mut world)
             for fd in fds(clients) {
