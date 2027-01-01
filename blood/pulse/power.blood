@@ -6,7 +6,7 @@ namespace pulse
 fn Engine.emits(e: Engine, state: u16, dir: u8) -> bool {
     match e.what(state) {
         .Wire | .Torch | .WallTorch | .RedstoneBlock | .Lever | .Button | .Plate | .WeightedPlate | .DetectorRail
-        | .Target | .Daylight | .Hook | .Sculk | .Comparator | .TrappedChest => true,
+        | .Target | .Daylight | .Hook | .Sculk | .Comparator | .TrappedChest | .Lectern => true,
         .Repeater => e.rules.facing(state) == dir || e.rules.facing(state) == placing.opposite(dir),
         .Observer => e.rules.facing(state) == dir,
         _ => false,
@@ -31,7 +31,7 @@ fn Engine.weak<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, dir
         },
         .Torch => if e.rules.is(state, placing.P_LIT) && dir != placing.UP { 15 } else { 0 },
         .WallTorch => if e.rules.is(state, placing.P_LIT) && dir != e.rules.facing(state) { 15 } else { 0 },
-        .Lever | .Button | .Plate | .DetectorRail | .Hook => if e.powered(state) { 15 } else { 0 },
+        .Lever | .Button | .Plate | .DetectorRail | .Hook | .Lectern => if e.powered(state) { 15 } else { 0 },
         .WeightedPlate | .Target | .Daylight | .Sculk => e.power_of(state),
         .TrappedChest => std.num.min(level_viewers<L>(l, p), 15u64).to_u8(),
         _ => 0,
@@ -44,7 +44,7 @@ fn Engine.direct<L: Level + Copy>(e: Engine, l: L, p: placing.Pos, state: u16, d
         .Wire | .Repeater | .Comparator | .Observer => true,
         .Torch | .WallTorch => dir == placing.DOWN,
         .Lever | .Button => e.attach_dir(state) == dir,
-        .Plate | .WeightedPlate | .DetectorRail | .Sculk | .TrappedChest => dir == placing.UP,
+        .Plate | .WeightedPlate | .DetectorRail | .Sculk | .TrappedChest | .Lectern => dir == placing.UP,
         .Hook => e.rules.facing(state) == dir,
         _ => false,
     }

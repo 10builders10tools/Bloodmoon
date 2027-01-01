@@ -105,6 +105,7 @@ fn Engine.on_removed<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, old: 
         .Repeater | .Comparator => e.gate_front(l, p, old),
         .Torch | .WallTorch => e.torch_updates(l, p, e.rules.block(old)),
         .Lever | .Button => if e.powered(old) { e.switch_updates(l, p, old) },
+        .Lectern => if e.powered(old) { e.update_neighbors(l, p.to(placing.DOWN), e.rules.block(old)) },
         .Plate | .WeightedPlate => if e.plate_output(old) > 0 { e.plate_updates(l, p, e.rules.block(old)) },
         .Rail | .PoweredRail | .DetectorRail => e.rail_removed(l, p, old),
         // a wire that is gone counts as tripped
@@ -133,6 +134,7 @@ fn Engine.on_tick<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, state: u
         .Torch | .WallTorch => e.torch_tick(l, p, state),
         .Lamp => e.lamp_tick(l, p, state),
         .Button => e.button_tick(l, p, state),
+        .Lectern => e.lectern_power(l, p, false),
         .Plate | .WeightedPlate => if e.plate_output(state) > 0 { e.plate_check(l, p, state) },
         .DetectorRail => if e.powered(state) { e.detector_check(l, p, state) },
         .Target => e.target_tick(l, p, state),

@@ -339,6 +339,7 @@ fn tick_world(mut clients: Map<i32, Client>, mut world: World) needs { std.sys.F
     for fd in fds(clients) {
         let .Some(client) = clients.remove(fd) else { continue }
         if client.conn.state == .Play { client.conn.bag.sync(world.boxes, world.items, mut client.conn.outbox, client.conn.compressed) }
+        show_page(mut client.conn, world)
         clients.insert(fd, move client)
     }
 }

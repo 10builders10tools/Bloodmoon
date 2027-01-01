@@ -6,7 +6,7 @@ pub enum What {
     Other, Wire, Repeater, Comparator, Torch, WallTorch, RedstoneBlock, Lever, Button, Plate, WeightedPlate,
     DetectorRail, Rail, PoweredRail, Tripwire, Hook, Piston, PistonHead, MovingPiston, Observer, Lamp,
     CopperBulb, Tnt, Door, Trapdoor, Gate, Hopper, Dispenser, Crafter, NoteBlock, Target, Daylight, Sculk,
-    TrappedChest, Falling, Fire,
+    TrappedChest, Falling, Fire, Lectern,
 }
 
 /// Everything about a block that redstone asks, looked up once.
@@ -78,6 +78,7 @@ fn what_of(name: str) -> What {
         "daylight_detector" => .Daylight,
         "sculk_sensor" | "calibrated_sculk_sensor" => .Sculk,
         "trapped_chest" => .TrappedChest,
+        "lectern" => .Lectern,
         "sand" | "red_sand" | "gravel" | "dragon_egg" | "anvil" | "chipped_anvil" | "damaged_anvil" => .Falling,
         _ => {
             if name.ends_with("copper_bulb") {

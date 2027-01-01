@@ -327,6 +327,7 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 throw_egg(mut c, mut w, hand, pose.clone())
                 use_bucket(mut c, mut w, hand, pose)
                 start_using(mut c, w, hand)
+                w.open_book(mut c, hand)
             },
             .Interact { entity, hand } => interact(mut c, mut w, entity, hand),
             .Trade { deal } => choose_trade(mut c, mut w, deal),

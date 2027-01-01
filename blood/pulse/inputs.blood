@@ -161,3 +161,14 @@ pub fn Engine.viewers_changed<L: Level + Copy>(mut e: Engine, l: L, p: placing.P
     if e.what(state) != .TrappedChest { return }
     e.plate_updates(l, p, e.rules.block(state))
 }
+
+const PAGE_TICKS: u64 = 2
+
+/// Vanilla's `LecternBlock.changePowered`: a page turned powers the lectern for two ticks.
+pub fn Engine.lectern_power<L: Level + Copy>(mut e: Engine, l: L, p: placing.Pos, on: bool) {
+    let state = e.get(l, p)
+    if e.what(state) != .Lectern || e.powered(state) == on { return }
+    let _ = e.set(l, p, e.rules.with_bool(state, placing.P_POWERED, on), UPDATE_ALL)
+    e.update_neighbors(l, p.to(placing.DOWN), e.rules.block(state))
+    if on { e.schedule(p, e.rules.block(state), PAGE_TICKS, NORMAL) }
+}

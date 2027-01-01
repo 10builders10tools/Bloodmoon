@@ -33,3 +33,96 @@ test "a lectern's book goes on, turns, reads on a comparator, survives a save an
         assert books == 1 && w.ground.items.is_empty()
     }
 }
+
+/// The frames waiting for a client, as the bytes of their packets.
+fn waiting(mut c: Conn) -> Vec<std.bytes.Bytes> fails { Bad } {
+    let out: Vec<std.bytes.Bytes> = []
+    loop {
+        let .Some(frame) = take_frame(mut c.outbox, c.compressed, 65536)? else { return out }
+        out.push(move frame)
+    }
+}
+
+/// `ClientboundContainerSetDataPacket` in full: the window, then property and value as shorts.
+fn page_frame(window: i32, page: u8) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_CONTAINER_SET_DATA)
+    vascular.put_var(mut body, window)
+    for b in [0u8, 0, 0, page] { body.push_byte(b) }
+    body
+}
+
+fn shows(sent: Vec<std.bytes.Bytes>, want: std.bytes.Bytes) -> u64 {
+    let n: u64 = 0
+    for one in sent { if one.view_of() == want.view_of() { n += 1 } }
+    n
+}
+
+test "a lectern's page follows its book, reaches every reader and powers what is below" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let .Some(lectern) = w.state_named("lectern") else { fail Bad { why: "no lectern" } }
+        let at: (i32, i32, i32) = (1, 1, 1)
+        put(mut w, at, w.with_book(lectern, true))
+        let book = item(w, "writable_book", 1)
+        book.patch.push(inventory.Component { name: "minecraft:writable_book_content", removed: false, data: [3, 0, 0, 0, 0, 0, 0] })
+        w.boxes.items.insert(box_key(at), [move book])
+        w.boxes.off.insert(box_key(at), 1)
+        let ann = joined(w, 3, "Ann", 1)
+        let bob = joined(w, 4, "Bob", 2)
+        assert w.use_lectern(mut ann.conn, at, 0) && w.use_lectern(mut bob.conn, at, 0)
+        // not with the window: the client would hold the page to a book it does not have yet
+        assert shows(waiting(mut ann.conn)?, page_frame(ann.conn.bag.window, 1)) == 0
+        ann.conn.bag.sync(w.boxes, w.items, mut ann.conn.outbox, ann.conn.compressed)
+        show_page(mut ann.conn, w)
+        show_page(mut ann.conn, w)
+        let sent = waiting(mut ann.conn)?
+        assert shows(sent, page_frame(ann.conn.bag.window, 1)) == 1 && sent[sent.len() - 1].view_of() == page_frame(ann.conn.bag.window, 1).view_of()
+        show_page(mut bob.conn, w)
+        let _ = waiting(mut bob.conn)?
+        w.turn_page(mut ann.conn, 2)
+        show_page(mut bob.conn, w)
+        assert shows(waiting(mut bob.conn)?, page_frame(bob.conn.bag.window, 2)) == 1
+        assert property(w.data, w.block(1, 1, 1) ?? 0, "powered") == "true"
+        for _ in 0..4 { w.advance([]) }
+        assert property(w.data, w.block(1, 1, 1) ?? 0, "powered") == "false"
+    }
+}
+
+test "a written book opens from the hand" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let ann = joined(w, 3, "Ann", 1)
+        ann.conn.bag.menus[0].stacks[0] = item(w, "writable_book", 1)
+        w.open_book(mut ann.conn, 0)
+        assert ann.conn.outbox.is_empty()
+        ann.conn.bag.menus[0].stacks[0] = item(w, "written_book", 1)
+        w.open_book(mut ann.conn, 0)
+        let sent = waiting(mut ann.conn)?
+        // `ClientboundOpenBookPacket` is the hand and nothing more
+        let want = std.bytes.Bytes.new()
+        vascular.put_var(mut want, vascular.ID_OUT_PLAY_OPEN_BOOK)
+        vascular.put_var(mut want, 0)
+        assert sent.len() == 1 && sent[0].view_of() == want.view_of()
+    }
+}
+
+test "a book's pages and title are held to the lengths the game reads" {
+    let page = std.bytes.Bytes.new()
+    vascular.put_var(mut page, 1)
+    vascular.put_str(mut page, "a".repeat(1025))
+    page.push_byte(0)
+    assert reads_whole(57, page) == false
+    let title = std.bytes.Bytes.new()
+    vascular.put_str(mut title, "a".repeat(33))
+    title.push_byte(0)
+    vascular.put_str(mut title, "Ann")
+    for b in [0u8, 0, 0] { title.push_byte(b) }
+    assert reads_whole(58, title) == false
+}
+
+fn reads_whole(component: i32, data: std.bytes.Bytes) -> bool {
+    let r = std.bytes.Reader.new(data.view_of())
+    try { vascular.skip_component(component, mut r, 0)? } catch { _ => return false }
+    r.remaining() == 0
+}

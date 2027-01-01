@@ -42,6 +42,25 @@ fn page_packet(window: i32, page: u16) -> std.bytes.Bytes {
     body
 }
 
+/// Tells a reader the page: after opening, and when another reader turns it.
+fn show_page(mut c: Conn, w: World) {
+    if c.bag.window == 0 || c.bag.menus[c.bag.top()].kind != inventory.Kind.Lectern { return }
+    let page = w.boxes.off.lookup(box_key(c.window_at)) ?? 0
+    if c.page_told == page.to_i64().to_i32() { return }
+    c.page_told = page.to_i64().to_i32()
+    send(mut c, page_packet(c.bag.window, page))
+}
+
+/// Vanilla's `WrittenBookItem.use`. A book still being written opens on the client by itself.
+fn World.open_book(w: World, mut c: Conn, hand: i32) {
+    if hand < 0 || hand > 1 { return }
+    let s = c.bag.held(hand)
+    if s.is_empty() || w.item_name(s.item) != "written_book" { return }
+    let body = std.bytes.Bytes.new()
+    vascular.VarPacket { value: hand }.encode_out_play_open_book(mut body)
+    send(mut c, body)
+}
+
 /// A book in the hand goes on an empty lectern; a full one opens. `false` for anything else.
 fn World.use_lectern(mut w: World, mut c: Conn, at: (i32, i32, i32), hand: i32) -> bool {
     if w.opens(at) != .Lectern { return false }
@@ -68,13 +87,13 @@ fn World.use_lectern(mut w: World, mut c: Conn, at: (i32, i32, i32), hand: i32) 
     let open = c.bag.open(inventory.Menu.lectern(), w.items.screens.lookup("lectern") ?? 0, "container.lectern", [at], w.items)
     c.window_at = at
     send(mut c, open)
-    send(mut c, page_packet(c.bag.window, w.boxes.off.lookup(key) ?? 0))
+    // after the book itself, or the client holds the page to a book of none
+    c.page_told = -1
     w.watch([at], true)
     true
 }
 
 /// The buttons under an open book: back, on, take it, or jump to a page.
-// shortcut: a page turn gives no redstone pulse, add it to Pulse when something needs one.
 fn World.turn_page(mut w: World, mut c: Conn, button: i32) {
     let at = c.window_at
     if w.opens(at) != .Lectern { return }
@@ -86,6 +105,7 @@ fn World.turn_page(mut w: World, mut c: Conn, button: i32) {
         let _ = w.boxes.items.remove(key)
         let _ = w.boxes.off.remove(key)
         let _ = w.boxes.changed.insert(key)
+        w.pulse.lectern_power(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, placing.Pos { x: at.0, y: at.1, z: at.2 }, false)
         w.put_state(at, w.with_book(w.block(at.0, at.1, at.2) ?? 0, false))
         close_window(mut c, mut w, true)
         let rest = book.dup()
@@ -102,7 +122,7 @@ fn World.turn_page(mut w: World, mut c: Conn, button: i32) {
     let _ = w.boxes.off.remove(key)
     w.boxes.off.insert(key, to)
     let _ = w.boxes.changed.insert(key)
-    send(mut c, page_packet(c.bag.window, to))
+    w.pulse.lectern_power(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, placing.Pos { x: at.0, y: at.1, z: at.2 }, true)
     w.sound("item.book.page_turn", at.0.to_f64() + 0.5, at.1.to_f64() + 0.5, at.2.to_f64() + 0.5)
     w.contents_changed([at])
 }
