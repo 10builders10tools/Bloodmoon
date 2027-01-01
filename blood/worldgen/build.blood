@@ -1,0 +1,254 @@
+namespace worldgen
+
+// Building one piece into one chunk: templates with vanilla's processors, ruined portals'
+// netherrack and growth, and buried treasure. Every read and write stays in that chunk.
+
+// Netherrack's chance by distance from a ruined portal's middle.
+const NETHERRACK_BY_DISTANCE: [f64; 14] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9, 0.8, 0.7, 0.6, 0.4, 0.2]
+// TURNS as `Palette.sturdy` numbers them.
+const SIDE_OF_TURN: [u8; 4] = [2, 5, 3, 4]
+
+fn Features.build_piece(f: Features, mut d: Deco, templates: Vec<Template>, piece: Piece) {
+    if piece.kind == P_SHIPWRECK || piece.kind == P_IGLOO || piece.kind == P_PORTAL {
+        f.template_piece(mut d, templates, piece)
+    } else if piece.kind == P_DESERT {
+        f.desert_pyramid(mut d, piece)
+    } else if piece.kind == P_JUNGLE {
+        f.jungle_temple(mut d, piece)
+    } else if piece.kind == P_TREASURE {
+        f.buried_treasure(mut d, piece)
+    } else {
+        f.mineshaft_piece(mut d, piece)
+    }
+}
+
+// Where a block of the piece's template lies in the world.
+fn Piece.spot(p: Piece, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+    let (tx, tz) = transform(x, z, p.mirror, p.turn, p.pivot_x, p.pivot_z)
+    (p.ox + tx, p.oy + y, p.oz + tz)
+}
+
+fn Features.template_piece(f: Features, mut d: Deco, templates: Vec<Template>, piece: Piece) {
+    let at = piece.template
+    let palette = piece.palette
+    let p = f.palette
+    // Vanilla takes air out of a wreck, and out of a portal without an air pocket.
+    let keeps_air = piece.kind == P_IGLOO || piece.kind == P_PORTAL && piece.air_pocket
+    let cold = piece.kind == P_PORTAL && piece.can_be_cold && f.temperature(piece.biome, piece.ox, piece.oy, piece.oz) < 0.15
+    for i in 0..templates[at].blocks.len() {
+        let block = templates[at].blocks[i]
+        let kind = templates[at].palettes[palette].kinds[block.state]
+        if kind == TEMPLATE_MARKER || kind == TEMPLATE_AIR && !keeps_air { continue }
+        let (x, y, z) = piece.spot(block.x, block.y, block.z)
+        if !d.inside_chunk(x, z) || !inside(y) { continue }
+        let state = p.turned(templates[at].palettes[palette].states[block.state], piece.mirror, piece.turn)
+        let there = d.area.get(p, x, y, z)
+        if piece.kind == P_PORTAL {
+            state = f.weathered(mut d, piece, cold, state)
+            if p.in_tag(there, f.kept_tag) { continue }
+            if p.is(there, "lava") && !p.has(state, FLAG_FULL_CUBE) { state = there }
+        }
+        // An igloo keeps dry.
+        if piece.kind != P_IGLOO && p.fluid[there.to_u64()] == FLUID_WATER { state = p.with(state, "waterlogged", "true") }
+        d.area.set(p, x, y, z, state)
+        if block.holds == HOLDS_PORTAL { d.area.hold(x, y, z, state, block.holds, d.rand.long()) }
+    }
+    // The markers speak of the chest under them, once it stands.
+    for i in 0..templates[at].blocks.len() {
+        let block = templates[at].blocks[i]
+        if templates[at].palettes[palette].kinds[block.state] != TEMPLATE_MARKER || block.holds == 0 { continue }
+        let (x, y, z) = piece.spot(block.x, block.y, block.z)
+        if !d.inside_chunk(x, z) { continue }
+        if block.holds == HOLDS_IGLOO { d.area.set(p, x, y, z, p.air) }
+        let chest = d.area.get(p, x, y - 1, z)
+        if p.is(chest, "chest") { d.area.hold(x, y - 1, z, chest, block.holds, d.rand.long()) }
+    }
+    if piece.kind == P_IGLOO && templates[at].size_y == 5 {
+        // The trapdoor to nowhere is covered.
+        let (x, y, z) = piece.spot(3, 0, 5)
+        if d.inside_chunk(x, z) {
+            let below = d.area.get(p, x, y - 1, z)
+            if !p.is_air(below) && !p.is(below, "ladder") { d.area.set(p, x, y, z, p.parse("snow_block")) }
+        }
+    }
+    if piece.kind == P_PORTAL { f.portal_ground(mut d, piece, cold) }
+}
+
+// Vanilla's rule and age processors.
+fn Features.weathered(f: Features, mut d: Deco, piece: Piece, cold: bool, state: u16) -> u16 {
+    let p = f.palette
+    let name = p.names[p.block[state.to_u64()].to_u64()].clone()
+    let out = state
+    if name == "gold_block" && d.rand.float() < 0.3 { out = p.air }
+    else if name == "lava" {
+        if piece.placement == V_OCEAN_FLOOR { out = p.parse("magma_block") }
+        else if cold { out = p.parse("netherrack") }
+        else if d.rand.float() < 0.2 { out = p.parse("magma_block") }
+    } else if name == "netherrack" && !cold && d.rand.float() < 0.07 { out = p.parse("magma_block") }
+    let now = p.names[p.block[out.to_u64()].to_u64()].clone()
+    if now == "stone_bricks" || now == "stone" || now == "chiseled_stone_bricks" {
+        if d.rand.float() >= 0.5 { return out }
+        let mossy = d.rand.float().to_f64() < piece.moss
+        if d.rand.bounded(2) == 0 { return p.parse(if mossy { "mossy_stone_bricks" } else { "cracked_stone_bricks" }) }
+        let stairs = p.parse(if mossy { "mossy_stone_brick_stairs" } else { "stone_brick_stairs" })
+        let facing = p.with(stairs, "facing", TURNS[d.rand.bounded(4).to_i64().to_u64()])
+        return p.with(facing, "half", if d.rand.bounded(2) == 0 { "top" } else { "bottom" })
+    }
+    if now.ends_with("_stairs") {
+        if d.rand.float() >= 0.5 { return out }
+        if d.rand.float().to_f64() >= piece.moss { return p.parse(if d.rand.bounded(2) == 0 { "stone_slab" } else { "stone_brick_slab" }) }
+        if d.rand.bounded(2) == 0 { return p.like("mossy_stone_brick_stairs", out) }
+        return p.parse("mossy_stone_brick_slab")
+    }
+    if now.ends_with("_slab") && d.rand.float().to_f64() < piece.moss { return p.like("mossy_stone_brick_slab", out) }
+    if now.ends_with("_wall") && d.rand.float().to_f64() < piece.moss { return p.like("mossy_stone_brick_wall", out) }
+    if now == "obsidian" && d.rand.float() < 0.15 { return p.parse("crying_obsidian") }
+    out
+}
+
+/// Vanilla's `withPropertiesOf`.
+fn Palette.like(p: Palette, name: str, old: u16) -> u16 {
+    let state = p.parse(name)
+    for property in ["facing", "half", "shape", "type", "waterlogged", "up", "north", "east", "south", "west"] {
+        let value = p.value(old, property)
+        if value != "" { state = p.with(state, property, value) }
+    }
+    state
+}
+
+fn Features.netherrack_here(f: Features, mut d: Deco, cold: bool, x: i32, y: i32, z: i32) {
+    if !d.inside_chunk(x, z) { return }
+    let p = f.palette
+    let there = d.area.get(p, x, y, z)
+    if p.is(there, "air") || p.is(there, "obsidian") || p.is(there, "lava") || p.in_tag(there, f.kept_tag) { return }
+    d.area.set(p, x, y, z, p.parse(if !cold && d.rand.float() < 0.07 { "magma_block" } else { "netherrack" }))
+}
+
+fn Features.drip(f: Features, mut d: Deco, cold: bool, x: i32, y: i32, z: i32) {
+    f.netherrack_here(mut d, cold, x, y, z)
+    let left = 8i32
+    let at = y
+    while left > 0 && d.rand.float() < 0.5 {
+        at -= 1
+        left -= 1
+        f.netherrack_here(mut d, cold, x, at, z)
+    }
+}
+
+fn Features.leaves_above(f: Features, mut d: Deco, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    if d.rand.float() < 0.5 && p.is(d.area.get(p, x, y, z), "netherrack") && p.is_air(d.area.get(p, x, y + 1, z)) {
+        d.area.set(p, x, y + 1, z, p.parse("jungle_leaves[persistent=true]"))
+    }
+}
+
+fn Features.portal_ground(f: Features, mut d: Deco, piece: Piece, cold: bool) {
+    let p = f.palette
+    let b = piece.area
+    let (cx, cz) = (b.x0 + (b.x1 - b.x0 + 1) / 2, b.z0 + (b.z1 - b.z0 + 1) / 2)
+    let on_ground = piece.placement == V_LAND || piece.placement == V_OCEAN_FLOOR
+    let map = if piece.placement == V_OCEAN_FLOOR { H_OCEAN_WG } else { H_SURFACE_WG }
+    let most = NETHERRACK_BY_DISTANCE.len().to_i64().to_i32()
+    for x in cx - most..=cx + most {
+        for z in cz - most..=cz + most {
+            if !d.inside_chunk(x, z) { continue }
+            let far = std.num.max(0, span_of(x - cx) + span_of(z - cz) + piece.spread)
+            if far >= most || d.rand.double() >= NETHERRACK_BY_DISTANCE[far.to_i64().to_u64()] { continue }
+            let surface = d.area.top(map, x, z) - 1
+            let y = if on_ground { surface } else { std.num.min(b.y0, surface) }
+            let there = d.area.get(p, x, y, z)
+            if span_of(y - b.y0) <= 3 && !p.is(there, "air") && !p.is(there, "obsidian") && !p.is(there, "lava") && !p.in_tag(there, f.kept_tag) {
+                f.netherrack_here(mut d, cold, x, y, z)
+                if piece.overgrown { f.leaves_above(mut d, x, y, z) }
+                f.drip(mut d, cold, x, y - 1, z)
+            }
+        }
+    }
+    // Columns under the portal.
+    for x in b.x0 + 1..b.x1 {
+        for z in b.z0 + 1..b.z1 {
+            if d.inside_chunk(x, z) && p.is(d.area.get(p, x, b.y0, z), "netherrack") { f.drip(mut d, cold, x, b.y0 - 1, z) }
+        }
+    }
+    if !piece.vines && !piece.overgrown { return }
+    for x in b.x0..=b.x1 {
+        for y in b.y0..=b.y1 {
+            for z in b.z0..=b.z1 {
+                if !d.inside_chunk(x, z) { continue }
+                if piece.vines { f.vine_beside(mut d, x, y, z) }
+                if piece.overgrown { f.leaves_above(mut d, x, y, z) }
+            }
+        }
+    }
+}
+
+fn Features.vine_beside(f: Features, mut d: Deco, x: i32, y: i32, z: i32) {
+    let p = f.palette
+    let state = d.area.get(p, x, y, z)
+    if p.is_air(state) || p.is(state, "vine") { return }
+    let side = d.rand.bounded(4).to_i64().to_u64()
+    let dx: i32 = if side == EAST { 1 } else if side == WEST { -1 } else { 0 }
+    let dz: i32 = if side == SOUTH { 1 } else if side == NORTH { -1 } else { 0 }
+    if !d.inside_chunk(x + dx, z + dz) || !p.is_air(d.area.get(p, x + dx, y, z + dz)) || !p.sturdy(state, SIDE_OF_TURN[side]) { return }
+    d.area.set(p, x + dx, y, z + dz, p.with(p.parse("vine"), TURNS[(side + 2) % 4], "true"))
+}
+
+// Vanilla's `createChest`: turned away from the one wall beside it.
+fn Features.chest_at(f: Features, mut d: Deco, x: i32, y: i32, z: i32, holds: u8) {
+    if !d.inside_chunk(x, z) { return }
+    let p = f.palette
+    if p.is(d.area.get(p, x, y, z), "chest") { return }
+    let solid = Vec.filled<bool>(4, false)
+    let walls = 0i32
+    let wall = 0u64
+    for side in 0..4u64 {
+        let dx: i32 = if side == EAST { 1 } else if side == WEST { -1 } else { 0 }
+        let dz: i32 = if side == SOUTH { 1 } else if side == NORTH { -1 } else { 0 }
+        solid[side] = p.has(d.area.get(p, x + dx, y, z + dz), FLAG_SOLID_RENDER)
+        if solid[side] {
+            walls += 1
+            wall = side
+        }
+    }
+    let facing = NORTH
+    if walls == 1 {
+        facing = (wall + 2) % 4
+    } else {
+        if solid[facing] { facing = (facing + 2) % 4 }
+        if solid[facing] { facing = (facing + 1) % 4 }
+        if solid[facing] { facing = (facing + 2) % 4 }
+    }
+    let chest = p.with(p.parse("chest"), "facing", TURNS[facing])
+    let seed = d.rand.long()
+    d.area.set(p, x, y, z, chest)
+    d.area.hold(x, y, z, chest, holds, seed)
+}
+
+// Down from the sea floor to the first stone, with the chest sealed in.
+fn Features.buried_treasure(f: Features, mut d: Deco, piece: Piece) {
+    let p = f.palette
+    let (x, z) = (piece.area.x0, piece.area.z0)
+    if !d.inside_chunk(x, z) { return }
+    let y = d.area.top(H_OCEAN_WG, x, z)
+    while y > MIN_Y {
+        let below = d.area.get(p, x, y - 1, z)
+        if p.is(below, "sandstone") || p.is(below, "stone") || p.is(below, "andesite") || p.is(below, "granite") || p.is(below, "diorite") {
+            let current = d.area.get(p, x, y, z)
+            let soft = if p.is_air(current) || p.is(current, "water") || p.is(current, "lava") { p.parse("sand") } else { current }
+            for side in 0..6u64 {
+                let (nx, ny, nz) = (x + SIDES[side].0, y + SIDES[side].1, z + SIDES[side].2)
+                let beside = d.area.get(p, nx, ny, nz)
+                if !(p.is_air(beside) || p.is(beside, "water") || p.is(beside, "lava")) { continue }
+                let under = d.area.get(p, nx, ny - 1, nz)
+                // SIDES' second is up.
+                let open = p.is_air(under) || p.is(under, "water") || p.is(under, "lava")
+                d.area.set(p, nx, ny, nz, if open && side != 1 { below } else { soft })
+            }
+            f.chest_at(mut d, x, y, z, HOLDS_BURIED)
+            return
+        }
+        y -= 1
+    }
+}
+
+fn span_of(v: i32) -> i32 { if v < 0 { -v } else { v } }

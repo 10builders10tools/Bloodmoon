@@ -1,0 +1,77 @@
+namespace worldgen
+
+// Block states mirrored and turned the way vanilla's `BlockState.mirror` and `rotate` do it.
+
+const MIRROR_NONE: u64 = 0
+// North and south swap.
+const MIRROR_LEFT_RIGHT: u64 = 1
+// East and west swap.
+const MIRROR_FRONT_BACK: u64 = 2
+
+fn mirrored_side(side: u64, mirror: u64) -> u64 {
+    if mirror == MIRROR_LEFT_RIGHT { (6 - side) % 4 } else if mirror == MIRROR_FRONT_BACK { (4 - side) % 4 } else { side }
+}
+
+fn side_of(name: str) -> Option<u64> {
+    for i in 0..4u64 {
+        if TURNS[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+/// The state mirrored, then turned `quarters` clockwise.
+fn Palette.turned(p: Palette, state: u16, mirror: u64, quarters: u64) -> u16 {
+    if mirror == MIRROR_NONE && quarters == 0 { return state }
+    let out = state
+    let shape = p.value(state, "shape")
+    let facing = p.value(state, "facing")
+    let stairs = p.value(state, "half") != "" && (shape == "straight" || shape.starts_with("inner") || shape.starts_with("outer"))
+    if side_of(facing) is .Some(side) {
+        let to = mirrored_side(side, mirror)
+        if stairs {
+            // Vanilla only mirrors stairs that face across the mirror, and keeps inner corners front to back.
+            to = side
+            if mirror != MIRROR_NONE && mirrored_side(side, mirror) != side {
+                to = (side + 2) % 4
+                let swapped = if shape == "outer_left" { "outer_right" } else if shape == "outer_right" { "outer_left" }
+                    else if mirror == MIRROR_LEFT_RIGHT && shape == "inner_left" { "inner_right" }
+                    else if mirror == MIRROR_LEFT_RIGHT && shape == "inner_right" { "inner_left" } else { "" }
+                if swapped != "" { out = p.with(out, "shape", swapped) }
+            }
+        }
+        out = p.with(out, "facing", TURNS[(to + quarters) % 4])
+    }
+    let axis = p.value(state, "axis")
+    if quarters % 2 == 1 && (axis == "x" || axis == "z") { out = p.with(out, "axis", if axis == "x" { "z" } else { "x" }) }
+    if p.value(state, "north") != "" {
+        for side in 0..4u64 {
+            let to = (mirrored_side(side, mirror) + quarters) % 4
+            out = p.with(out, TURNS[to], p.value(state, TURNS[side]))
+        }
+    }
+    let hinge = p.value(state, "hinge")
+    if mirror != MIRROR_NONE && hinge != "" { out = p.with(out, "hinge", if hinge == "left" { "right" } else { "left" }) }
+    let rotation = p.value(state, "rotation")
+    if rotation != "" {
+        let r: u64 = 0
+        for i in 0..16u64 {
+            if "$i" == rotation { r = i }
+        }
+        if mirror == MIRROR_LEFT_RIGHT { r = (24 - r) % 16 }
+        if mirror == MIRROR_FRONT_BACK { r = (16 - r) % 16 }
+        r = (r + quarters * 4) % 16
+        out = p.with(out, "rotation", "$r")
+    }
+    out
+}
+
+/// `name` or `name[property=value,...]`.
+fn Palette.parse(p: Palette, text: str) -> u16 {
+    let parts = text.replace("]", "").replace("[", ",").split(",")
+    let state = p.state(parts[0]) ?? p.air
+    for i in 1..parts.len() {
+        let pair = parts[i].split("=")
+        if pair.len() == 2 { state = p.with(state, pair[0], pair[1]) }
+    }
+    state
+}

@@ -339,6 +339,35 @@ fn Router.aquifer_block(r: Router, mut t: Terrain, mut a: Aquifer, x: i32, y: i3
 }
 
 /// The noise stage of one chunk: block state ids at `y - MIN_Y + (x + z * 16) * HEIGHT`.
+/// First free y above the terrain of each column of a box, by z and then x, before caves are cut.
+/// It is what structures are placed by, in any chunk and any load order.
+fn Router.heights(r: Router, x: i32, z: i32, sx: u64, sz: u64) -> Vec<i32> {
+    let s = r.noise.state()
+    let volume = Volume { sx, sy: HEIGHT.to_u64(), sz, mx: x, my: MIN_Y, mz: z, px: 1, py: 1, pz: 1 }
+    let densities = zeros(volume.len())
+    r.noise.fill_vec(mut s, r.final_density, volume, mut densities)
+    let out: Vec<i32> = []
+    for cz in 0..sz {
+        for cx in 0..sx {
+            let y = HEIGHT.to_u64()
+            while y > 0 && densities[volume.index(cx, y - 1, cz)] <= 0.0 { y -= 1 }
+            out.push(MIN_Y + y.to_i64().to_i32())
+        }
+    }
+    out
+}
+
+// Which blocks of one column are terrain, bottom up.
+fn Router.solid_column(r: Router, x: i32, z: i32) -> Vec<bool> {
+    let s = r.noise.state()
+    let volume = Volume { sx: 1, sy: HEIGHT.to_u64(), sz: 1, mx: x, my: MIN_Y, mz: z, px: 1, py: 1, pz: 1 }
+    let densities = zeros(volume.len())
+    r.noise.fill_vec(mut s, r.final_density, volume, mut densities)
+    let out: Vec<bool> = []
+    for i in 0..densities.len() { out.push(densities[i] > 0.0) }
+    out
+}
+
 pub fn Router.fill_chunk(r: Router, chunk_x: i32, chunk_z: i32) -> Vec<u16> {
     let t = Terrain { noise: r.noise.state(), surface: r.surface.state() }
     let a = r.aquifer(mut t, chunk_x, chunk_z, r.aquifer_random)

@@ -1,5 +1,6 @@
 Package {
     name: "worldgen"
+    deps: [Dep { name: "marrow", caps: [] }]
     caps: []
     test_caps: [.Fs, .Env]
 }

@@ -1,0 +1,241 @@
+namespace worldgen
+
+// Where the template structures and temples stand: vanilla's `findGenerationPoint`s. Heights are
+// the terrain noise's, so that every chunk a structure reaches works out the same ones.
+
+// Ruined portal placements.
+const V_LAND: u64 = 0
+const V_BURIED: u64 = 1
+const V_OCEAN_FLOOR: u64 = 2
+const V_MOUNTAIN: u64 = 3
+const V_UNDERGROUND: u64 = 4
+const V_NETHER: u64 = 5
+
+const SHIPS_BEACHED: [str; 11] = ["with_mast", "sideways_full", "sideways_fronthalf", "sideways_backhalf", "rightsideup_full",
+    "rightsideup_fronthalf", "rightsideup_backhalf", "with_mast_degraded", "rightsideup_full_degraded", "rightsideup_fronthalf_degraded",
+    "rightsideup_backhalf_degraded"]
+const SHIPS_OCEAN: [str; 20] = ["with_mast", "upsidedown_full", "upsidedown_fronthalf", "upsidedown_backhalf", "sideways_full",
+    "sideways_fronthalf", "sideways_backhalf", "rightsideup_full", "rightsideup_fronthalf", "rightsideup_backhalf", "with_mast_degraded",
+    "upsidedown_full_degraded", "upsidedown_fronthalf_degraded", "upsidedown_backhalf_degraded", "sideways_full_degraded",
+    "sideways_fronthalf_degraded", "sideways_backhalf_degraded", "rightsideup_full_degraded", "rightsideup_fronthalf_degraded",
+    "rightsideup_backhalf_degraded"]
+const PORTALS: [str; 10] = ["portal_1", "portal_2", "portal_3", "portal_4", "portal_5", "portal_6", "portal_7", "portal_8", "portal_9", "portal_10"]
+const GIANT_PORTALS: [str; 3] = ["giant_portal_1", "giant_portal_2", "giant_portal_3"]
+
+// How far a ruined portal's netherrack spreads past its template.
+const PORTAL_MARGIN: i32 = 15
+
+struct PortalSetup {
+    placement: u64
+    air_pocket: f64
+    moss: f64
+    overgrown: bool
+    vines: bool
+    can_be_cold: bool
+    weight: f64
+}
+
+fn portal_setup(entry: std.json.Cursor) -> PortalSetup fails { DataError, std.json.Bad, std.Malformed } {
+    let name = need(entry, ["placement"])?.as_str()?
+    let placement = if name == "on_land_surface" { V_LAND } else if name == "partly_buried" { V_BURIED } else if name == "on_ocean_floor" { V_OCEAN_FLOOR }
+        else if name == "in_mountain" { V_MOUNTAIN } else if name == "underground" { V_UNDERGROUND } else { V_NETHER }
+    PortalSetup {
+        placement,
+        air_pocket: decimal(entry, "air_pocket_probability")?,
+        moss: decimal(entry, "mossiness")?,
+        overgrown: need(entry, ["overgrown"])?.as_bool()?,
+        vines: need(entry, ["vines"])?.as_bool()?,
+        can_be_cold: need(entry, ["can_be_cold"])?.as_bool()?,
+        weight: decimal(entry, "weight")?,
+    }
+}
+
+fn template_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for name in SHIPS_OCEAN { out.push("shipwreck/$name") }
+    for name in PORTALS { out.push("ruined_portal/$name") }
+    for name in GIANT_PORTALS { out.push("ruined_portal/$name") }
+    for name in ["top", "middle", "bottom"] { out.push("igloo/$name") }
+    out
+}
+
+fn Structures.template_at(s: Structures, name: str) -> u64 {
+    for i in 0..s.template_names.len() {
+        if s.template_names[i] == name { return i }
+    }
+    0
+}
+
+// A piece of the template `name` with its corner at `origin`, and its box.
+fn Structures.placed_template(s: Structures, kind: u64, name: str, origin: (i32, i32, i32), mirror: u64, turn: u64, pivot: (i32, i32)) -> Piece {
+    let at = s.template_at(name)
+    let (sx, sy, sz) = (s.templates[at].size_x, s.templates[at].size_y, s.templates[at].size_z)
+    let a = transform(0, 0, mirror, turn, pivot.0, pivot.1)
+    let b = transform(sx - 1, sz - 1, mirror, turn, pivot.0, pivot.1)
+    let area = Bx {
+        x0: origin.0 + std.num.min(a.0, b.0), y0: origin.1, z0: origin.2 + std.num.min(a.1, b.1),
+        x1: origin.0 + std.num.max(a.0, b.0), y1: origin.1 + sy - 1, z1: origin.2 + std.num.max(a.1, b.1),
+    }
+    Piece { kind, area, way: 0, depth: 0, mesa: false, step: 4, template: at, mirror, turn, pivot_x: pivot.0, pivot_z: pivot.1, ox: origin.0, oy: origin.1, oz: origin.2 }
+}
+
+fn Piece.lift(mut p: Piece, dy: i32) {
+    p.oy += dy
+    p.raise(dy)
+}
+
+// First free y over the terrain, sea included: vanilla's `WORLD_SURFACE_WG`.
+fn surface_of(floor: i32) -> i32 {
+    std.num.max(floor, SEA_LEVEL)
+}
+
+fn Router.floor_at(r: Router, x: i32, z: i32) -> i32 {
+    r.heights(x, z, 1, 1)[0]
+}
+
+fn Structures.shipwreck_start(s: Structures, r: Router, tree: BiomeTree, at: u64, choice: u64, x: i32, z: i32) -> Vec<Piece> {
+    let beached = s.sets[at].choices[choice].kind == S_BEACHED_SHIPWRECK
+    let (cx, cz) = (x * 16 + 7, z * 16 + 7)
+    let floor = r.floor_at(cx, cz)
+    let stub = (if beached { surface_of(floor) } else { floor }) - 1
+    if !s.allows(r, tree, at, choice, cx, stub, cz) { return [] }
+    let random = s.source("layout", x, z, s.sets[at].salt)
+    let turn = random.bounded(4).to_i64().to_u64()
+    let name = if beached { SHIPS_BEACHED[random.bounded(11).to_i64().to_u64()].clone() } else { SHIPS_OCEAN[random.bounded(20).to_i64().to_u64()].clone() }
+    let piece = s.placed_template(P_SHIPWRECK, "shipwreck/$name", (x * 16, 0, z * 16), MIRROR_NONE, turn, (4, 15))
+    let t = piece.template
+    piece.palette = random.bounded(s.templates[t].palettes.len().to_i64().to_i32()).to_i64().to_u64()
+    // Vanilla measures the box as the template lies unturned.
+    let (sx, sy, sz) = (s.templates[t].size_x, s.templates[t].size_y, s.templates[t].size_z)
+    let floors = r.heights(x * 16, z * 16, sx.to_i64().to_u64(), sz.to_i64().to_u64())
+    let sum = 0i32
+    let low = MIN_Y + HEIGHT
+    for f in floors {
+        let h = if beached { surface_of(f) } else { f }
+        sum += h
+        low = std.num.min(low, h)
+    }
+    let y = if beached { low - sy / 2 - random.bounded(3) } else { sum / (sx * sz) }
+    piece.lift(y)
+    [piece]
+}
+
+fn Structures.igloo_start(s: Structures, r: Router, tree: BiomeTree, at: u64, choice: u64, x: i32, z: i32) -> Vec<Piece> {
+    let (cx, cz) = (x * 16 + 7, z * 16 + 7)
+    if !s.allows(r, tree, at, choice, cx, surface_of(r.floor_at(cx, cz)) - 1, cz) { return [] }
+    let random = s.source("layout", x, z, s.sets[at].salt)
+    let turn = random.bounded(4).to_i64().to_u64()
+    // Template, its pivot, its offset and how far down it goes.
+    let parts: Vec<(str, i32, i32, i32, i32, i32, i32)> = []
+    if random.double() < 0.5 {
+        let depth = random.bounded(8) + 4
+        parts.push(("igloo/bottom", 3, 7, 0, -3, -2, depth * 3))
+        for i in 0..depth - 1 { parts.push(("igloo/middle", 1, 1, 2, -3, 4, i * 3)) }
+    }
+    parts.push(("igloo/top", 3, 5, 0, 0, 0, 0))
+    let out: Vec<Piece> = []
+    for (name, px, pz, dx, dy, dz, down) in parts {
+        let origin = (x * 16 + dx, 90 + dy - down, z * 16 + dz)
+        let piece = s.placed_template(P_IGLOO, name.clone(), origin, MIRROR_NONE, turn, (px, pz))
+        // The ground at the entrance.
+        let (ex, ez) = transform(3 - dx, -dz, MIRROR_NONE, turn, px, pz)
+        piece.lift(surface_of(r.floor_at(origin.0 + ex, origin.2 + ez)) - 90 - 1)
+        out.push(move piece)
+    }
+    out
+}
+
+fn Structures.portal_start(s: Structures, r: Router, tree: BiomeTree, at: u64, choice: u64, x: i32, z: i32) -> Vec<Piece> {
+    let random = s.source("layout", x, z, s.sets[at].salt)
+    let count = s.sets[at].choices[choice].setups.len()
+    let total = 0.0
+    for i in 0..count { total += s.sets[at].choices[choice].setups[i].weight }
+    let roll = random.float().to_f64()
+    let k = 0u64
+    while k + 1 < count {
+        roll -= s.sets[at].choices[choice].setups[k].weight / total
+        if roll < 0.0 { break }
+        k += 1
+    }
+    let setup = s.sets[at].choices[choice].setups[k]
+    let placement = setup.placement
+    let air_pocket = setup.air_pocket >= 1.0 || setup.air_pocket > 0.0 && random.float().to_f64() < setup.air_pocket
+    let name = if random.float() < 0.05 { GIANT_PORTALS[random.bounded(3).to_i64().to_u64()].clone() }
+        else { PORTALS[random.bounded(10).to_i64().to_u64()].clone() }
+    let turn = random.bounded(4).to_i64().to_u64()
+    let mirror = if random.float() < 0.5 { MIRROR_NONE } else { MIRROR_FRONT_BACK }
+    let t = s.template_at("ruined_portal/$name")
+    let pivot = (s.templates[t].size_x / 2, s.templates[t].size_z / 2)
+    let piece = s.placed_template(P_PORTAL, "ruined_portal/$name", (x * 16, 0, z * 16), mirror, turn, pivot)
+    let b = piece.area
+    let (xs, ys, zs) = (b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.z1 - b.z0 + 1)
+    let wet = placement == V_OCEAN_FLOOR
+    let center = r.floor_at(b.x0 + xs / 2, b.z0 + zs / 2)
+    let surface = (if wet { center } else { surface_of(center) }) - 1
+    let lowest = MIN_Y + 15
+    let y = if placement == V_MOUNTAIN { within(mut random, 70, surface - ys) }
+        else if placement == V_UNDERGROUND { within(mut random, lowest, surface - ys) }
+        else if placement == V_BURIED { surface - ys + random.between(2, 8) }
+        else { surface }
+    // Down until three corners stand on something.
+    let columns: Vec<Vec<bool>> = []
+    for (cx, cz) in [(b.x0, b.z0), (b.x1, b.z0), (b.x0, b.z1), (b.x1, b.z1)] { columns.push(r.solid_column(cx, cz)) }
+    while y > lowest {
+        let standing = 0i32
+        for i in 0..columns.len() {
+            let at_y = std.num.clamp(y - MIN_Y, 0, HEIGHT - 1).to_i64().to_u64()
+            if columns[i][at_y] || !wet && y < SEA_LEVEL { standing += 1 }
+        }
+        if standing >= 3 { break }
+        y -= 1
+    }
+    if !s.allows(r, tree, at, choice, x * 16, y, z * 16) { return [] }
+    piece.lift(y)
+    piece.margin = PORTAL_MARGIN
+    piece.biome = r.biome_point(tree, x * 16, y, z * 16).to_u64()
+    piece.placement = placement
+    piece.air_pocket = air_pocket
+    piece.moss = setup.moss
+    piece.overgrown = setup.overgrown
+    piece.vines = setup.vines
+    piece.can_be_cold = setup.can_be_cold
+    piece.spread = random.bounded(std.num.max(1, 8 - (xs + zs) / 2 / 2))
+    [piece]
+}
+
+fn within(mut r: Rand, low: i32, high: i32) -> i32 {
+    if low < high { r.between(low, high) } else { high }
+}
+
+fn Structures.treasure_start(s: Structures, r: Router, tree: BiomeTree, at: u64, choice: u64, x: i32, z: i32) -> Vec<Piece> {
+    let (cx, cz) = (x * 16 + 7, z * 16 + 7)
+    if !s.allows(r, tree, at, choice, cx, r.floor_at(cx, cz) - 1, cz) { return [] }
+    let (bx, bz) = (x * 16 + 9, z * 16 + 9)
+    let area = Bx { x0: bx, y0: MIN_Y, z0: bz, x1: bx, y1: MIN_Y + HEIGHT - 1, z1: bz }
+    [Piece { kind: P_TREASURE, area, way: 0, depth: 0, mesa: false }]
+}
+
+fn Structures.temple_start(s: Structures, r: Router, tree: BiomeTree, at: u64, choice: u64, x: i32, z: i32) -> Vec<Piece> {
+    let desert = s.sets[at].choices[choice].kind == S_DESERT_PYRAMID
+    let (width, height, depth) = if desert { (21i32, 15i32, 21i32) } else { (12i32, 10i32, 15i32) }
+    let (west, north) = (x * 16, z * 16)
+    for (cx, cz) in [(west, north), (west, north + depth), (west + width, north), (west + width, north + depth)] {
+        if surface_of(r.floor_at(cx, cz)) - 1 < SEA_LEVEL { return [] }
+    }
+    let (cx, cz) = (west + 7, north + 7)
+    if !s.allows(r, tree, at, choice, cx, surface_of(r.floor_at(cx, cz)) - 1, cz) { return [] }
+    let random = s.source("layout", x, z, s.sets[at].salt)
+    let way = random.bounded(4).to_i64().to_u64()
+    let (xs, zs) = if way == NORTH || way == SOUTH { (width, depth) } else { (depth, width) }
+    let floors = r.heights(west, north, xs.to_i64().to_u64(), zs.to_i64().to_u64())
+    let sum = 0i32
+    let low = MIN_Y + HEIGHT
+    for f in floors {
+        sum += surface_of(f)
+        low = std.num.min(low, surface_of(f))
+    }
+    let y = if desert { low - random.bounded(3) } else { sum / (xs * zs) }
+    let area = Bx { x0: west, y0: y, z0: north, x1: west + xs - 1, y1: y + height - 1, z1: north + zs - 1 }
+    // The pyramid's cellar and shafts go below its box, and its stairs past it.
+    [Piece { kind: if desert { P_DESERT } else { P_JUNGLE }, area, way, depth: 0, mesa: false, step: 4, margin: 2 }]
+}

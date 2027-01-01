@@ -8,6 +8,19 @@ pub const HOLDS_ZOMBIE: u8 = 2
 pub const HOLDS_SKELETON: u8 = 3
 pub const HOLDS_SPIDER: u8 = 4
 pub const HOLDS_MINE_CHEST: u8 = 5
+pub const HOLDS_SHIP_MAP: u8 = 7
+const HOLDS_SHIP_TREASURE: u8 = 8
+const HOLDS_SHIP_SUPPLY: u8 = 9
+const HOLDS_PORTAL: u8 = 10
+const HOLDS_IGLOO: u8 = 11
+const HOLDS_DESERT: u8 = 12
+const HOLDS_JUNGLE: u8 = 13
+pub const HOLDS_DISPENSER: u8 = 14
+const HOLDS_BURIED: u8 = 15
+
+/// The loot table of each `holds` from `HOLDS_SHIP_MAP` on.
+pub const HELD_TABLES: [str; 9] = ["chests/shipwreck_map", "chests/shipwreck_treasure", "chests/shipwreck_supply",
+    "chests/ruined_portal", "chests/igloo_chest", "chests/desert_pyramid", "chests/jungle_temple", "chests/jungle_temple_dispenser", "chests/buried_treasure"]
 
 const FOUR_WAYS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]
 const FACING_BACK: [str; 4] = ["south", "west", "north", "east"]
