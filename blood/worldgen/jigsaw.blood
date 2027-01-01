@@ -1,0 +1,461 @@
+namespace worldgen
+
+// Vanilla's jigsaw placement (`JigsawPlacement`): villages, pillager outposts and bastion remnants.
+// A start is laid out from the secret and the noise alone, so every chunk finds the same one.
+// shortcut: no pool aliases, capped or protected processors and start jigsaws, which ancient cities
+// and trial chambers need.
+
+const P_JIGSAW: u64 = 36
+
+// A pool element that ends the search.
+const J_EMPTY: u64 = 0xFFFFFFFFFFFFFFFF
+const NO_TAG: u64 = 0xFFFFFFFFFFFFFFFF
+// Only the bastion's age processor rises from here.
+const BASTION_Y: i32 = 33
+
+const SIDE_UP: u64 = 4
+const SIDE_DOWN: u64 = 5
+
+struct Jigsaw {
+    x: i32
+    y: i32
+    z: i32
+    // 0 to 3 as `TURNS`, then up and down.
+    front: u64
+    top: u64
+    name: str
+    target: str
+    pool_name: str
+    rollable: bool
+    selection: i32
+    placement: i32
+    pool: u64 = 0
+}
+
+// One rule of a processor list.
+struct Swap {
+    from: u16
+    // The whole state has to match, or any block at all.
+    exact: bool
+    any: bool
+    // Any block of this tag.
+    tag: u64
+    // The block already there has to be this one.
+    over: Option<u16>
+    chance: f32
+    to: u16
+    // The chance by height of an `axis_aligned_linear_pos`, none at zero.
+    rising: f32
+}
+
+struct Pool {
+    // Templates, each as often as its weight.
+    elements: Vec<u64> = []
+    fallback: str = ""
+    after: u64 = 0
+    // The highest of its templates.
+    tall: i32 = 0
+}
+
+// What a jigsaw structure's file says.
+struct JigsawStart {
+    pool: u64
+    size: i32
+    reach: i32
+    y: i32
+    // The height counts from the surface.
+    projected: bool
+    expands: bool
+    // `beard_thin`, the only adaptation of the structures that are read.
+    beard: bool
+}
+
+/// One start: its pieces and what the terrain under it is shaped by.
+pub struct Layout {
+    pieces: Vec<Piece> = []
+    // The rigid pieces with their ground level.
+    rigids: Vec<(Bx, i32)> = []
+    junctions: Vec<(i32, i32, i32)> = []
+}
+
+// A block space: inside `outer` and clear of what was taken.
+struct Space { outer: Bx, taken: Vec<Bx> }
+
+struct Waiting { piece: u64, space: u64, depth: i32, priority: i32 }
+
+struct Assembly {
+    pieces: Vec<Piece> = []
+    spaces: Vec<Space> = []
+    waiting: Vec<Waiting> = []
+    // Each piece's ground above its floor.
+    grounds: Vec<i32> = []
+    junctions: Vec<(i32, i32, i32)> = []
+    heights: Map<u64, i32> = []
+}
+
+fn Space.fits(s: Space, b: Bx) -> bool {
+    let o = s.outer
+    if b.x0 < o.x0 || b.y0 < o.y0 || b.z0 < o.z0 || b.x1 > o.x1 || b.y1 > o.y1 || b.z1 > o.z1 { return false }
+    for i in 0..s.taken.len() {
+        if s.taken[i].hits(b) { return false }
+    }
+    true
+}
+
+fn side_named(name: str) -> u64 {
+    for i in 0..4u64 {
+        if TURNS[i] == name { return i }
+    }
+    if name == "up" { SIDE_UP } else { SIDE_DOWN }
+}
+
+fn turned_side(side: u64, quarters: u64) -> u64 { if side < 4 { (side + quarters) % 4 } else { side } }
+
+fn opposite_side(side: u64) -> u64 { if side < 4 { (side + 2) % 4 } else { SIDE_UP + SIDE_DOWN - side } }
+
+// Vanilla's `Util.shuffle`.
+fn jig_shuffle(mut r: Rand, mut list: Vec<u64>) {
+    let i = list.len()
+    while i > 1 {
+        let j = r.bounded(i.to_i64().to_i32()).to_i64().to_u64()
+        let (a, b) = (list[i - 1], list[j])
+        list[i - 1] = b
+        list[j] = a
+        i -= 1
+    }
+}
+
+fn Structures.processors(mut s: Structures, mut f: Features, dir: str, name: str, mut template: Template) needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if name == "" { return }
+    let text = std.sys.Fs.read_text("$dir/processor_list/${safe_name(name)?}.json")?
+    let root = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    let processors = need(root, ["processors"])?
+    let rules_seen = 0u64
+    while processors.next_elem()? is .Some(processor) {
+        let kind = short(need(processor, ["processor_type", "type"])?.as_str()?)
+        if kind == "block_rot" {
+            template.integrity = decimal(processor, "integrity")?.to_f32()
+            continue
+        }
+        if kind != "rule" { fail bad("processor $kind") }
+        // shortcut: the rules of all processors are one list; no list of these has two of them.
+        rules_seen += 1
+        if rules_seen > 1 { fail bad("two rule processors") }
+        let rules = need(processor, ["rules"])?
+        while rules.next_elem()? is .Some(rule) {
+            let input = need(rule, ["input_predicate"])?
+            let kind = short(need(input, ["predicate_type"])?.as_str()?)
+            let swap = Swap { from: 0, exact: false, any: false, tag: NO_TAG, over: .None, chance: 1.0, to: f.block_state(need(rule, ["output_state"])?)?, rising: 0.0 }
+            if kind == "random_block_match" || kind == "block_match" {
+                swap.from = f.palette.state(need(input, ["block"])?.as_str()?)?
+                if kind == "random_block_match" { swap.chance = decimal(input, "probability")?.to_f32() }
+            } else if kind == "blockstate_match" {
+                swap.from = f.block_state(need(input, ["block_state"])?)?
+                swap.exact = true
+            } else if kind == "tag_match" {
+                swap.tag = f.palette.tag(need(input, ["tag"])?.as_str()?)?
+            } else if kind == "always_true" {
+                swap.any = true
+            } else {
+                fail bad("rule input $kind")
+            }
+            let there = need(rule, ["location_predicate"])?
+            let kind = short(need(there, ["predicate_type"])?.as_str()?)
+            if kind == "block_match" {
+                swap.over = .Some(f.palette.state(need(there, ["block"])?.as_str()?)?)
+            } else if kind != "always_true" {
+                fail bad("rule location $kind")
+            }
+            if field(rule, ["position_predicate"])? is .Some(position) { swap.rising = decimal(position, "max_chance")?.to_f32() }
+            template.swaps.push(swap)
+        }
+    }
+}
+
+// The farthest any jigsaw structure reaches from its start.
+fn Structures.longest(s: Structures) -> i32 {
+    let out: i32 = 0
+    for i in 0..s.starts.len() { out = std.num.max(out, s.starts[i].reach) }
+    out
+}
+
+// The pool of that name, to be read by `read_pools`.
+fn Structures.pool_named(mut s: Structures, name: str) -> u64 {
+    let key = name.replace("minecraft:", "")
+    if s.pool_ids.lookup(key.clone()) is .Some(found) { return found }
+    let at = s.pool_names.len()
+    s.pool_ids.insert(key.clone(), at)
+    s.pool_names.push(key)
+    at
+}
+
+// One template of a pool element, read once for each way it is used.
+fn Structures.element(mut s: Structures, mut f: Features, dir: str, element: std.json.Cursor, rigid: bool, mut loaded: Map<str, u64>) -> u64 needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let kind = short(need(element, ["element_type", "type"])?.as_str()?)
+    if kind == "empty_pool_element" { return J_EMPTY }
+    if kind == "list_pool_element" {
+        let list = need(element, ["elements"])?
+        let parts: Vec<u64> = []
+        // Read anew: the first part is marked, and is also an element of its own.
+        let own: Map<str, u64> = []
+        while list.next_elem()? is .Some(one) { parts.push(s.element(mut f, dir, one, rigid, mut own)?) }
+        if parts.len() != 2 || parts[0] == J_EMPTY { fail bad("a pool element list") }
+        s.templates[parts[0]].also = parts[1]
+        return parts[0]
+    }
+    if kind == "feature_pool_element" {
+        let name = need(element, ["feature"])?.as_str()?
+        let key = "feature $name $rigid"
+        if loaded.lookup(key.clone()) is .Some(found) { return found }
+        // Vanilla gives a feature one jigsaw, facing down, that takes a "bottom".
+        let mouth = Jigsaw {
+            x: 0, y: 0, z: 0, front: SIDE_DOWN, top: side_named("south"), name: "bottom", target: "empty",
+            pool_name: "empty", rollable: true, selection: 0, placement: 0, pool: s.pool_named("empty"),
+        }
+        s.templates.push(Template {
+            size_x: 1, size_y: 1, size_z: 1, palettes: [TemplatePalette { states: [], kinds: [] }], blocks: [], jigsaws: [move mouth],
+            rigid, feature: f.named(name, 0)?,
+        })
+        s.template_names.push("")
+        loaded.insert(key, s.templates.len() - 1)
+        return s.templates.len() - 1
+    }
+    if kind != "single_pool_element" && kind != "legacy_single_pool_element" { fail bad("pool element $kind") }
+    let location = need(element, ["location"])?.as_str()?.replace("minecraft:", "")
+    let processors = need(element, ["processors"])?
+    // Only the empty list is written out in place.
+    let list = if processors.kind()? is .Str { processors.as_str()?.replace("minecraft:", "") } else { "" }
+    let key = "$location $list $kind $rigid"
+    if loaded.lookup(key.clone()) is .Some(found) { return found }
+    let template = f.palette.template("$dir/../structure", location, s.longest())?
+    s.processors(mut f, dir, list, mut template)?
+    template.rigid = rigid
+    template.legacy = kind == "legacy_single_pool_element"
+    for i in 0..template.jigsaws.len() { template.jigsaws[i].pool = s.pool_named(template.jigsaws[i].pool_name.clone()) }
+    s.templates.push(move template)
+    s.template_names.push(location)
+    loaded.insert(key, s.templates.len() - 1)
+    s.templates.len() - 1
+}
+
+// Reads every pool that was named and is not read yet, with their templates.
+fn Structures.read_pools(mut s: Structures, mut f: Features, dir: str) needs { std.sys.Fs } fails { DataError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    let loaded: Map<str, u64> = []
+    let first = s.templates.len()
+    while s.pools.len() < s.pool_names.len() {
+        if s.pool_names.len() > 256 { fail bad("too many template pools") }
+        let text = std.sys.Fs.read_text("$dir/template_pool/${safe_name(s.pool_names[s.pools.len()])?}.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+        let pool = Pool { fallback: need(root, ["fallback"])?.as_str()?.replace("minecraft:", "") }
+        pool.after = s.pool_named(pool.fallback.clone())
+        let elements = need(root, ["elements"])?
+        while elements.next_elem()? is .Some(entry) {
+            let element = need(entry, ["element"])?
+            let rigid = if field(element, ["projection"])? is .Some(v) { v.as_str()? != "terrain_matching" } else { true }
+            let found = s.element(mut f, dir, element, rigid, mut loaded)?
+            for _ in 0..small(entry, "weight", 150)? { pool.elements.push(found) }
+        }
+        s.pools.push(move pool)
+    }
+    for i in 0..s.pools.len() {
+        for e in s.pools[i].elements {
+            if e != J_EMPTY { s.pools[i].tall = std.num.max(s.pools[i].tall, s.templates[e].size_y) }
+        }
+    }
+    // Vanilla's expansion hack: a low piece keeps room for what may hang inside it.
+    for t in first..s.templates.len() {
+        if s.templates[t].size_y > 16 { continue }
+        for i in 0..s.templates[t].jigsaws.len() {
+            let (jx, jy, jz) = (s.templates[t].jigsaws[i].x, s.templates[t].jigsaws[i].y, s.templates[t].jigsaws[i].z)
+            let (x, y, z) = beside(jx, jy, jz, s.templates[t].jigsaws[i].front)
+            let pool = s.templates[t].jigsaws[i].pool
+            if x < 0 || y < 0 || z < 0 || x >= s.templates[t].size_x || y >= s.templates[t].size_y || z >= s.templates[t].size_z { continue }
+            let tall = std.num.max(s.pools[pool].tall, s.pools[s.pools[pool].after].tall)
+            s.templates[t].expand = std.num.max(s.templates[t].expand, tall)
+        }
+    }
+}
+
+// The block a side of `front` points at.
+fn beside(x: i32, y: i32, z: i32, front: u64) -> (i32, i32, i32) {
+    if front == SIDE_UP { (x, y + 1, z) }
+    else if front == SIDE_DOWN { (x, y - 1, z) }
+    else { (x + FOUR_WAYS[front].0, y, z + FOUR_WAYS[front].1) }
+}
+
+// Reads the structure's file for the numbers of its jigsaws.
+fn Structures.jigsaw_kind(mut s: Structures, c: std.json.Cursor) -> u64 fails { DataError, std.json.Bad, std.Malformed } {
+    let pool = s.pool_named(need(c, ["start_pool"])?.as_str()?)
+    s.starts.push(JigsawStart {
+        pool,
+        size: small(c, "size", 20)?,
+        reach: small(c, "max_distance_from_center", 128)?,
+        y: small(need(c, ["start_height"])?, "absolute", 320)?,
+        projected: field(c, ["project_start_to_heightmap"])? is .Some(_),
+        expands: need(c, ["use_expansion_hack"])?.as_bool()?,
+        beard: field(c, ["terrain_adaptation"])? is .Some(v) && v.as_str()? == "beard_thin",
+    })
+    s.starts.len() - 1
+}
+
+fn Structures.jigsaw_piece(s: Structures, template: u64, turn: u64, origin: (i32, i32, i32)) -> Piece {
+    let (sx, sy, sz) = (s.templates[template].size_x, s.templates[template].size_y, s.templates[template].size_z)
+    let (bx, bz) = transform(sx - 1, sz - 1, MIRROR_NONE, turn, 0, 0)
+    let area = Bx {
+        x0: origin.0 + std.num.min(0, bx), y0: origin.1, z0: origin.2 + std.num.min(0, bz),
+        x1: origin.0 + std.num.max(0, bx), y1: origin.1 + sy - 1, z1: origin.2 + std.num.max(0, bz),
+    }
+    // Surface structures, the fifth generation step.
+    Piece { kind: P_JIGSAW, area, way: 0, depth: 0, mesa: false, step: 4, template, turn, ox: origin.0, oy: origin.1, oz: origin.2 }
+}
+
+// The jigsaws of a template in the order they are tried: shuffled, the highest priority first.
+fn Structures.jigsaw_order(s: Structures, mut r: Rand, template: u64) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..s.templates[template].jigsaws.len() { order.push(i) }
+    jig_shuffle(mut r, mut order)
+    let out: Vec<u64> = []
+    for i in order {
+        let priority = s.templates[template].jigsaws[i].selection
+        let at = out.len()
+        out.push(i)
+        while at > 0 && s.templates[template].jigsaws[out[at - 1]].selection < priority {
+            out[at] = out[at - 1]
+            at -= 1
+        }
+        out[at] = i
+    }
+    out
+}
+
+// Vanilla's `getFirstFreeHeight` of the world surface, which water counts for.
+fn Structures.first_free(s: Structures, r: Router, mut a: Assembly, x: i32, z: i32) -> i32 {
+    let key = (x.to_i64().to_u64() << 32) | (z.to_i64().to_u64() & 0xffffffff)
+    if a.heights.lookup(key) is .Some(found) { return found }
+    let found = std.num.max(r.heights(x, z, 1, 1)[0], r.realm.sea)
+    a.heights.insert(key, found)
+    found
+}
+
+// Hangs one piece on the jigsaw `from` of piece `source`, whose world place is `spot`.
+fn Structures.attach(s: Structures, router: Router, kind: u64, mut a: Assembly, mut r: Rand, source: u64, from: u64, spot: (i32, i32, i32), space: u64, depth: i32) {
+    let t = a.pieces[source].template
+    let turn = a.pieces[source].turn
+    let size = s.starts[kind].size
+    let front = turned_side(s.templates[t].jigsaws[from].front, turn)
+    let top = turned_side(s.templates[t].jigsaws[from].top, turn)
+    let pool = s.templates[t].jigsaws[from].pool
+    let rise: i32 = if front == SIDE_UP { 1 } else if front == SIDE_DOWN { -1 } else { 0 }
+    let target = beside(spot.0, spot.1, spot.2, front)
+    let floor = a.pieces[source].area.y0
+    let height = spot.1 - floor
+    let wanted: Vec<u64> = []
+    if depth != size {
+        let list = s.pools[pool].elements.clone()
+        jig_shuffle(mut r, mut list)
+        for e in list { wanted.push(e) }
+    }
+    let rest = s.pools[s.pools[pool].after].elements.clone()
+    jig_shuffle(mut r, mut rest)
+    for e in rest { wanted.push(e) }
+    for next in wanted {
+        if next == J_EMPTY { return }
+        let turns: Vec<u64> = [0, 1, 2, 3]
+        jig_shuffle(mut r, mut turns)
+        for quarters in turns {
+            for j in s.jigsaw_order(mut r, next) {
+                let facing = turned_side(s.templates[next].jigsaws[j].front, quarters)
+                if facing != opposite_side(front) { continue }
+                if !s.templates[t].jigsaws[from].rollable && turned_side(s.templates[next].jigsaws[j].top, quarters) != top { continue }
+                if s.templates[next].jigsaws[j].name != s.templates[t].jigsaws[from].target { continue }
+                let (lx, lz) = transform(s.templates[next].jigsaws[j].x, s.templates[next].jigsaws[j].z, MIRROR_NONE, quarters, 0, 0)
+                let ly = s.templates[next].jigsaws[j].y
+                let (bound, rigid) = (s.templates[t].rigid, s.templates[next].rigid)
+                // How far above the source's floor the target's floor is, were both rigid.
+                let delta = height - ly + rise
+                let free = if bound && rigid { 0 } else { s.first_free(router, mut a, spot.0, spot.2) }
+                let y = if bound && rigid { floor + delta } else { free - ly }
+                let piece = s.jigsaw_piece(next, quarters, (target.0 - lx, y, target.2 - lz))
+                let expand = s.templates[next].expand
+                if s.starts[kind].expands && expand > 0 { piece.area.y1 = std.num.max(piece.area.y1, piece.area.y0 + expand + 1) }
+                if !a.spaces[space].fits(piece.area) { continue }
+                let below = a.grounds[source]
+                let ground = if rigid { below - delta } else { 1 }
+                let joint = if bound { floor + height } else if rigid { y + ly } else { free + delta / 2 }
+                a.junctions.push((target.0, joint - height + below, target.2))
+                a.junctions.push((spot.0, joint - ly + ground, spot.2))
+                let priority = s.templates[t].jigsaws[from].placement
+                a.spaces[space].taken.push(piece.area.dup())
+                a.pieces.push(move piece)
+                a.grounds.push(ground)
+                if depth + 1 <= size { a.waiting.push(Waiting { piece: a.pieces.len() - 1, space, depth: depth + 1, priority }) }
+                return
+            }
+        }
+    }
+}
+
+fn Structures.grow_from(s: Structures, router: Router, kind: u64, mut a: Assembly, mut r: Rand, source: u64, space: u64, depth: i32) {
+    let t = a.pieces[source].template
+    let inner: Option<u64> = .None
+    for i in s.jigsaw_order(mut r, t) {
+        let (x, y, z) = a.pieces[source].spot(s.templates[t].jigsaws[i].x, s.templates[t].jigsaws[i].y, s.templates[t].jigsaws[i].z)
+        let (tx, ty, tz) = beside(x, y, z, turned_side(s.templates[t].jigsaws[i].front, a.pieces[source].turn))
+        let b = a.pieces[source].area.dup()
+        let into = space
+        // What points into its own piece has that piece's box to itself.
+        if tx >= b.x0 && tx <= b.x1 && ty >= b.y0 && ty <= b.y1 && tz >= b.z0 && tz <= b.z1 {
+            if inner is .Some(found) {
+                into = found
+            } else {
+                into = a.spaces.len()
+                a.spaces.push(Space { outer: move b, taken: [] })
+                inner = .Some(into)
+            }
+        }
+        s.attach(router, kind, mut a, mut r, source, i, (x, y, z), into, depth)
+    }
+}
+
+fn Structures.jigsaw_layout(s: Structures, r: Router, tree: BiomeTree, at: u64, choice: u64, x: i32, z: i32) -> Layout {
+    let kind = s.sets[at].choices[choice].jigsaw
+    let (start_y, projected, limit) = (s.starts[kind].y, s.starts[kind].projected, s.starts[kind].reach)
+    let random = s.source("layout", x, z, s.sets[at].salt)
+    let turn = random.bounded(4).to_i64().to_u64()
+    let pool = s.starts[kind].pool
+    let first = s.pools[pool].elements[random.bounded(s.pools[pool].elements.len().to_i64().to_i32()).to_i64().to_u64()]
+    if first == J_EMPTY { return Layout {} }
+    let piece = s.jigsaw_piece(first, turn, (x * 16, start_y, z * 16))
+    let (cx, cz) = ((piece.area.x0 + piece.area.x1) / 2, (piece.area.z0 + piece.area.z1) / 2)
+    let a = Assembly {}
+    let middle = if projected { start_y + s.first_free(r, mut a, cx, cz) } else { start_y }
+    // The start's ground, one above its floor, comes to that height.
+    piece.lift(middle - (piece.area.y0 + 1))
+    if !s.allows(r, tree, at, choice, cx, middle, cz) { return Layout {} }
+    // The Nether's generator stops at half the dimension's height.
+    let highest = if r.realm.nether { r.realm.low + 255 } else { r.realm.top }
+    let outer = Bx {
+        x0: cx - limit, y0: std.num.max(middle - limit, r.realm.low), z0: cz - limit,
+        x1: cx + limit, y1: std.num.min(middle + limit, highest), z1: cz + limit,
+    }
+    a.spaces.push(Space { outer, taken: [piece.area.dup()] })
+    a.pieces.push(move piece)
+    a.grounds.push(1)
+    s.grow_from(r, kind, mut a, mut random, 0, 0, 0)
+    while !a.waiting.is_empty() {
+        let best = 0u64
+        for i in 1..a.waiting.len() {
+            if a.waiting[i].priority > a.waiting[best].priority { best = i }
+        }
+        let next = a.waiting.remove(best) catch { NotFound { .. } => break }
+        s.grow_from(r, kind, mut a, mut random, next.piece, next.space, next.depth)
+    }
+    let beard = s.starts[kind].beard
+    let out = Layout {}
+    if beard { out.junctions = std.mem.replace(mut a.junctions, []) }
+    for i in 0..a.pieces.len() {
+        if beard && s.templates[a.pieces[i].template].rigid { out.rigids.push((a.pieces[i].area.dup(), a.grounds[i])) }
+        out.pieces.push(a.pieces[i].dup())
+    }
+    out
+}

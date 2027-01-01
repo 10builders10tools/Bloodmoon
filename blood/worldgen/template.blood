@@ -7,8 +7,9 @@ const TEMPLATE_AIR: u8 = 1
 // A structure block: never placed, it may mark where loot goes.
 const TEMPLATE_MARKER: u8 = 2
 
-// No template of the jar is longer, the longest are in the bastion's treasure room.
-const MAX_TEMPLATE_SIDE: i32 = 48
+// For a placed template, as far as the chunks searched around its start reach. A jigsaw's pieces
+// are kept within its own reach, which is their limit instead.
+const MAX_TEMPLATE_SIDE: i32 = 32
 
 @derive(Copy)
 struct TemplateBlock {
@@ -33,8 +34,18 @@ pub struct Template {
     palettes: Vec<TemplatePalette>
     blocks: Vec<TemplateBlock>
     jigsaws: Vec<Jigsaw> = []
-    // Its pool element's processors.
+    // What a pool element says of it: its processors, its projection and whether it is of the
+    // old kind, which places no air.
     swaps: Vec<Swap> = []
+    integrity: f32 = 1.0
+    rigid: bool = true
+    legacy: bool = false
+    // A template placed with this one, and a placed feature in place of blocks. None at zero.
+    also: u64 = 0
+    feature: u64 = 0
+    expand: i32 = 0
+    // Where its villagers, golems and cats stand.
+    residents: Vec<(i32, i32, i32, u8)> = []
 }
 
 fn tag_of(fields: Vec<marrow.Field>, name: str) -> marrow.Tag fails { DataError } {
@@ -62,13 +73,13 @@ fn int_field(fields: Vec<marrow.Field>, name: str) -> i32 {
     0
 }
 
-fn triple(fields: Vec<marrow.Field>, name: str) -> (i32, i32, i32) fails { DataError } {
+fn triple(fields: Vec<marrow.Field>, name: str, most: i32) -> (i32, i32, i32) fails { DataError } {
     let list = list_of(fields, name)?
     if list.len() != 3 { fail bad("template: $name has no three numbers") }
     let out: [i32; 3] = [0, 0, 0]
     for i in 0..3u64 {
         let .Int(v) = list[i] else { fail bad("template: $name has no three numbers") }
-        if v < 0 || v > MAX_TEMPLATE_SIDE { fail bad("template too large") }
+        if v < 0 || v > most { fail bad("template too large") }
         out[i] = v
     }
     (out[0], out[1], out[2])
@@ -97,13 +108,20 @@ fn marker_holds(name: str) -> u8 {
     else if name == "supply_chest" { HOLDS_SHIP_SUPPLY } else if name == "chest" { HOLDS_IGLOO } else { 0 }
 }
 
+// shortcut: a village's animals, and an outpost's allays, are left out.
+fn resident(id: str) -> u8 {
+    let name = short(id)
+    if name == "villager" { HOLDS_VILLAGER } else if name == "zombie_villager" { HOLDS_ZOMBIE_VILLAGER }
+    else if name == "iron_golem" { HOLDS_GOLEM } else if name == "cat" { HOLDS_CAT } else { 0 }
+}
+
 /// Reads `structure/<name>.nbt` of the data pack.
-fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys.Fs } fails { DataError, std.sys.IoError } {
+fn Palette.template(p: Palette, dir: str, name: str, most: i32) -> Template needs { std.sys.Fs } fails { DataError, std.sys.IoError } {
     let bytes = std.sys.Fs.read("$dir/$name.nbt")?
     let doc = try {
         marrow.decode(marrow.decompress(.Gzip, bytes)?)?
     } catch { _ => fail bad("$name.nbt cannot be read") }
-    let size = triple(doc.root, "size")?
+    let size = triple(doc.root, "size", most)?
     if size.0 == 0 || size.1 == 0 || size.2 == 0 { fail bad("$name.nbt is empty") }
     let palettes: Vec<TemplatePalette> = []
     if marrow.find_field(doc.root, "palettes") is .Some(_) {
@@ -121,19 +139,17 @@ fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys
     let jigsaws: Vec<Jigsaw> = []
     for entry in list_of(doc.root, "blocks")? {
         let fields = fields_of(entry.clone())?
-        let (x, y, z) = triple(fields, "pos")?
+        let (x, y, z) = triple(fields, "pos", most)?
         let .Int(index) = tag_of(fields, "state")? else { fail bad("template: state is not a number") }
         let state = index.to_i64().to_u64()
         if palettes.is_empty() || state >= palettes[0].states.len() { fail bad("template: state out of range") }
         let holds: u8 = 0
         if marrow.find_field(fields, "nbt") is .Some(i) {
             let nbt = fields_of(fields[i].tag.clone())?
-            let table = string_of(nbt, "LootTable")
-            if table == "minecraft:chests/ruined_portal" { holds = HOLDS_PORTAL }
-            else if table == "minecraft:chests/bastion_bridge" { holds = HOLDS_BASTION_BRIDGE }
-            else if table == "minecraft:chests/bastion_hoglin_stable" { holds = HOLDS_BASTION_STABLE }
-            else if table == "minecraft:chests/bastion_other" { holds = HOLDS_BASTION_OTHER }
-            else if table == "minecraft:chests/bastion_treasure" { holds = HOLDS_BASTION_TREASURE }
+            let table = string_of(nbt, "LootTable").replace("minecraft:", "")
+            for t in 0..HELD_TABLES.len() {
+                if HELD_TABLES[t] == table { holds = HOLDS_SHIP_MAP + t.to_i64().to_u64().to_u8() }
+            }
             let pool = string_of(nbt, "pool")
             if pool != "" {
                 // The block says how it lies as "front_top".
@@ -152,16 +168,36 @@ fn Palette.template(p: Palette, dir: str, name: str) -> Template needs { std.sys
             let last = string_of(nbt, "final_state")
             if last != "" {
                 let became = p.parse(last.replace("minecraft:", ""))
+                // A structure void leaves what is there, like a marker.
+                let kind = if p.is(became, "structure_void") { TEMPLATE_MARKER } else if p.is_air(became) { TEMPLATE_AIR } else { TEMPLATE_BLOCK }
                 for i in 0..palettes.len() {
                     palettes[i].states.push(became)
-                    palettes[i].kinds.push(if p.is_air(became) { TEMPLATE_AIR } else { TEMPLATE_BLOCK })
+                    palettes[i].kinds.push(kind)
                 }
                 state = palettes[0].states.len() - 1
             }
         }
         blocks.push(TemplateBlock { x, y, z, state, holds })
     }
-    Template { size_x: size.0, size_y: size.1, size_z: size.2, palettes, blocks, jigsaws }
+    let residents: Vec<(i32, i32, i32, u8)> = []
+    if marrow.find_field(doc.root, "entities") is .Some(_) {
+        for entry in list_of(doc.root, "entities")? {
+            let fields = fields_of(entry.clone())?
+            let code = resident(string_of(fields_of(tag_of(fields, "nbt")?)?, "id"))
+            if code == 0 { continue }
+            // An entity may stand a step outside its template's box.
+            let place = list_of(fields, "blockPos")?
+            if place.len() != 3 { fail bad("template: an entity without a place") }
+            let at: [i32; 3] = [0, 0, 0]
+            for i in 0..3u64 {
+                let .Int(v) = place[i] else { fail bad("template: an entity without a place") }
+                at[i] = std.num.clamp(v, -most, most)
+            }
+            let (x, y, z) = (at[0], at[1], at[2])
+            residents.push((x, y, z, code))
+        }
+    }
+    Template { size_x: size.0, size_y: size.1, size_z: size.2, palettes, blocks, jigsaws, residents }
 }
 
 // Vanilla's `StructureTemplate.transform`: mirrored, then turned about the pivot.

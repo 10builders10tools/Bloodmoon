@@ -13,7 +13,7 @@ fn Features.build_piece(f: Features, mut d: Deco, templates: Vec<Template>, piec
         f.fortress_piece(mut d, piece)
     } else if piece.kind >= P_SH_STRAIGHT && piece.kind <= P_SH_FILLER {
         f.stronghold_piece(mut d, piece)
-    } else if piece.kind == P_SHIPWRECK || piece.kind == P_IGLOO || piece.kind == P_PORTAL || piece.kind == P_BASTION {
+    } else if piece.kind == P_SHIPWRECK || piece.kind == P_IGLOO || piece.kind == P_PORTAL || piece.kind == P_JIGSAW {
         f.template_piece(mut d, templates, piece)
     } else if piece.kind == P_DESERT {
         f.desert_pyramid(mut d, piece)
@@ -37,16 +37,27 @@ fn Features.template_piece(f: Features, mut d: Deco, templates: Vec<Template>, p
     let palette = piece.palette
     let p = f.palette
     // Vanilla takes air out of a wreck, and out of a portal without an air pocket.
-    let keeps_air = piece.kind == P_IGLOO || piece.kind == P_BASTION || piece.kind == P_PORTAL && piece.air_pocket
+    if templates[at].feature != 0 {
+        let (x, y, z) = (piece.ox, piece.oy, piece.oz)
+        if d.inside_chunk(x, z) { f.run_placed(mut d, templates[at].feature, templates[at].feature, 0, x, y, z) }
+    }
+    // The old kind of pool element places no air.
+    let keeps_air = piece.kind == P_IGLOO || piece.kind == P_JIGSAW && !templates[at].legacy || piece.kind == P_PORTAL && piece.air_pocket
     let cold = piece.kind == P_PORTAL && piece.can_be_cold && f.temperature(piece.biome, piece.ox, piece.oy, piece.oz) < 0.15
     for i in 0..templates[at].blocks.len() {
         let block = templates[at].blocks[i]
         let kind = templates[at].palettes[palette].kinds[block.state]
         if kind == TEMPLATE_MARKER || kind == TEMPLATE_AIR && !keeps_air { continue }
         let (x, y, z) = piece.spot(block.x, block.y, block.z)
-        if !d.inside_chunk(x, z) || !inside(y) { continue }
+        if !d.inside_chunk(x, z) { continue }
         let raw = templates[at].palettes[palette].states[block.state]
-        if !templates[at].swaps.is_empty() { raw = f.swapped(mut d, templates[at], raw, y) }
+        // The rules look at the world before the ground moves the block.
+        if !templates[at].swaps.is_empty() { raw = f.swapped(mut d, templates[at], raw, x, y, z) }
+        if piece.kind == P_JIGSAW && !keeps_air && p.is_air(raw) { continue }
+        if templates[at].integrity < 1.0 && d.rand.float() >= templates[at].integrity { continue }
+        // A street lies on the ground of each of its columns.
+        if !templates[at].rigid { y = d.area.top(H_SURFACE_WG, x, z) - 1 + block.y }
+        if !inside(y) { continue }
         let state = p.turned(raw, piece.mirror, piece.turn)
         let there = d.area.get(p, x, y, z)
         if piece.kind == P_PORTAL {
@@ -59,7 +70,16 @@ fn Features.template_piece(f: Features, mut d: Deco, templates: Vec<Template>, p
         // An igloo keeps dry.
         if piece.kind != P_IGLOO && p.fluid[there.to_u64()] == FLUID_WATER { state = p.with(state, "waterlogged", "true") }
         d.area.set(p, x, y, z, state)
-        if block.holds == HOLDS_PORTAL || piece.kind == P_BASTION && block.holds != 0 { d.area.hold(x, y, z, state, block.holds, d.rand.long()) }
+        if block.holds == HOLDS_PORTAL || piece.kind == P_JIGSAW && block.holds != 0 { d.area.hold(x, y, z, state, block.holds, d.rand.long()) }
+    }
+    for (rx, ry, rz, code) in templates[at].residents {
+        let (x, y, z) = piece.spot(rx, ry, rz)
+        if d.inside_chunk(x, z) && inside(y) { d.area.hold(x, y, z, d.area.get(p, x, y, z), code, d.rand.long()) }
+    }
+    if templates[at].also != 0 {
+        let second = piece.dup()
+        second.template = templates[at].also
+        f.template_piece(mut d, templates, second)
     }
     // The markers speak of the chest under them, once it stands.
     for i in 0..templates[at].blocks.len() {
@@ -83,11 +103,14 @@ fn Features.template_piece(f: Features, mut d: Deco, templates: Vec<Template>, p
 }
 
 // Vanilla's `RuleProcessor`: the first rule that takes the block says what it becomes.
-fn Features.swapped(f: Features, mut d: Deco, template: Template, state: u16, y: i32) -> u16 {
+fn Features.swapped(f: Features, mut d: Deco, template: Template, state: u16, x: i32, y: i32, z: i32) -> u16 {
     let p = f.palette
     for i in 0..template.swaps.len() {
         let rule = template.swaps[i]
-        if !rule.any && (if rule.exact { state != rule.from } else { p.block[state.to_u64()] != p.block[rule.from.to_u64()] }) { continue }
+        let hit = rule.any || if rule.tag != NO_TAG { p.in_tag(state, rule.tag) } else if rule.exact { state == rule.from }
+            else { p.block[state.to_u64()] == p.block[rule.from.to_u64()] }
+        if !hit { continue }
+        if rule.over is .Some(under) && p.block[d.area.get(p, x, y, z).to_u64()] != p.block[under.to_u64()] { continue }
         if rule.chance < 1.0 && d.rand.float() >= rule.chance { continue }
         if rule.rising > 0.0 && d.rand.float() > rule.rising * std.num.min(span_of(y - BASTION_Y), 100).to_f32() / 100.0 { continue }
         return rule.to

@@ -14,6 +14,7 @@ const KIND_MOTION: u8 = 4
 const KIND_NOT_LEAVES: u8 = 8
 /// Carved chunks (200 KB each) and decorations kept for their neighbours.
 const MAX_CARVED: u64 = 1024
+const MAX_LAYOUTS: u64 = 64
 const BLOCK_DIRECT_BITS: u8 = 16
 
 /// What generating a chunk only reads, shared by the worker threads.
@@ -52,9 +53,11 @@ pub struct Known {
     /// Chunks with their caves, not decorated, columns bottom up.
     carved: Map<u64, Vec<u16>>,
     writes: Map<u64, Vec<worldgen.Write>>,
+    /// Jigsaw structures by their start, many chunks share one.
+    layouts: Map<u64, worldgen.Layout>,
 }
 
-pub fn Known.new() -> Known { Known { climates: Map.new(), carved: Map.new(), writes: Map.new() } }
+pub fn Known.new() -> Known { Known { climates: Map.new(), carved: Map.new(), writes: Map.new(), layouts: Map.new() } }
 
 /// Drops the oldest entries above `most`.
 fn keep_newest<V>(mut m: Map<u64, V>, most: u64) {
@@ -269,7 +272,8 @@ fn cells<V: Clone>(m: Map<u64, Vec<V>>, at: (i64, i64)) -> Vec<Vec<V>> {
 /// Terrain with its surface and caves, columns bottom up.
 fn Generator.carve(g: Generator, at: (i64, i64), known: Known) -> Vec<u16> {
     let (x, z) = (at.0.to_i32(), at.1.to_i32())
-    let columns = g.router.fill_chunk(x, z)
+    let beard = g.structures.beard(g.router, g.tree, x, z, known.layouts)
+    let columns = g.router.fill_shaped(x, z, beard)
     if g.nether { g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns) }
     g.router.build_surface_around(g.surface, cells(known.climates, at), x, z, mut columns)
     if !g.nether { g.router.carve(g.surface, g.carvers, g.tree, x, z, known.climates.get_cloned(chunk_key(at)) ?? [], mut columns) }
@@ -464,6 +468,7 @@ fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, save
     keep_newest(mut known.climates, MAX_CLIMATES)
     keep_newest(mut known.carved, MAX_CARVED)
     keep_newest(mut known.writes, MAX_CARVED)
+    keep_newest(mut known.layouts, MAX_LAYOUTS)
     let fresh: Vec<(i64, i64)> = []
     for at in wanted {
         if !saved.contains(chunk_key(at)) { fresh.push(at) }
@@ -477,6 +482,10 @@ fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, save
     let lacking = missing_near(around, 1, keys(known.climates))
     let found = std.tasks.par_map(lacking, { at => g.router.fill_biomes(g.tree, at.0.to_i32(), at.1.to_i32()) })
     for i in 0..lacking.len() { known.climates.insert(chunk_key(lacking[i]), std.mem.take(mut found[i])) }
+    // Villages shape the terrain, so they are laid out before it is made.
+    let building: Vec<(i64, i64)> = uncarved.clone()
+    for at in undecorated { building.push(at) }
+    g.structures.lay_out(g.router, g.tree, building, mut known.layouts)
     let so_far = known
     let carved = std.tasks.par_map(uncarved, { at => g.carve(at, so_far) })
     for i in 0..uncarved.len() { known.carved.insert(chunk_key(uncarved[i]), std.mem.take(mut carved[i])) }
@@ -484,7 +493,7 @@ fn Generator.build(g: Generator, mut known: Known, wanted: Vec<(i64, i64)>, save
     let writes = std.tasks.par_map(undecorated, { at =>
         // The sizes are always right, which is all it can refuse.
         let (x, z) = (at.0.to_i32(), at.1.to_i32())
-        let pieces = g.structures.pieces_in(g.router, g.tree, x, z)
+        let pieces = g.structures.pieces_in(g.router, g.tree, x, z, so_far.layouts)
         g.features.decorate(x, z, cells(so_far.carved, at), cells(so_far.climates, at), pieces, g.structures.templates) catch { _ => [] }
     })
     for i in 0..undecorated.len() { known.writes.insert(chunk_key(undecorated[i]), std.mem.take(mut writes[i])) }
@@ -610,7 +619,7 @@ fn load_generator(assets: str, data: bloodmoon_data.Data, seed: worldgen.Seed, b
         let surface = worldgen.Surface.load(dir, "overworld", blocks, tree.names, seed)?
         let carvers = worldgen.Carvers.load(dir, blocks, tree, seed)?
         let features = worldgen.Features.load(dir, assets, tree, seed)?
-        let structures = worldgen.Structures.load(dir, tree.names, features, seed)?
+        let structures = worldgen.Structures.load(dir, tree.names, mut features, seed)?
         let ids = biome_ids(tree, biomes)?
         Generator { router, surface, tree, carvers, features, structures, biome_ids: ids, kinds: state_kinds(data), rules: placing.Rules.new(data), joins: joining(data), nether: false }
     } catch {
@@ -644,7 +653,7 @@ fn nether_generator(assets: str, data: bloodmoon_data.Data, seed: worldgen.Seed,
         let surface = worldgen.Surface.load(dir, "nether", blocks, tree.names, own)?
         let carvers = worldgen.Carvers.load_in(realm, dir, blocks, tree, own)?
         let features = worldgen.Features.load_in(realm, dir, assets, tree, own)?
-        let structures = worldgen.Structures.load(dir, tree.names, features, own)?
+        let structures = worldgen.Structures.load(dir, tree.names, mut features, own)?
         let ids = biome_ids(tree, biomes)?
         Generator {
             router, surface, tree, carvers, features, structures, biome_ids: ids,

@@ -26,13 +26,20 @@ const HOLDS_BASTION_BRIDGE: u8 = 20
 const HOLDS_BASTION_STABLE: u8 = 21
 const HOLDS_BASTION_OTHER: u8 = 22
 const HOLDS_BASTION_TREASURE: u8 = 23
+// Where something lives that this server does not have yet: a write with one of these marks the
+// block its feet go in.
+pub const HOLDS_VILLAGER: u8 = 200
+pub const HOLDS_ZOMBIE_VILLAGER: u8 = 201
+pub const HOLDS_GOLEM: u8 = 202
+pub const HOLDS_CAT: u8 = 203
 
 /// The loot table of each `holds` from `HOLDS_SHIP_MAP` on.
-pub const HELD_TABLES: [str; 17] = ["chests/shipwreck_map", "chests/shipwreck_treasure", "chests/shipwreck_supply",
+pub const HELD_TABLES: [str; 34] = ["chests/shipwreck_map", "chests/shipwreck_treasure", "chests/shipwreck_supply",
     "chests/ruined_portal", "chests/igloo_chest", "chests/desert_pyramid", "chests/jungle_temple", "chests/jungle_temple_dispenser", "chests/buried_treasure",
     "chests/stronghold_corridor", "chests/stronghold_crossing", "chests/stronghold_library",
     "chests/nether_bridge",
-    "chests/bastion_bridge", "chests/bastion_hoglin_stable", "chests/bastion_other", "chests/bastion_treasure"]
+    "chests/bastion_bridge", "chests/bastion_hoglin_stable", "chests/bastion_other", "chests/bastion_treasure",
+    "chests/village/village_armorer", "chests/village/village_butcher", "chests/village/village_cartographer", "chests/village/village_desert_house", "chests/village/village_fisher", "chests/village/village_fletcher", "chests/village/village_mason", "chests/village/village_plains_house", "chests/village/village_savanna_house", "chests/village/village_shepherd", "chests/village/village_snowy_house", "chests/village/village_taiga_house", "chests/village/village_tannery", "chests/village/village_temple", "chests/village/village_toolsmith", "chests/village/village_weaponsmith", "chests/pillager_outpost"]
 
 const FOUR_WAYS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]
 const FACING_BACK: [str; 4] = ["south", "west", "north", "east"]

@@ -85,6 +85,7 @@ const F_PATCH: u64 = 21
 const F_ROOTS: u64 = 22
 const F_VINES: u64 = 23
 const F_SCULK: u64 = 24
+const F_PILE: u64 = 25
 
 // The order vanilla lists the overworld biomes in, which breaks ties between features.
 const BIOME_ORDER: [str; 57] = [
@@ -558,6 +559,10 @@ fn Features.provider(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 nee
     }
     if kind == "" || kind == "simple_state_provider" {
         out.state = f.block_state(field(c, ["state"])? ?? c)?
+    } else if kind == "rotated" || kind == "rotated_block_provider" {
+        out.kind = P_WEIGHTED_STATES
+        let state = f.block_state(need(c, ["state"])?)?
+        for axis in ["x", "y", "z"] { out.weighted.push((1, f.palette.with(state, "axis", axis))) }
     } else if kind == "weighted" || kind == "weighted_state_provider" {
         out.kind = P_WEIGHTED_STATES
         let list = need(c, ["entries"])?
@@ -837,6 +842,8 @@ fn Features.configured(mut f: Features, c: std.json.Cursor, depth: u64) -> u64 n
         out = Feature { kind: F_SEQUENCE, at: f.selector(c, kind, depth + 1)? }
     } else if kind == "tree" {
         out = Feature { kind: F_TREE, at: f.tree_config(c)? }
+    } else if kind == "block_pile" {
+        out = Feature { kind: F_PILE, at: f.provider(need(c, ["state_provider"])?, 0)? }
     } else if kind == "simple_block" {
         out = Feature { kind: F_SIMPLE_BLOCK, at: f.provider(need(c, ["to_place"])?, 0)? }
     } else if kind == "block_column" {
