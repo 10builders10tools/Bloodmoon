@@ -106,6 +106,7 @@ pub fn interact(mut c: Conn, mut w: World, target: i32, hand: i32) {
 /// `false` when the held item does nothing for this mob.
 fn World.tend(mut w: World, mut c: Conn, mut m: Mob, hand: i32) -> bool {
     if m.kind == .Wolf && w.tend_wolf(mut c, mut m, hand) is .Some(done) { return done }
+    if m.kind == .Villager { return w.meet(mut c, mut m) }
     let held = c.bag.held(hand)
     if held.is_empty() || !m.kind.animal() { return false }
     let item = held.item

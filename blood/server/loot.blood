@@ -49,6 +49,8 @@ fn Traits.plain() -> Traits {
 }
 
 pub struct SurvivalData {
+    /// What villagers offer.
+    trades: Trades,
     /// Of players who have none saved.
     mode: GameMode,
     spawn: (f64, f64, f64),
@@ -73,7 +75,7 @@ pub struct SurvivalData {
 }
 
 pub fn SurvivalData.new() -> SurvivalData {
-    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), potions: [], effect_colors: [], enchantments: [], defs: [], damage_types: Map.new(), transforms: [], seeds: [], random_loot: [] }
+    SurvivalData { mode: .Creative, spawn: (0.5, 64.0, 0.5), dimension_type: 0, traits: Map.new(), loot: Map.new(), potions: [], effect_colors: [], enchantments: [], defs: [], damage_types: Map.new(), transforms: [], seeds: [], random_loot: [], trades: Trades.new() }
 }
 
 /// A name, or a list of names.
@@ -223,6 +225,7 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
     // Registry ids follow the sorted names, as sent to the client.
     out.enchantments = json_names("$datapack/enchantment", false)?
     out.defs = load_enchants(datapack, out.enchantments)?
+    out.trades = load_trades(datapack, items)?
     let treasure: Vec<str> = []
     tag_names(datapack, "on_random_loot", mut treasure, 0)?
     for i in 0..out.enchantments.len() {

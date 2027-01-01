@@ -1,0 +1,67 @@
+/// A villager's day.
+namespace server
+
+/// How far around a villager looks for a job block.
+// shortcut: vanilla's points of interest reach 48 blocks, index job blocks when that matters.
+const WORK_REACH: i32 = 16
+const WORK_HEIGHT: i32 = 4
+const WORK_CHECK: i64 = 100
+
+/// The profession whose job block this is, of vanilla's `PoiTypes`.
+fn job_of(block: str) -> u8 {
+    let blocks: [str; 13] = [
+        "blast_furnace", "smoker", "cartography_table", "brewing_stand", "composter", "barrel", "fletching_table", "cauldron", "lectern",
+        "stonecutter", "loom", "smithing_table", "grindstone",
+    ]
+    let jobs: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14]
+    let name = if block.ends_with("_cauldron") { "cauldron" } else { block }
+    for i in 0..13u64 { if blocks[i] == name { return jobs[i] } }
+    JOB_NONE
+}
+
+/// Takes a free job block nearby, and gives up a job whose block is gone unless it has traded.
+fn World.mind_job(mut w: World, mut m: Mob) {
+    if m.age < 0 || m.folk.job == JOB_NITWIT || m.folk.customer >= 0 || (w.pulse.time.to_i64() + m.entity) % WORK_CHECK != 0 { return }
+    if m.folk.site is .Some(at) {
+        // land that is not loaded says nothing about its blocks
+        let .Some(state) = w.block(at.0, at.1, at.2) else { return }
+        if job_of(w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name) == m.folk.job { return }
+        m.folk.site = .None
+        m.kept = false
+    }
+    // Someone who has traded keeps the profession and looks for another block of it.
+    let sworn = m.folk.job != JOB_NONE && (m.folk.xp > 0 || m.folk.level > 1)
+    if m.folk.job != JOB_NONE && !sworn { w.employ(mut m, JOB_NONE) }
+    let taken: Vec<(i32, i32, i32)> = []
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(o) && o.folk.site is .Some(at) { taken.push(at) }
+    }
+    let (x, y, z) = (m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32())
+    // the nearest ring first
+    for r in 1..WORK_REACH + 1 {
+        for dx in -r..r + 1 {
+            for dz in -r..r + 1 {
+                if dx != r && dx != -r && dz != r && dz != -r { continue }
+                for dy in -WORK_HEIGHT..WORK_HEIGHT + 1 {
+                    let at = (x + dx, y + dy, z + dz)
+                    let .Some(state) = w.block(at.0, at.1, at.2) else { continue }
+                    if state == 0 { continue }
+                    let job = job_of(w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name)
+                    if job == JOB_NONE || (sworn && job != m.folk.job) || taken.contains(at) { continue }
+                    m.folk.site = .Some(at)
+                    m.kept = false
+                    if job != m.folk.job { w.employ(mut m, job) }
+                    return
+                }
+            }
+        }
+    }
+}
+
+/// A new profession, or none: what it offered goes with the old one.
+fn World.employ(mut w: World, mut m: Mob, job: u8) {
+    m.folk.job = job
+    m.folk.offers = []
+    m.news.push(m.state())
+    w.touch((chunk_of(m.x), chunk_of(m.z)))
+}

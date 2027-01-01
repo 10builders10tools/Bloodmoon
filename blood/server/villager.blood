@@ -26,6 +26,16 @@ pub struct Folk {
     xp: i32 = 0,
     /// Came with a village, so it does not despawn.
     persistent: bool = false,
+    offers: Vec<Offer> = [],
+    gossip: Vec<Gossip> = [],
+    /// The player trading with it, by entity id.
+    customer: i64 = -1,
+    /// The job block it holds.
+    site: Option<(i32, i32, i32)> = .None,
+    restocks: u8 = 0,
+    last_restock: u64 = 0,
+    /// The day its restocks and gossip were last counted.
+    day: u64 = 0,
 }
 
 pub fn Kind.folk(k: Kind) -> bool { k == .Villager || k == .ZombieVillager }
@@ -84,6 +94,7 @@ fn World.load_folk(w: World, mut m: Mob, fields: Vec<marrow.Field>) {
         m.folk.level = std.num.clamp(marrow.int_field(data, "level") ?? 1, 1, MOST_LEVEL).to_i64().to_u64().to_u8()
     }
     m.folk.xp = std.num.max(marrow.int_field(fields, "Xp") ?? 0, 0)
+    w.load_trade(mut m, fields)
     for f in fields {
         if f.name == "PersistenceRequired" && f.tag is .Byte(n) { m.folk.persistent = n != 0 }
         // A baby zombie villager does not grow up.

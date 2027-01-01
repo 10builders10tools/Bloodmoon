@@ -337,6 +337,7 @@ pub fn land_blow(mut a: Conn, mut clients: Map<i32, Client>, mut w: World, blow:
         let .Some(mob) = w.herd.mobs.remove(blow.target.to_i64()) else { return }
         around = mob.standing()
         hit = strike(mut a, mut mob, mut w, blow)
+        if hit { w.struck(mut mob, a.uuid) }
         w.herd.mobs.insert(blow.target.to_i64(), move mob)
     }
     if hit && blow.sweeps && !held.is_empty() { sweep_around(mut a, mut clients, mut w, blow, around, held) }

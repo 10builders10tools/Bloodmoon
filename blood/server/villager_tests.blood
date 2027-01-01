@@ -33,3 +33,35 @@ test "a village's mark becomes a villager once, and its chunk is saved with it" 
         assert !w.fill_resident((0, 0), [])
     }
 }
+
+fn trader(mut w: World) -> Mob fails { Bad } {
+    let _ = w.spawn_mob(.Villager, 0.5, 0.0, 0.5)
+    only_mob(mut w)?
+}
+
+test "a villager takes the job of a block nearby, offers its trades and keeps them through a save" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let m = trader(mut w)?
+        let .Some(lectern) = w.state_named("lectern") else { fail Bad { why: "no lectern" } }
+        w.put_state((3, 0, 0), lectern)
+        m.entity = WORK_CHECK - w.pulse.time.to_i64() % WORK_CHECK
+        w.mind_job(mut m)
+        assert m.folk.job == 9 && m.folk.site is .Some(_)
+        // untraded, it drops the job with its block
+        w.put_state((3, 0, 0), 0)
+        w.mind_job(mut m)
+        assert m.folk.job == 0 && m.folk.site is .None
+        m.folk.job = 5
+        w.learn_trades(mut m)
+        assert m.folk.offers.len() == 2
+        m.folk.offers[0].uses = 3
+        m.remember([7; 16], 4, 2)
+        let .Compound(saved) = w.trade_tag(m, m.tag(w.names)) else { fail Bad { why: "no tag" } }
+        w.fill_mob((0, 0), saved)
+        let back = only_mob(mut w)?
+        assert back.folk.offers.len() == 2 && back.folk.offers[0].uses == 3 && back.folk.offers[0].max_uses == m.folk.offers[0].max_uses
+        assert back.folk.offers[1].a.same(m.folk.offers[1].a) && back.folk.offers[1].out.count == m.folk.offers[1].out.count
+        assert back.reputation([7; 16]) == 2 && back.reputation([8; 16]) == 0
+    }
+}

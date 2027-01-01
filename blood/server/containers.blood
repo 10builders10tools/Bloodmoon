@@ -181,6 +181,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
 
 /// Closes what the player has open. `tell` when the client did not ask for it.
 pub fn close_window(mut c: Conn, mut w: World, tell: bool) {
+    if c.merchant >= 0 { w.farewell(mut c) }
     let window = c.bag.window
     let parts = c.bag.parts.clone()
     c.bag.close(w.items)
@@ -208,6 +209,10 @@ fn check_window(mut c: Conn, mut w: World) {
     if shown == inventory.Kind.Anvil { gone = w.opens(at) != .Anvil }
     if shown == inventory.Kind.Grindstone { gone = w.opens(at) != .Grindstone }
     for p in c.bag.parts { gone = gone || !w.boxes.items.contains(box_key(p)) }
+    if shown == inventory.Kind.Merchant {
+        if !w.serving(c) { close_window(mut c, mut w, true) }
+        return
+    }
     if gone || (at.1 != CART_ROW && dx * dx + dy * dy + dz * dz > WINDOW_REACH * WINDOW_REACH) { close_window(mut c, mut w, true) }
 }
 

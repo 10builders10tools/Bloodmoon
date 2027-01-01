@@ -718,6 +718,10 @@ fn World.tick_mob(mut w: World, mut m: Mob, players: Vec<Prey>) -> bool {
         }
     }
     if !m.kind.monster() && !m.kind.fish() { w.grow(mut m) }
+    if m.kind == .Villager {
+        w.mind_job(mut m)
+        w.restock(mut m)
+    }
     if m.brain.full > 0 { m.brain.full = std.num.max(m.brain.full - w.herd.below(3).to_i64().to_i32(), 0) }
     if m.kind == .Enderman { w.tick_enderman(mut m, players) }
     if !m.alive() { return true }
@@ -1025,7 +1029,7 @@ fn World.save_mobs(mut w: World, mut ground: Map<u64, Vec<marrow.Tag>>) {
         // The dying are gone: what they had lies on the ground.
         if edited && m.alive() {
             let list = ground.remove(chunk) ?? []
-            list.push(m.tag(w.names))
+            list.push(w.trade_tag(m, m.tag(w.names)))
             ground.insert(chunk, move list)
             m.kept = true
         }
