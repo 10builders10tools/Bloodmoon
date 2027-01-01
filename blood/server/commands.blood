@@ -706,7 +706,8 @@ fn kill(mut clients: Map<i32, Client>, mut w: World, mut other: World, s: Source
                 turn_to(mut w, mut other, s.players[i].dim)
                 let fd = s.players[i].fd
                 let .Some(client) = clients.remove(fd) else { continue }
-                if !client.conn.vitals.dead() {
+                // what they drop needs land to lie on, and as in vanilla nobody dies before it is there
+                if !client.conn.vitals.dead() && ready(client.conn, w) {
                     client.conn.vitals.health = 0.0
                     send(mut client.conn, health_packet(client.conn.vitals))
                     die(mut client.conn, mut w, .Kill, .None)
@@ -1118,8 +1119,8 @@ fn execute(mut clients: Map<i32, Client>, mut w: World, mut other: World, move s
         if out.is_empty() { fail turned_down("commands.help.failed", [], "Unknown command or insufficient permissions") }
     } else if name == "save-all" {
         w.save_soon = true
+        w.announce = true
         out.push(told("commands.save.saving", [], "Saving the game (this may take a moment!)"))
-        out.push(done("commands.save.success", [], "Saved the game"))
     } else if name == "stop" {
         w.stopping = true
         out.push(done("commands.stop.stopping", [], "Stopping the server"))

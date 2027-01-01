@@ -5,6 +5,8 @@ const MANY_MOVING: u64 = 64
 const ITEM_KIND: i32 = 74
 /// Far above any player's entity id.
 const FIRST_ITEM_ID: i64 = 1000000000
+/// The nether counts from here, so no id is ever in both dimensions.
+const FIRST_NETHER_ID: i64 = 1500000000
 /// The item in an item entity's data, and its type.
 const DATA_ITEM: u8 = 8
 const TYPE_STACK: u64 = 7

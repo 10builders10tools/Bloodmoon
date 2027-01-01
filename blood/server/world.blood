@@ -151,6 +151,8 @@ pub struct World {
     leaving: Batch,
     /// Somebody left, so save with this tick.
     save_soon: bool,
+    /// `save-all` was asked for and wants an answer.
+    announce: bool,
 }
 
 pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodmoon_data.Data, move items: ItemRules, move dir: str) -> World {
@@ -175,7 +177,7 @@ pub fn World.new(move light: solar.Solar, move kinds: Vec<u8>, move data: bloodm
     let noises = Noises.new(data, sound_ids)
     World {
         dim: OVERWORLD, portal_block, obsidian, fire_block, portals: Map.new(), portals_changed: false, closed: [], cooling: Map.new(), entering: Map.new(), held: [], tickets: [], path_types, sound_ids, noises, noise_at: 1, actor: -1, herd: Herd.new(), bites: [], crushed: [], spawners: Map.new(), blasts: [], spawns: Map.new(), seed: worldgen.Seed.vanilla(0), spawn_point: (0.5, 64.0, 0.5), ops: Ops.none(), online: false, commands: [], stopping: false, sleepers: Map.new(), sleep_told: (0, 0), random_at: 0x2545F491, secrets: std.rand.seeded(0), falling_kind, tnt_kind, pulse, names, block_ids, stale: [], light, kinds, data, items, boxes, ground: Ground.new(), hoppers: Hoppers.new(), furnaces: Furnaces.new(), stands: Map.new(), splashes: [], clouds: [], unboxed: [], saplings: .None, wearers: [], worn: [], survival: SurvivalData.new(), withheld: .None, talk: [], opens, columns: Map.new(), asked: Set.new(), waiting: [], changed: [], news: [], around: Map.new(),
-        dir, saved: Map.new(), leaving: Batch.new(), save_soon: false,
+        dir, saved: Map.new(), leaving: Batch.new(), save_soon: false, announce: false,
     }
 }
 

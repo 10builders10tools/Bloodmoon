@@ -309,6 +309,20 @@ fn pick(mut c: Conn, w: World, at: (i32, i32, i32)) {
 pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
     c.throws = c.throws.saturating_sub(1)
     c.chatter = c.chatter.saturating_sub(1)
+    // Nothing is thrown, taken or placed before the land is there: what lay on it could not be saved.
+    if !c.vitals.dead() && c.travel is .None && w.block(c.pose.x.floor().to_i32(), 0, c.pose.z.floor().to_i32()) is .None {
+        let later: Vec<Action> = []
+        for action in std.mem.take(mut c.actions) {
+            match action {
+                .Say { text } => w.say(c.name, text),
+                .Command { text } => w.commands.push((c.entity, text.clone())),
+                .Survival { ask } => if ask is .Loaded { later.push(action.clone()) },
+                _ => later.push(action.clone()),
+            }
+        }
+        c.actions = move later
+        return
+    }
     for action in std.mem.take(mut c.actions) {
         // The dead only get to talk and respawn.
         if c.vitals.dead() && !(action is .Survival { .. } || action is .Say { .. } || action is .Command { .. }) { continue }
