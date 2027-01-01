@@ -74,6 +74,6 @@ test "chunk keys differ around the origin" {
 test "a chunk gets its terrain again when only its decorations are known" {
     let need = terrain_needed([(3, 4), (9, 9)], [(9, 9)], Set.new())
     assert need.contains((3, 4))
-    // Once each: nine around (9, 9), and (3, 4).
-    assert need.len() == 10
+    // Once each: nine around both, whose edges join the fences.
+    assert need.len() == 18
 }

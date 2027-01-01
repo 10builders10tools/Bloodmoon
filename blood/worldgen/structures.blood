@@ -179,6 +179,9 @@ pub fn Structures.load(dir: str, names: Vec<str>, mut f: Features, seed: Seed) -
         out.template_names.push(name.clone())
     }
     out.read_pools(mut f, dir)?
+    for i in 0..out.starts.len() {
+        if out.pools[out.starts[i].pool].elements.is_empty() { fail bad("an empty start pool") }
+    }
     out
 }
 
@@ -194,33 +197,44 @@ fn div_floor(a: i32, b: i32) -> i32 {
     if a < 0 { -((-a + b - 1) / b) } else { a / b }
 }
 
+// The one chunk of a spacing cell where a set may start something.
+fn Structures.spread(s: Structures, at: u64, gx: i32, gz: i32) -> (i32, i32) {
+    let spacing = s.sets[at].spacing
+    if spacing <= 1 { return (gx, gz) }
+    let r = s.source("spread", gx, gz, s.sets[at].salt)
+    let limit = spacing - s.sets[at].separation
+    let sx = r.bounded(limit)
+    if s.sets[at].triangular { sx = (sx + r.bounded(limit)) / 2 }
+    let sz = r.bounded(limit)
+    if s.sets[at].triangular { sz = (sz + r.bounded(limit)) / 2 }
+    (gx * spacing + sx, gz * spacing + sz)
+}
+
+// The chunks within `reach` where the set starts something, by x and then z.
+fn Structures.starts_within(s: Structures, at: u64, x: i32, z: i32, reach: i32) -> Vec<(i32, i32)> {
+    let spacing = std.num.max(s.sets[at].spacing, 1)
+    let out: Vec<(i32, i32)> = []
+    for gx in div_floor(x - reach, spacing)..=div_floor(x + reach, spacing) {
+        for gz in div_floor(z - reach, spacing)..=div_floor(z + reach, spacing) {
+            let (sx, sz) = s.spread(at, gx, gz)
+            if span_of(sx - x) <= reach && span_of(sz - z) <= reach && s.starts_at(at, sx, sz) { out.push((sx, sz)) }
+        }
+    }
+    out.sort()
+    out
+}
+
 // Whether the set starts something in this chunk.
 fn Structures.starts_at(s: Structures, at: u64, x: i32, z: i32) -> bool {
-    let (spacing, salt) = (s.sets[at].spacing, s.sets[at].salt)
-    if spacing > 1 {
-        let (gx, gz) = (div_floor(x, spacing), div_floor(z, spacing))
-        let r = s.source("spread", gx, gz, salt)
-        let limit = spacing - s.sets[at].separation
-        let sx = r.bounded(limit)
-        if s.sets[at].triangular { sx = (sx + r.bounded(limit)) / 2 }
-        let sz = r.bounded(limit)
-        if s.sets[at].triangular { sz = (sz + r.bounded(limit)) / 2 }
-        if x != gx * spacing + sx || z != gz * spacing + sz { return false }
-    }
+    let (spacing, salt) = (std.num.max(s.sets[at].spacing, 1), s.sets[at].salt)
+    if s.spread(at, div_floor(x, spacing), div_floor(z, spacing)) != (x, z) { return false }
     // shortcut: one keyed draw for every reduction method; vanilla's differ only in the numbers.
     if s.sets[at].frequency < 1.0 {
         let r = s.source("frequency", x, z, salt)
         if r.double() >= s.sets[at].frequency { return false }
     }
     let (other, within) = (s.sets[at].away_from, s.sets[at].away)
-    if within > 0 {
-        for ox in x - within..=x + within {
-            for oz in z - within..=z + within {
-                if s.starts_at(other, ox, oz) { return false }
-            }
-        }
-    }
-    true
+    within <= 0 || s.starts_within(other, x, z, within).is_empty()
 }
 
 fn Router.biome_point(r: Router, tree: BiomeTree, x: i32, y: i32, z: i32) -> u8 {
@@ -309,15 +323,8 @@ fn Structures.fortress_start(s: Structures, r: Router, tree: BiomeTree, at: u64,
 // The chunks near this one where a set may start something.
 fn Structures.starts_near(s: Structures, r: Router, tree: BiomeTree, at: u64, x: i32, z: i32) -> Vec<(i32, i32)> {
     let reach = s.sets[at].reach
+    if s.sets[at].rings.is_empty() { return s.starts_within(at, x, z, reach) }
     let out: Vec<(i32, i32)> = []
-    if s.sets[at].rings.is_empty() {
-        for sx in x - reach..=x + reach {
-            for sz in z - reach..=z + reach {
-                if s.starts_at(at, sx, sz) { out.push((sx, sz)) }
-            }
-        }
-        return out
-    }
     // A ring chunk moves at most 7 chunks to its biome.
     for (rx, rz) in s.sets[at].rings {
         if span_of(rx - x) > reach + 7 || span_of(rz - z) > reach + 7 { continue }
