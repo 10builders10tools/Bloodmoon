@@ -23,13 +23,16 @@ pub fn Mode.from_wire(n: u64) -> Option<Mode> {
 }
 
 @derive(Copy, Eq)
-pub enum Kind { Player, Crafting, Chest, Furnace, Brewing, Enchant, Anvil, Grindstone }
+pub enum Kind { Player, Crafting, Chest, Furnace, Brewing, Enchant, Anvil, Grindstone, Merchant, Lectern }
 
 @derive(Copy, Eq)
 pub enum SlotKind { Box, Normal, Armor { equip: Equip }, Fuel, Output, Result, Disabled, Single, Lapis, Worn, Bottle, Reagent, BrewFuel }
 
 @derive(Copy)
 pub struct Slot { pub at: u64, pub kind: SlotKind }
+
+/// One trade a villager offers: what it takes, what it gives and how often it still can.
+pub struct Deal { pub a: Stack, pub b: Stack, pub out: Stack, pub left: u64 }
 
 /// One open window plus the player inventory behind it. It owns every stack.
 pub struct Menu {
@@ -57,6 +60,12 @@ pub struct Menu {
     pub uses: u64 = 0
     /// The cost of a result just taken, for the caller to settle.
     pub paid: Option<u64> = Option.None
+    /// A merchant's trades, the one picked in the list, the one the result comes from and
+    /// those just made, for the caller to settle.
+    pub deals: Vec<Deal> = []
+    pub pick: u64 = 0
+    pub matched: u64 = 0
+    pub sold: Vec<u64> = []
     drag: Vec<u64>
 }
 
@@ -168,6 +177,91 @@ pub fn Menu.station(kind: Kind) -> Menu {
     m.add(PLAYER_SIZE + 1, slot)
     m.add(0, .Result)
     m.add_player()
+    m
+}
+
+/// Two payments, what they buy, and the player's inventory.
+pub fn Menu.merchant(move deals: Vec<Deal>) -> Menu {
+    let m = blank(.Merchant, 2)
+    m.inputs = 2
+    m.deals = move deals
+    m.add(PLAYER_SIZE, .Normal)
+    m.add(PLAYER_SIZE + 1, .Normal)
+    m.add(0, .Result)
+    m.add_player()
+    m
+}
+
+fn pays(have: Stack, cost: Stack) -> bool { if cost.is_empty() { have.is_empty() } else { !have.is_empty() && have.item == cost.item && have.count >= cost.count } }
+
+/// Which slot pays the first cost of a deal, `.None` when these two cannot pay it. Vanilla takes
+/// them in either order, and a lone payment may lie in the second slot.
+fn Menu.payment(m: Menu, deal: u64) -> Option<u64> {
+    if m.deals[deal].left == 0 { return .None }
+    if pays(m.stacks[PLAYER_SIZE], m.deals[deal].a) && pays(m.stacks[PLAYER_SIZE + 1], m.deals[deal].b) { return .Some(0) }
+    if pays(m.stacks[PLAYER_SIZE + 1], m.deals[deal].a) && pays(m.stacks[PLAYER_SIZE], m.deals[deal].b) { return .Some(1) }
+    .None
+}
+
+/// Vanilla's `MerchantContainer.updateSellItem`: the picked deal, else the first that is paid.
+fn Menu.offer(mut m: Menu) {
+    m.result = Stack.empty()
+    let found: Option<u64> = .None
+    if m.pick < m.deals.len() && m.payment(m.pick) is .Some(_) { found = .Some(m.pick) }
+    for i in 0..m.deals.len() {
+        if found.is_none() && m.payment(i) is .Some(_) { found = .Some(i) }
+    }
+    if found is .Some(i) {
+        m.matched = i
+        m.result = m.deals[i].out.dup()
+    }
+}
+
+fn Menu.trade(mut m: Menu) {
+    let i = m.matched
+    let .Some(first) = m.payment(i) else { return }
+    let (a, b) = (m.deals[i].a.count, m.deals[i].b.count)
+    m.stacks[PLAYER_SIZE + first].shrink(a)
+    m.stacks[PLAYER_SIZE + 1 - first].shrink(b)
+    for at in 0..2 { if m.stacks[PLAYER_SIZE + at].is_empty() { m.stacks[PLAYER_SIZE + at] = Stack.empty() } }
+    m.deals[i].left -= 1
+    m.sold.push(i)
+}
+
+/// Vanilla's `tryMoveItems`: a click in the list puts the payments back and lays out those of
+/// that deal from the inventory.
+pub fn Menu.choose(mut m: Menu, deal: u64, rules: Rules) {
+    if m.kind != Kind.Merchant || deal >= m.deals.len() { return }
+    m.pick = deal
+    for at in 0..2 {
+        let rest = m.stacks[PLAYER_SIZE + at].dup()
+        if rest.is_empty() { continue }
+        let _ = m.insert_item(mut rest, 3, 39, true, rules)
+        m.stacks[PLAYER_SIZE + at] = rest.dup()
+    }
+    if m.stacks[PLAYER_SIZE].is_empty() && m.stacks[PLAYER_SIZE + 1].is_empty() {
+        for at in 0..2 {
+            let cost = if at == 0 { m.deals[deal].a.dup() } else { m.deals[deal].b.dup() }
+            if cost.is_empty() { continue }
+            for i in 3..39 {
+                let slot = PLAYER_SIZE + at
+                let from = m.slots[i].at
+                if m.stacks[from].is_empty() || m.stacks[from].item != cost.item { continue }
+                if !m.stacks[slot].is_empty() && !m.stacks[slot].same(m.stacks[from]) { continue }
+                let n = std.num.min(m.stacks[from].count, m.stacks[from].max_size(rules.items).saturating_sub(if m.stacks[slot].is_empty() { 0 } else { m.stacks[slot].count }))
+                if n == 0 { continue }
+                let part = m.stacks[from].split(n)
+                if m.stacks[slot].is_empty() { m.stacks[slot] = part } else { m.stacks[slot].count += n }
+            }
+        }
+    }
+    m.refresh(rules)
+}
+
+/// The one slot of a lectern's book, which no click moves.
+pub fn Menu.lectern() -> Menu {
+    let m = blank(.Lectern, 1)
+    m.add(PLAYER_SIZE, .Disabled)
     m
 }
 
@@ -364,6 +458,10 @@ fn Menu.give_or_drop(mut m: Menu, move stack: Stack, rules: Rules) {
 // Taking a result consumes one of each grid item and leaves remainders behind.
 fn Menu.on_take(mut m: Menu, i: u64, rules: Rules) {
     if m.slots[i].kind != SlotKind.Result { return }
+    if m.kind == Kind.Merchant {
+        m.trade()
+        return m.refresh(rules)
+    }
     if m.kind == Kind.Anvil || m.kind == Kind.Grindstone { return m.spend() }
     // A shift-click also drops what did not fit, so the whole result is created, not only `taken`.
     m.produced.push(m.result.dup())
@@ -407,6 +505,7 @@ pub fn Menu.grid(m: Menu) -> Vec<Stack> {
 
 /// Recomputes the crafting preview. Call after writing to the grid directly.
 pub fn Menu.refresh(mut m: Menu, rules: Rules) {
+    if m.kind == Kind.Merchant { return m.offer() }
     if m.grid_width == 0 { return }
     m.result = match rules.recipes.find(m.grid(), m.grid_width, rules.items) {
         .Some(s) => s,
@@ -441,6 +540,8 @@ fn Menu.quick_move(mut m: Menu, i: u64, rules: Rules) -> Stack {
         .Player => m.player_move(i, mut rest, rules),
         .Enchant => m.enchant_move(i, mut rest, rules),
         .Anvil | .Grindstone => m.station_move(i, mut rest, rules),
+        .Merchant => m.merchant_move(i, mut rest, rules),
+        .Lectern => false,
     }
     if !moved { return Stack.empty() }
     if !m.finish_move(i, rest, prev.count, rules) { return Stack.empty() }
@@ -488,6 +589,13 @@ fn Menu.enchant_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool
     m.insert_item(mut rest, 0, 1, false, rules)
 }
 
+fn Menu.merchant_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool {
+    if i == 2 { return m.insert_item(mut rest, 3, 39, true, rules) }
+    if i < 2 { return m.insert_item(mut rest, 3, 39, false, rules) }
+    if i < 30 { return m.insert_item(mut rest, 30, 39, false, rules) }
+    m.insert_item(mut rest, 3, 30, false, rules)
+}
+
 fn Menu.station_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool {
     if i == 2 { return m.insert_item(mut rest, 3, 39, true, rules) }
     if i < 2 { return m.insert_item(mut rest, 3, 39, false, rules) }
@@ -522,6 +630,7 @@ fn Menu.player_move(mut m: Menu, i: u64, mut rest: Stack, rules: Rules) -> bool 
 
 /// Applies one container click from a client. Invalid input does nothing.
 pub fn Menu.click(mut m: Menu, mode: Mode, button: i64, slot: i64, rules: Rules) {
+    if m.kind == Kind.Lectern { return }
     let len = m.slots.len().to_i64()
     if slot >= len { return }
     // `len` means "no slot".

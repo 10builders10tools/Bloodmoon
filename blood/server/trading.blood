@@ -1,0 +1,575 @@
+/// A villager's trade: the data pack's trades, the offers made of them, and the window.
+namespace server
+
+const TRADE_LEVELS: u64 = 5
+/// Experience a villager needs for the next level, of vanilla's `VillagerData`.
+const NEXT_LEVEL_XP: [i32; 4] = [10, 70, 150, 250]
+const TRADE_REACH: f64 = 8.0
+const PAYMENT_SLOT: u64 = 41
+const DYES: [i32; 16] = [
+    16383998, 16351261, 13061821, 3847130, 16701501, 8439583, 15961002, 4673362, 10329495, 1481884, 8991416, 3949738, 8606770, 6192150,
+    11546150, 1908001,
+]
+/// Vanilla's `GossipType`: weight in reputation, what one event adds, the most and the daily loss.
+const GOSSIPS: [str; 5] = ["major_negative", "minor_negative", "minor_positive", "major_positive", "trading"]
+const GOSSIP_WEIGHT: [i32; 5] = [-5, -1, 1, 5, 1]
+const GOSSIP_MOST: [i32; 5] = [100, 200, 25, 20, 25]
+const GOSSIP_DECAY: [i32; 5] = [10, 20, 1, 0, 2]
+const KILLED_BY: u64 = 0
+const HURT_BY: u64 = 1
+const TRADED_WITH: u64 = 4
+const HURT_GOSSIP: i32 = 25
+const TRADE_GOSSIP: i32 = 2
+const WITNESS_RANGE: f64 = 16.0
+/// Vanilla restocks at most twice a day, the second time this long after the first.
+const RESTOCKS_A_DAY: u8 = 2
+const RESTOCK_GAP: u64 = 2400
+const RESTOCK_CHECK: i64 = 200
+const WORK_REACH: f64 = 3.0
+
+/// What a data pack's trade does to the item it gives.
+enum Twist {
+    Nothing,
+    Levels { low: i32, high: i32, names: Vec<str> },
+    Book { names: Vec<str>, double: Vec<str> },
+    Dyes,
+    Stew { effects: Vec<(u64, u64)> },
+    Potion { names: Vec<str> },
+}
+
+/// One trade of the data pack.
+struct TradeDef {
+    want: (u64, u64),
+    extra: Option<(u64, u64)>,
+    give: (u64, u64),
+    max_uses: i32,
+    xp: i32,
+    discount: f32,
+    /// The kinds of villager who have it, all when empty.
+    homes: Vec<str>,
+    change: Twist,
+}
+
+struct TradeSet { amount: u64, list: Vec<TradeDef> }
+
+/// The trade sets by profession and level.
+pub struct Trades { sets: Map<u64, TradeSet> }
+
+pub fn Trades.new() -> Trades { Trades { sets: Map.new() } }
+
+fn set_key(job: u8, level: u8) -> u64 { job.to_u64() * (TRADE_LEVELS + 1) + level.to_u64() }
+
+/// The names a tag lists, the tags in it followed.
+fn traded_names(datapack: str, registry: str, tag: str, mut into: Vec<str>, depth: u64) needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let d = std.json.Doc.new()
+    load(mut d, "$datapack/tags/$registry/${without_namespace(tag)}.json")?
+    let root = d.root()
+    let .Some(values) = root.get("values") else { fail Bad { why: "tag $tag has no values" } }
+    let list = values.elems()
+    while list.next(values) is .Some(one) {
+        let name = one.as_str() ?? ""
+        if !name.starts_with("#") { into.push(without_namespace(name)) } else if depth < 4 { traded_names(datapack, registry, name[1..name.len()].clone(), mut into, depth + 1)? }
+    }
+}
+
+fn tag_of_options(datapack: str, registry: str, node: std.json.DocNode) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let out: Vec<str> = []
+    let tag = text_at(node, "options")
+    if tag.starts_with("#") { traded_names(datapack, registry, tag[1..tag.len()].clone(), mut out, 0)? }
+    out
+}
+
+fn amount_at(node: std.json.DocNode, key: str, or: i32) -> i32 { if node.get(key) is .Some(v) { v.as_f64().map({ move n => n.to_i32() }) ?? or } else { or } }
+
+/// An item and how many of it, `.None` for one this server does not know.
+fn stack_at(items: ItemRules, node: std.json.DocNode) -> Option<(u64, u64)> {
+    let item = items.menus.items.find(without_namespace(text_at(node, "id")))?
+    .Some((item, std.num.max(amount_at(node, "count", 1), 0).to_i64().to_u64()))
+}
+
+/// `.None` for a trade that cannot be made here.
+fn read_trade(datapack: str, name: str, items: ItemRules) -> Option<TradeDef> needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let d = std.json.Doc.new()
+    load(mut d, "$datapack/villager_trade/$name.json")?
+    let root = d.root()
+    let .Some(wants) = root.get("wants") else { return .None }
+    let .Some(gives) = root.get("gives") else { return .None }
+    let .Some(want) = stack_at(items, wants) else { return .None }
+    let .Some(give) = stack_at(items, gives) else { return .None }
+    let extra: Option<(u64, u64)> = if root.get("additional_wants") is .Some(a) { stack_at(items, a) } else { .None }
+    let homes: Vec<str> = []
+    if root.get("merchant_predicate") is .Some(p) && p.get("predicate") is .Some(q) && q.get("minecraft:predicates") is .Some(r)
+        && r.get("minecraft:villager/variant") is .Some(v) {
+        if v.is_array() {
+            let list = v.elems()
+            while list.next(v) is .Some(one) { homes.push(without_namespace(one.as_str() ?? "")) }
+        } else {
+            homes.push(without_namespace(v.as_str() ?? ""))
+        }
+    }
+    let change: Twist = .Nothing
+    if root.get("given_item_modifier") is .Some(all) {
+        let first: Vec<std.json.DocNode> = []
+        if all.is_array() {
+            let list = all.elems()
+            while list.next(all) is .Some(one) { first.push(one) }
+        } else {
+            first.push(all)
+        }
+        let node = first[0]
+        let kind = without_namespace(text_at(node, "type"))
+        if kind == "enchant_with_levels" {
+            let (low, high) = if node.get("levels") is .Some(n) { (amount_at(n, "min", 1), amount_at(n, "max", 1)) } else { (1i32, 1i32) }
+            change = .Levels { low, high, names: tag_of_options(datapack, "enchantment", node)? }
+        } else if kind == "enchant_randomly" {
+            let double: Vec<str> = []
+            let tag = text_at(root, "double_trade_price_enchantments")
+            if tag.starts_with("#") { traded_names(datapack, "enchantment", tag[1..tag.len()].clone(), mut double, 0)? }
+            change = .Book { names: tag_of_options(datapack, "enchantment", node)?, double }
+        } else if kind == "set_random_dyes" {
+            change = .Dyes
+        } else if kind == "set_random_potion" {
+            change = .Potion { names: tag_of_options(datapack, "potion", node)? }
+        } else if kind == "set_stew_effect" {
+            let effects: Vec<(u64, u64)> = []
+            if node.get("effects") is .Some(list) {
+                let each = list.elems()
+                while each.next(list) is .Some(one) {
+                    let effect = without_namespace(text_at(one, "type"))
+                    for id in 0..EFFECT_NAMES.len() {
+                        if EFFECT_NAMES[id] != effect { continue }
+                        let seconds = std.num.max(amount_at(one, "duration", 1), 0).to_i64().to_u64()
+                        // an instantaneous effect counts in ticks
+                        effects.push((id, if effect == "saturation" { seconds } else { seconds * 20 }))
+                    }
+                }
+            }
+            change = .Stew { effects }
+        } else {
+            // shortcut: no explorer maps until there are maps, so a cartographer has none to sell.
+            return .None
+        }
+    }
+    .Some(TradeDef {
+        want, extra, give, homes, change,
+        max_uses: std.num.max(amount_at(root, "max_uses", 4), 1), xp: std.num.max(amount_at(root, "xp", 1), 0),
+        discount: float_at(root, "reputation_discount", 0.0),
+    })
+}
+
+pub fn load_trades(datapack: str, items: ItemRules) -> Trades needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let out = Trades.new()
+    for job in 0..PROFESSIONS.len() {
+        for level in 1..TRADE_LEVELS + 1 {
+            let path = "$datapack/trade_set/${PROFESSIONS[job]}/level_$level.json"
+            if !std.sys.Fs.exists(path)? { continue }
+            let d = std.json.Doc.new()
+            load(mut d, path)?
+            let root = d.root()
+            let tag = text_at(root, "trades")
+            if !tag.starts_with("#") { continue }
+            let names: Vec<str> = []
+            traded_names(datapack, "villager_trade", tag[1..tag.len()].clone(), mut names, 0)?
+            let list: Vec<TradeDef> = []
+            for name in names { if read_trade(datapack, name.clone(), items)? is .Some(one) { list.push(move one) } }
+            let set = TradeSet { amount: std.num.max(amount_at(root, "amount", 2), 0).to_i64().to_u64(), list }
+            out.sets.insert(set_key(job.to_i64().to_u64().to_u8(), level.to_u8()), move set)
+        }
+    }
+    out
+}
+
+// ---- offers
+
+/// One offer a villager holds.
+pub struct Offer {
+    a: inventory.Stack,
+    /// Empty when it takes one thing only.
+    b: inventory.Stack,
+    out: inventory.Stack,
+    uses: i32,
+    max_uses: i32,
+    xp: i32,
+    demand: i32,
+    /// What reputation takes off the price while a player looks.
+    special: i32,
+    discount: f32,
+}
+
+/// Vanilla's `getModifiedCostCount`.
+fn Offer.price(o: Offer, items: ItemRules) -> u64 {
+    let base = o.a.count.to_i64().to_i32()
+    let demand = std.num.max(0i32, ((base * o.demand).to_f64().to_f32() * o.discount).floor().to_i32())
+    std.num.clamp(base + demand + o.special, 1, o.a.max_size(items.menus.items).to_i64().to_i32()).to_i64().to_u64()
+}
+
+/// The stack a data pack's trade gives with its price on top, `.None` when nothing came of it.
+fn World.made(mut w: World, def: TradeDef, mut r: Rolls) -> Option<(inventory.Stack, u64)> {
+    let out = inventory.Stack.of(def.give.0, def.give.1)
+    let extra = 0u64
+    match def.change {
+        .Nothing => {},
+        .Levels { low, high, names } => {
+            let levels = low + r.below(std.num.max(high - low + 1, 1).to_i64().to_u64()).to_i64().to_i32()
+            out = w.treated(out, .Levels { levels, names: names.clone() }, mut r)
+            if w.worn(out).is_empty() { return .None }
+            extra = std.num.max(levels, 0).to_i64().to_u64()
+        },
+        .Book { names, double } => {
+            let ids = w.survival.named_enchants(names.clone())
+            if ids.is_empty() { return .None }
+            let id = ids[r.below(ids.len())]
+            let level = 1 + r.below(w.survival.defs[id].max_level)
+            out = w.enchanted(out, [(id, level)])
+            extra = 2 + r.below(5 + level * 10) + 3 * level
+            if double.contains(w.survival.enchantments[id]) { extra *= 2 }
+        },
+        .Dyes => {
+            // one dye, and two more with three chances in four each
+            let n = 1u64
+            for _ in 0..2 { if r.chance() < 0.75 { n += 1 } }
+            let (red, green, blue, brightest) = (0i32, 0i32, 0i32, 0i32)
+            for _ in 0..n {
+                let c = DYES[r.below(16)]
+                let (x, y, z) = (c >> 16 & 255, c >> 8 & 255, c & 255)
+                red += x
+                green += y
+                blue += z
+                brightest += std.num.max(x, std.num.max(y, z))
+            }
+            let count = n.to_i64().to_i32()
+            let (x, y, z) = (red / count, green / count, blue / count)
+            let scale = (brightest / count).to_f64().to_f32() / std.num.max(x, std.num.max(y, z)).to_f64().to_f32()
+            let color = ((x.to_f64().to_f32() * scale).to_i32() << 16) | ((y.to_f64().to_f32() * scale).to_i32() << 8) | (z.to_f64().to_f32() * scale).to_i32()
+            let data = std.bytes.Bytes.new()
+            put_i32(mut data, color.to_i64())
+            out = with_part(out, "minecraft:dyed_color", std.bytes.Bytes.into_vec(move data))
+        },
+        .Stew { effects } => {
+            if effects.is_empty() { return .None }
+            let (id, ticks) = effects[r.below(effects.len())]
+            let data = std.bytes.Bytes.new()
+            put_varint(mut data, 1)
+            put_varint(mut data, id)
+            put_varint(mut data, ticks)
+            out = with_part(out, "minecraft:suspicious_stew_effects", std.bytes.Bytes.into_vec(move data))
+        },
+        .Potion { names } => {
+            if names.is_empty() { return .None }
+            out = w.treated(out, .Potion { name: names[r.below(names.len())].clone() }, mut r)
+        },
+    }
+    .Some((move out, extra))
+}
+
+/// Draws the offers of the villager's level and adds them to what it has.
+fn World.learn_trades(mut w: World, mut m: Mob) {
+    let key = set_key(m.folk.job, m.folk.level)
+    let picked: Vec<Offer> = []
+    let r = Rolls { scene: Scene.block(0, 0, 0, "", 0, 0, 0), random: (w.herd.chance() * 9007199254740992.0).to_u64() | 1 }
+    let trades = std.mem.replace(mut w.survival.trades, Trades.new())
+    if trades.sets.get_view(key) is .Some(set) {
+        let home = FOLK_TYPES[m.folk.home.to_u64()]
+        let open: Vec<u64> = []
+        for i in 0..set.list.len() { if set.list[i].homes.is_empty() || set.list[i].homes.contains(home) { open.push(i) } }
+        while picked.len() < set.amount && !open.is_empty() {
+            let k = r.below(open.len())
+            let i = open[k]
+            open[k] = open[open.len() - 1]
+            let _ = open.pop() catch { NotFound { .. } => break }
+            let .Some((out, extra)) = w.made(set.list[i], mut r) else { continue }
+            let (item, count) = set.list[i].want
+            let most = inventory.Stack.of(item, 1).max_size(w.items.menus.items)
+            let price = std.num.min(count + extra, most)
+            if price == 0 { continue }
+            let b = if set.list[i].extra is .Some((other, n)) { inventory.Stack.of(other, n) } else { inventory.Stack.empty() }
+            picked.push(Offer {
+                a: inventory.Stack.of(item, price), b, out, uses: 0, max_uses: set.list[i].max_uses, xp: set.list[i].xp,
+                demand: 0, special: 0, discount: set.list[i].discount,
+            })
+        }
+    }
+    w.survival.trades = move trades
+    for one in picked { m.folk.offers.push(Offer { a: one.a.dup(), b: one.b.dup(), out: one.out.dup(), uses: one.uses, max_uses: one.max_uses, xp: one.xp, demand: one.demand, special: one.special, discount: one.discount }) }
+}
+
+// ---- reputation
+
+/// What a villager remembers a player did.
+pub struct Gossip { who: [u8; 16], kind: u64, value: i32 }
+
+fn Mob.remember(mut m: Mob, who: [u8; 16], kind: u64, amount: i32) {
+    for i in 0..m.folk.gossip.len() {
+        if m.folk.gossip[i].kind == kind && m.folk.gossip[i].who == who {
+            m.folk.gossip[i].value = std.num.min(m.folk.gossip[i].value + amount, GOSSIP_MOST[kind])
+            return
+        }
+    }
+    m.folk.gossip.push(Gossip { who, kind, value: std.num.min(amount, GOSSIP_MOST[kind]) })
+}
+
+fn Mob.reputation(m: Mob, who: [u8; 16]) -> i32 {
+    let sum = 0i32
+    for g in m.folk.gossip { if g.who == who { sum += g.value * GOSSIP_WEIGHT[g.kind] } }
+    sum
+}
+
+/// A player's blow on a villager: it remembers, and on a death so do those who stood near.
+// shortcut: gossip is not told on from one villager to another, add with the meeting at the bell.
+fn World.struck(mut w: World, mut m: Mob, by: [u8; 16]) {
+    if m.kind != .Villager { return }
+    if m.alive() { return m.remember(by, HURT_BY, HURT_GOSSIP) }
+    let ids: Vec<i64> = []
+    for id in w.herd.mobs.keys_view() { ids.push(id) }
+    for id in ids {
+        let .Some(o) = w.herd.mobs.remove(id) else { continue }
+        let (dx, dy, dz) = (o.x - m.x, o.y - m.y, o.z - m.z)
+        if o.kind == .Villager && dx * dx + dy * dy + dz * dz <= WITNESS_RANGE * WITNESS_RANGE {
+            o.remember(by, KILLED_BY, HURT_GOSSIP)
+            w.touch((chunk_of(o.x), chunk_of(o.z)))
+        }
+        w.herd.mobs.insert(id, move o)
+    }
+}
+
+// ---- the window
+
+/// The offers as the window's menu reckons with them.
+fn deals_of(m: Mob, items: ItemRules) -> Vec<inventory.Deal> {
+    let out: Vec<inventory.Deal> = []
+    for o in m.folk.offers {
+        out.push(inventory.Deal {
+            a: inventory.Stack.of(o.a.item, o.price(items)), b: o.b.dup(), out: o.out.dup(),
+            left: std.num.max(o.max_uses - o.uses, 0).to_i64().to_u64(),
+        })
+    }
+    out
+}
+
+fn offers_packet(window: i32, m: Mob, items: ItemRules) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    vascular.put_var(mut body, vascular.ID_OUT_PLAY_MERCHANT_OFFERS)
+    vascular.put_var(mut body, window)
+    put_varint(mut body, m.folk.offers.len())
+    for o in m.folk.offers {
+        put_varint(mut body, o.a.item)
+        put_varint(mut body, o.a.count)
+        put_varint(mut body, 0)
+        items.to_wire(o.out).put(mut body)
+        body.push_byte(if o.b.is_empty() { 0 } else { 1 })
+        if !o.b.is_empty() {
+            put_varint(mut body, o.b.item)
+            put_varint(mut body, o.b.count)
+            put_varint(mut body, 0)
+        }
+        body.push_byte(if o.uses >= o.max_uses { 1 } else { 0 })
+        for n in [o.uses, o.max_uses, o.xp, o.special] { put_i32(mut body, n.to_i64()) }
+        body.push_u32_be(o.discount.to_bits())
+        put_i32(mut body, o.demand.to_i64())
+    }
+    vascular.put_var(mut body, m.folk.level.to_u32().to_i32())
+    vascular.put_var(mut body, m.folk.xp)
+    // the bar of its experience, and that it can restock
+    body.push_byte(1)
+    body.push_byte(1)
+    body
+}
+
+/// A right click on a villager. One player trades with it at a time, as in vanilla.
+fn World.meet(mut w: World, mut c: Conn, mut m: Mob) -> bool {
+    if m.age < 0 || m.folk.customer >= 0 || m.folk.asleep { return false }
+    if m.folk.offers.is_empty() { w.learn_trades(mut m) }
+    if m.folk.offers.is_empty() {
+        w.sound("entity.villager.no", m.x, m.y, m.z)
+        return true
+    }
+    let reputation = m.reputation(c.uuid)
+    for i in 0..m.folk.offers.len() { m.folk.offers[i].special = -((reputation.to_f64().to_f32() * m.folk.offers[i].discount).floor().to_i32()) }
+    let menu = inventory.Menu.merchant(deals_of(m, w.items))
+    let open = c.bag.open(move menu, w.items.screens.lookup("merchant") ?? 0, "entity.minecraft.villager.${PROFESSIONS[m.folk.job.to_u64()]}", [], w.items)
+    send(mut c, open)
+    send(mut c, offers_packet(c.bag.window, m, w.items))
+    m.folk.customer = c.entity
+    c.merchant = m.entity
+    w.touch((chunk_of(m.x), chunk_of(m.z)))
+    true
+}
+
+/// Whether the villager of the open window is still there to trade with.
+fn World.serving(w: World, c: Conn) -> bool {
+    let .Some(m) = w.herd.mobs.get_view(c.merchant) else { return false }
+    m.alive() && m.folk.customer == c.entity && gap(c.pose.x, m.x) <= TRADE_REACH && gap(c.pose.z, m.z) <= TRADE_REACH && gap(c.pose.y, m.y) <= TRADE_REACH
+}
+
+/// A click in the list of trades.
+pub fn choose_trade(mut c: Conn, mut w: World, deal: i32) {
+    if c.merchant < 0 || deal < 0 { return }
+    let top = c.bag.top()
+    c.bag.menus[top].choose(deal.to_i64().to_u64(), w.items.menus)
+}
+
+/// Counts the trades a click made: uses, experience, goodwill.
+fn World.settle_trade(mut w: World, mut c: Conn) {
+    let top = c.bag.top()
+    if c.merchant < 0 || c.bag.menus[top].sold.is_empty() { return }
+    let sold = std.mem.replace(mut c.bag.menus[top].sold, [])
+    let .Some(m) = w.herd.mobs.remove(c.merchant) else { return }
+    let reward = 0u64
+    for i in sold {
+        if i >= m.folk.offers.len() { continue }
+        m.folk.offers[i].uses += 1
+        m.folk.xp += m.folk.offers[i].xp
+        m.remember(c.uuid, TRADED_WITH, TRADE_GOSSIP)
+        reward += 3 + w.herd.below(4)
+    }
+    w.award((m.x, m.y + 0.5, m.z), reward)
+    w.sound("entity.villager.yes", m.x, m.y, m.z)
+    send(mut c, offers_packet(c.bag.window, m, w.items))
+    w.touch((chunk_of(m.x), chunk_of(m.z)))
+    w.herd.mobs.insert(m.entity, move m)
+}
+
+/// The window is gone: the villager is free again, and rises a level if it earned one.
+fn World.farewell(mut w: World, mut c: Conn) {
+    let id = c.merchant
+    c.merchant = -1
+    let .Some(m) = w.herd.mobs.remove(id) else { return }
+    if m.folk.customer == c.entity {
+        m.folk.customer = -1
+        for i in 0..m.folk.offers.len() { m.folk.offers[i].special = 0 }
+        let level = m.folk.level.to_u64()
+        if level < TRADE_LEVELS && m.folk.xp >= NEXT_LEVEL_XP[level - 1] {
+            m.folk.level += 1
+            w.learn_trades(mut m)
+            m.give(effect(REGENERATION, 0, 200))
+            m.news.push(m.state())
+        }
+        w.touch((chunk_of(m.x), chunk_of(m.z)))
+    }
+    w.herd.mobs.insert(id, move m)
+}
+
+// ---- restocking
+
+/// Fills the offers again, twice a day at most, and loses a day's worth of gossip.
+fn World.restock(mut w: World, mut m: Mob) {
+    if m.folk.customer >= 0 || (w.pulse.time.to_i64() + m.entity) % RESTOCK_CHECK != 0 { return }
+    let day = w.day_time() / DAY_TICKS
+    if day != m.folk.day {
+        m.folk.day = day
+        m.folk.restocks = 0
+        let kept: Vec<Gossip> = []
+        for g in m.folk.gossip {
+            let value = g.value - GOSSIP_DECAY[g.kind]
+            if value > 1 { kept.push(Gossip { who: g.who, kind: g.kind, value }) }
+        }
+        m.folk.gossip = move kept
+    }
+    let used = false
+    for o in m.folk.offers { used = used || o.uses > 0 }
+    // it restocks working at its block
+    let working = if m.folk.site is .Some(at) { apart_from(m, at) <= WORK_REACH } else { false }
+    if !used || !working || m.folk.restocks >= RESTOCKS_A_DAY || (m.folk.restocks > 0 && w.pulse.time < m.folk.last_restock + RESTOCK_GAP) { return }
+    for i in 0..m.folk.offers.len() {
+        let o = m.folk.offers[i].demand + 2 * m.folk.offers[i].uses - m.folk.offers[i].max_uses
+        m.folk.offers[i].demand = o
+        m.folk.offers[i].uses = 0
+    }
+    m.folk.restocks += 1
+    m.folk.last_restock = w.pulse.time
+    m.kept = false
+}
+
+// ---- the disk
+
+fn place_field(name: str, at: (i32, i32, i32)) -> marrow.Field {
+    let place: Vec<marrow.Tag> = [.Int(at.0), .Int(at.1), .Int(at.2)]
+    field(name, .List(place))
+}
+
+fn place_in(fields: Vec<marrow.Field>, name: str) -> Option<(i32, i32, i32)> {
+    if marrow.find_field(fields, name) is .Some(i) && fields[i].tag is .List(place) && place.len() == 3 {
+        if place[0] is .Int(x) && place[1] is .Int(y) && place[2] is .Int(z) { return .Some((x, y, z)) }
+    }
+    .None
+}
+
+fn ItemRules.stack_field(items: ItemRules, name: str, s: inventory.Stack) -> marrow.Field {
+    field(name, .Compound(if s.is_empty() { [] } else { items.item_fields(s) }))
+}
+
+fn ItemRules.stack_in(items: ItemRules, fields: Vec<marrow.Field>, name: str) -> inventory.Stack {
+    if marrow.find_field(fields, name) is .Some(i) && fields[i].tag is .Compound(inner) {
+        return items.item_from(inner) catch { Bad { .. } => inventory.Stack.empty() }
+    }
+    inventory.Stack.empty()
+}
+
+/// What of a villager's trade goes to disk, added to its entity.
+fn World.trade_tag(w: World, m: Mob, move tag: marrow.Tag) -> marrow.Tag {
+    if !m.kind.folk() { return tag }
+    let .Compound(old) = tag else { return tag }
+    let fields = old.clone()
+    let recipes: Vec<marrow.Tag> = []
+    for o in m.folk.offers {
+        let one: Vec<marrow.Field> = [
+            w.items.stack_field("buy", o.a), w.items.stack_field("buyB", o.b), w.items.stack_field("sell", o.out),
+            field("uses", .Int(o.uses)), field("maxUses", .Int(o.max_uses)), field("xp", .Int(o.xp)), field("demand", .Int(o.demand)),
+            field("priceMultiplier", .Float(o.discount)),
+        ]
+        recipes.push(.Compound(one))
+    }
+    fields.push(field("Offers", .List(recipes)))
+    let gossip: Vec<marrow.Tag> = []
+    for g in m.folk.gossip {
+        let who: Vec<u8> = []
+        for i in 0..16u64 { who.push(g.who[i]) }
+        let one: Vec<marrow.Field> = [field("Target", .ByteArray(move who)), field("Type", .Str(GOSSIPS[g.kind].clone())), field("Value", .Int(g.value))]
+        gossip.push(.Compound(one))
+    }
+    fields.push(field("Gossips", .List(gossip)))
+    fields.push(field("LastRestock", .Long(m.folk.last_restock.to_i64())))
+    fields.push(field("RestocksToday", .Int(m.folk.restocks.to_u32().to_i32())))
+    fields.push(field("bloodmoon:day", .Long(m.folk.day.to_i64())))
+    if m.folk.site is .Some(at) { fields.push(place_field("bloodmoon:site", at)) }
+    if m.folk.bed is .Some(at) { fields.push(place_field("bloodmoon:bed", at)) }
+    if m.folk.bell is .Some(at) { fields.push(place_field("bloodmoon:bell", at)) }
+    .Compound(fields)
+}
+
+fn World.load_trade(w: World, mut m: Mob, fields: Vec<marrow.Field>) {
+    if marrow.find_field(fields, "Offers") is .Some(i) && fields[i].tag is .List(recipes) {
+        for tag in recipes {
+            let .Compound(one) = tag else { continue }
+            let a = w.items.stack_in(one, "buy")
+            let out = w.items.stack_in(one, "sell")
+            if a.is_empty() || out.is_empty() { continue }
+            let discount = 0.0f32
+            for f in one { if f.name == "priceMultiplier" && f.tag is .Float(x) { discount = x } }
+            m.folk.offers.push(Offer {
+                a, b: w.items.stack_in(one, "buyB"), out, uses: marrow.int_field(one, "uses") ?? 0,
+                max_uses: marrow.int_field(one, "maxUses") ?? 4, xp: marrow.int_field(one, "xp") ?? 1,
+                demand: marrow.int_field(one, "demand") ?? 0, special: 0, discount,
+            })
+        }
+    }
+    if marrow.find_field(fields, "Gossips") is .Some(i) && fields[i].tag is .List(list) {
+        for tag in list {
+            let .Compound(one) = tag else { continue }
+            let who: [u8; 16] = [0; 16]
+            for f in one { if f.name == "Target" && f.tag is .ByteArray(bytes) && bytes.len() == 16 { for k in 0..16u64 { who[k] = bytes[k] } } }
+            let name = text_field(one, "Type")
+            for kind in 0..GOSSIPS.len() {
+                if GOSSIPS[kind] == name { m.folk.gossip.push(Gossip { who, kind: kind.to_i64().to_u64(), value: marrow.int_field(one, "Value") ?? 0 }) }
+            }
+        }
+    }
+    m.folk.site = place_in(fields, "bloodmoon:site")
+    m.folk.bed = place_in(fields, "bloodmoon:bed")
+    m.folk.bell = place_in(fields, "bloodmoon:bell")
+    for f in fields {
+        if f.tag is .Long(n) && f.name == "LastRestock" { m.folk.last_restock = std.num.max(n, 0).to_u64() }
+        if f.tag is .Long(n) && f.name == "bloodmoon:day" { m.folk.day = std.num.max(n, 0).to_u64() }
+    }
+    m.folk.restocks = std.num.clamp(marrow.int_field(fields, "RestocksToday") ?? 0, 0, RESTOCKS_A_DAY.to_u32().to_i32()).to_i64().to_u64().to_u8()
+}

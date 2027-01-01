@@ -41,6 +41,8 @@ pub struct BiomeSpawns {
     white_rabbits: bool = false,
     gold_rabbits: bool = false,
     wolf: u8 = 3,
+    /// The kind of villager born here.
+    folk: u8 = 2,
     /// Chance of one more group of animals in a new chunk.
     at_start: f64,
     /// In the tag for slimes above ground.
@@ -117,7 +119,7 @@ pub fn load_spawns(assets: str, biomes: Map<str, u64>) -> Map<u64, BiomeSpawns> 
         out.insert(biomes.lookup(name.clone()) ?? 0, BiomeSpawns {
             monsters, creatures, water, ambient, at_start, surface_slimes: slimy.contains(biomes.lookup(name.clone()) ?? 0),
             river: rivers.contains(biomes.lookup(name.clone()) ?? 0),
-            white_rabbits: white.contains(biomes.lookup(name.clone()) ?? 0), gold_rabbits: gold.contains(biomes.lookup(name.clone()) ?? 0), wolf: wolf_variant(name),
+            white_rabbits: white.contains(biomes.lookup(name.clone()) ?? 0), gold_rabbits: gold.contains(biomes.lookup(name.clone()) ?? 0), wolf: wolf_variant(name), folk: folk_type(name),
         })
     }
     out
@@ -327,7 +329,7 @@ pub fn World.spawn_naturally(mut w: World, players: Vec<Prey>) {
     }
     let total: [u64; 4] = [0, 0, 0, 0]
     for id in w.herd.mobs.keys_view() {
-        if w.herd.mobs.get_view(id) is .Some(m) && (m.kind.category() == 1 || !m.stays()) { total[m.kind.category()] += 1 }
+        if w.herd.mobs.get_view(id) is .Some(m) && (m.kind.category() == 1 || !m.stays()) && m.kind.category() < MISC_CATEGORY { total[m.kind.category()] += 1 }
     }
     let open: [bool; 4] = [false, false, false, false]
     for c in 0..4u64 { open[c] = total[c] < CAPS[c] * counted.len() / CAP_CHUNKS }
@@ -339,7 +341,7 @@ pub fn World.spawn_naturally(mut w: World, players: Vec<Prey>) {
     for p in players {
         let own: [u64; 4] = [0, 0, 0, 0]
         for id in w.herd.mobs.keys_view() {
-            if w.herd.mobs.get_view(id) is .Some(m) && (m.kind.category() == 1 || !m.stays()) && !flat_far((chunk_of(m.x), chunk_of(m.z)), p) {
+            if w.herd.mobs.get_view(id) is .Some(m) && (m.kind.category() == 1 || !m.stays()) && m.kind.category() < MISC_CATEGORY && !flat_far((chunk_of(m.x), chunk_of(m.z)), p) {
                 own[m.kind.category()] += 1
             }
         }

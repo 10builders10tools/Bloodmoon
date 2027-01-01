@@ -6,7 +6,7 @@ const LID_EVENT: u8 = 1
 const WINDOW_REACH: f64 = 9.0
 
 @derive(Copy, Eq)
-pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper, Crafter, Furnace, BlastFurnace, Smoker, Brewing, Shulker, Enchanting, Anvil, Grindstone }
+pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper, Crafter, Furnace, BlastFurnace, Smoker, Brewing, Shulker, Enchanting, Anvil, Grindstone, Lectern }
 
 /// The items of every container block by position, and how many players look into it.
 pub struct Boxes {
@@ -28,6 +28,7 @@ pub fn Opens.size(o: Opens) -> u64 {
         .Furnace | .BlastFurnace | .Smoker => FURNACE_SLOTS,
         .Shulker => SHULKER_SLOTS,
         .Brewing => STAND_SLOTS,
+        .Lectern => 1,
         .Table | .Enchanting | .Anvil | .Grindstone | .Nothing => 0,
     }
 }
@@ -54,6 +55,7 @@ pub fn opening_blocks(data: bloodmoon_data.Data) -> Vec<Opens> {
             else if name == "enchanting_table" { .Enchanting }
             else if name == "anvil" || name == "chipped_anvil" || name == "damaged_anvil" { .Anvil }
             else if name == "grindstone" { .Grindstone }
+            else if name == "lectern" { .Lectern }
             else { .Nothing })
     }
     out
@@ -124,7 +126,8 @@ fn World.watch(mut w: World, parts: Vec<(i32, i32, i32)>, opened: bool) {
 /// Opens the block's window. `false` when it has none.
 fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
     let kind = w.opens(at)
-    if kind == .Nothing { return false }
+    // a lectern only opens with a book on it, which `use_lectern` sees to
+    if kind == .Nothing || kind == .Lectern { return false }
     let parts: Vec<(i32, i32, i32)> = if kind == .Chest { chest_parts(w.light, w.data, at) } else if kind.size() == 0 { [] } else { [at] }
     if kind == .Chest {
         // A full block on top keeps the lid shut.
@@ -155,6 +158,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
         .Enchanting => ("enchantment", "container.enchant"),
         .Anvil => ("anvil", "container.repair"),
         .Grindstone => ("grindstone", "container.grindstone_title"),
+        .Lectern => ("lectern", "container.lectern"),
     }
     for p in parts {
         if !w.boxes.items.contains(box_key(p)) { w.boxes.items.insert(box_key(p), Vec.filled(size, inventory.Stack.empty())) }
@@ -181,6 +185,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
 
 /// Closes what the player has open. `tell` when the client did not ask for it.
 pub fn close_window(mut c: Conn, mut w: World, tell: bool) {
+    if c.merchant >= 0 { w.farewell(mut c) }
     let window = c.bag.window
     let parts = c.bag.parts.clone()
     c.bag.close(w.items)
@@ -208,6 +213,11 @@ fn check_window(mut c: Conn, mut w: World) {
     if shown == inventory.Kind.Anvil { gone = w.opens(at) != .Anvil }
     if shown == inventory.Kind.Grindstone { gone = w.opens(at) != .Grindstone }
     for p in c.bag.parts { gone = gone || !w.boxes.items.contains(box_key(p)) }
+    if shown == inventory.Kind.Lectern { gone = w.opens(at) != .Lectern || w.book_at(at).is_empty() }
+    if shown == inventory.Kind.Merchant {
+        if !w.serving(c) { close_window(mut c, mut w, true) }
+        return
+    }
     if gone || (at.1 != CART_ROW && dx * dx + dy * dy + dz * dz > WINDOW_REACH * WINDOW_REACH) { close_window(mut c, mut w, true) }
 }
 
@@ -227,6 +237,10 @@ fn container_signal(level: Seen, at: (i32, i32, i32)) -> u8 {
     let .Some(state) = level.light.block(at.0, at.1, at.2) else { return 0 }
     let kind = level.opens[level.data.states[state.to_u64()].block.to_u64()]
     if kind.size() == 0 { return 0 }
+    if kind == .Lectern {
+        let .Some(stacks) = level.boxes.items.get_view(box_key(at)) else { return 0 }
+        return if stacks[0].is_empty() { 0 } else { lectern_signal(stacks[0].dup(), level.boxes.off.lookup(box_key(at)) ?? 0) }
+    }
     let parts: Vec<(i32, i32, i32)> = if kind == .Chest { chest_parts(level.light, level.data, at) } else { [at] }
     // a crafter counts its filled and switched off slots
     if kind == .Crafter {

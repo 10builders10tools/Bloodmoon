@@ -136,6 +136,8 @@ pub struct Conn {
     bag: Bag,
     /// The block whose window is open.
     window_at: (i32, i32, i32),
+    /// The villager of the open window, -1 without one.
+    merchant: i64,
     center: Option<(i64, i64)>,
     chunks: Vec<(i64, i64)>,
     /// The server's public key, when players are checked against Mojang.
@@ -196,7 +198,7 @@ pub fn Conn.new(now: u64) -> Conn {
         acknowledged: -1,
         answered: -1,
         bag: Bag.new(),
-        window_at: (0, 0, 0),
+        window_at: (0, 0, 0), merchant: -1,
         center: .None,
         chunks: [],
         online: .None,

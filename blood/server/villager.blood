@@ -1,0 +1,161 @@
+/// Villagers and zombie villagers: what they are, what others see of them and what is saved.
+namespace server
+
+/// Vanilla's `villager_type` and `villager_profession`, by their network ids.
+pub const FOLK_TYPES: [str; 7] = ["desert", "jungle", "plains", "savanna", "snow", "swamp", "taiga"]
+pub const PROFESSIONS: [str; 15] = [
+    "none", "armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason",
+    "nitwit", "shepherd", "toolsmith", "weaponsmith",
+]
+const JOB_NONE: u8 = 0
+const JOB_CLERIC: u8 = 4
+const JOB_NITWIT: u8 = 11
+const PLAINS_TYPE: u8 = 2
+const MOST_LEVEL: i32 = 5
+
+const DATA_VILLAGER: u8 = 19
+const DATA_ZOMBIE_VILLAGER: u8 = 21
+const DATA_CONVERTING: u8 = 20
+const TYPE_VILLAGER_DATA: u64 = 18
+
+/// What only villagers and zombie villagers have.
+pub struct Folk {
+    /// Of `FOLK_TYPES` and `PROFESSIONS`.
+    home: u8 = 2,
+    job: u8 = 0,
+    level: u8 = 1,
+    xp: i32 = 0,
+    /// Came with a village, so it does not despawn.
+    persistent: bool = false,
+    offers: Vec<Offer> = [],
+    gossip: Vec<Gossip> = [],
+    /// The player trading with it, by entity id.
+    customer: i64 = -1,
+    /// The job block it holds.
+    site: Option<(i32, i32, i32)> = .None,
+    /// Its bed by the head, and the bell it gathers at.
+    bed: Option<(i32, i32, i32)> = .None,
+    bell: Option<(i32, i32, i32)> = .None,
+    /// Where it wants to be, and how fast.
+    dest: Option<(i32, i32, i32)> = .None,
+    pace: f64 = 1.0,
+    door: Option<(i32, i32, i32)> = .None,
+    asleep: bool = false,
+    /// Its health when it lay down, so a hit wakes it.
+    health: f32 = 0.0,
+    alarm: i32 = 0,
+    /// Before it looks around again, or before a zombie hits again.
+    wait: i32 = 0,
+    food: i32 = 0,
+    /// Ticks left of a cure, and who gave it.
+    converting: i32 = 0,
+    curer: [u8; 16] = [0; 16],
+    restocks: u8 = 0,
+    last_restock: u64 = 0,
+    /// The day its restocks and gossip were last counted.
+    day: u64 = 0,
+}
+
+pub fn Kind.folk(k: Kind) -> bool { k == .Villager || k == .ZombieVillager }
+
+/// Vanilla's `VillagerType.byBiome`.
+pub fn folk_type(biome: str) -> u8 {
+    if biome == "desert" || biome == "badlands" || biome == "eroded_badlands" || biome == "wooded_badlands" { 0 }
+    else if biome == "bamboo_jungle" || biome == "jungle" || biome == "sparse_jungle" { 1 }
+    else if biome == "savanna" || biome == "savanna_plateau" || biome == "windswept_savanna" { 3 }
+    else if biome.starts_with("snowy_") || biome.starts_with("frozen_") || biome == "deep_frozen_ocean" || biome == "ice_spikes" || biome == "ice_caves"
+        || biome == "grove" || biome == "jagged_peaks" { 4 }
+    else if biome == "swamp" || biome == "mangrove_swamp" { 5 }
+    else if biome == "taiga" || biome.starts_with("old_growth_") && biome.ends_with("_taiga") || biome == "windswept_hills"
+        || biome == "windswept_gravelly_hills" || biome == "windswept_forest" { 6 }
+    else { PLAINS_TYPE }
+}
+
+/// The entity a villager's mark in a new chunk starts as.
+pub fn resident_tag(one: worldgen.Write) -> Option<marrow.Tag> {
+    let holds = one.holds
+    let zombie = holds == worldgen.HOLDS_ZOMBIE_VILLAGER || holds == worldgen.HOLDS_ZOMBIE_NITWIT || holds == worldgen.HOLDS_ZOMBIE_CLERIC
+    if !zombie && holds != worldgen.HOLDS_VILLAGER && holds != worldgen.HOLDS_VILLAGER_BABY && holds != worldgen.HOLDS_NITWIT && holds != worldgen.HOLDS_CLERIC { return .None }
+    let job = if holds == worldgen.HOLDS_NITWIT || holds == worldgen.HOLDS_ZOMBIE_NITWIT { JOB_NITWIT }
+        else if holds == worldgen.HOLDS_CLERIC || holds == worldgen.HOLDS_ZOMBIE_CLERIC { JOB_CLERIC } else { JOB_NONE }
+    let place: Vec<marrow.Tag> = [.Double(one.x.to_f64() + 0.5), .Double(one.y.to_f64()), .Double(one.z.to_f64() + 0.5)]
+    let data: Vec<marrow.Field> = [field("profession", .Str("$NAMESPACE${PROFESSIONS[job.to_u64()]}"))]
+    let fields: Vec<marrow.Field> = [
+        field("id", .Str(if zombie { "minecraft:zombie_villager" } else { "minecraft:villager" })), field("Pos", .List(place)),
+        field("VillagerData", .Compound(data)), field("PersistenceRequired", .Byte(1)), field(RESIDENT, .Byte(1)),
+    ]
+    if holds == worldgen.HOLDS_VILLAGER_BABY { fields.push(field("Age", .Int(BABY_AGE))) }
+    .Some(.Compound(fields))
+}
+
+const RESIDENT: str = "bloodmoon:resident"
+
+/// Brings in a resident of a chunk fresh from the generator. Its chunk is saved from now on, so
+/// it is not made again, and a crash before that save leaves nothing of either behind. `false`
+/// for any other block entity.
+fn World.fill_resident(mut w: World, at: (i64, i64), fields: Vec<marrow.Field>) -> bool {
+    if marrow.find_field(fields, RESIDENT) is .None { return false }
+    w.fill_mob(at, fields)
+    w.touch(at)
+    true
+}
+
+fn World.load_folk(w: World, mut m: Mob, fields: Vec<marrow.Field>) {
+    // Where it was born, unless it says.
+    let (x, y, z) = (m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32())
+    if w.biome_at(x, y, z) is .Some(biome) && w.spawns.get_view(biome) is .Some(spawns) { m.folk.home = spawns.folk }
+    if marrow.find_field(fields, "VillagerData") is .Some(i) && fields[i].tag is .Compound(data) {
+        let kind = without_namespace(text_field(data, "type"))
+        for k in 0..FOLK_TYPES.len() { if FOLK_TYPES[k] == kind { m.folk.home = k.to_i64().to_u64().to_u8() } }
+        let job = without_namespace(text_field(data, "profession"))
+        for k in 0..PROFESSIONS.len() { if PROFESSIONS[k] == job { m.folk.job = k.to_i64().to_u64().to_u8() } }
+        m.folk.level = std.num.clamp(marrow.int_field(data, "level") ?? 1, 1, MOST_LEVEL).to_i64().to_u64().to_u8()
+    }
+    m.folk.xp = std.num.max(marrow.int_field(fields, "Xp") ?? 0, 0)
+    w.load_trade(mut m, fields)
+    m.folk.food = std.num.max(marrow.int_field(fields, "FoodLevel") ?? 0, 0)
+    m.folk.converting = std.num.max(marrow.int_field(fields, "ConversionTime") ?? 0, 0)
+    for f in fields { if f.name == "bloodmoon:curer" && f.tag is .ByteArray(bytes) && bytes.len() == 16 { for k in 0..16u64 { m.folk.curer[k] = bytes[k] } } }
+    for f in fields {
+        if f.name == "PersistenceRequired" && f.tag is .Byte(n) { m.folk.persistent = n != 0 }
+        // A baby zombie villager does not grow up.
+        if m.kind == .ZombieVillager && f.name == "IsBaby" && f.tag is .Byte(n) && n != 0 { m.age = BABY_AGE }
+    }
+}
+
+fn Mob.save_folk(m: Mob, mut fields: Vec<marrow.Field>) {
+    let data: Vec<marrow.Field> = [
+        field("type", .Str("$NAMESPACE${FOLK_TYPES[m.folk.home.to_u64()]}")), field("profession", .Str("$NAMESPACE${PROFESSIONS[m.folk.job.to_u64()]}")),
+        field("level", .Int(m.folk.level.to_u32().to_i32())),
+    ]
+    fields.push(field("VillagerData", .Compound(data)))
+    fields.push(field("Xp", .Int(m.folk.xp)))
+    fields.push(field("PersistenceRequired", .Byte(if m.folk.persistent { 1 } else { 0 })))
+    if m.kind == .ZombieVillager {
+        fields.push(field("IsBaby", .Byte(if m.age < 0 { 1 } else { 0 })))
+        fields.push(field("ConversionTime", .Int(if m.folk.converting > 0 { m.folk.converting } else { -1 })))
+        let curer: Vec<u8> = []
+        for i in 0..16u64 { curer.push(m.folk.curer[i]) }
+        fields.push(field("bloodmoon:curer", .ByteArray(move curer)))
+    }
+    fields.push(field("FoodLevel", .Int(m.folk.food)))
+}
+
+/// The clothes.
+fn Mob.folk_data(m: Mob, mut body: std.bytes.Bytes) {
+    body.push_byte(if m.kind == .Villager { DATA_VILLAGER } else { DATA_ZOMBIE_VILLAGER })
+    put_varint(mut body, TYPE_VILLAGER_DATA)
+    vascular.put_var(mut body, m.folk.home.to_u32().to_i32())
+    vascular.put_var(mut body, m.folk.job.to_u32().to_i32())
+    vascular.put_var(mut body, m.folk.level.to_u32().to_i32())
+    if m.kind == .ZombieVillager {
+        body.push_byte(DATA_CONVERTING)
+        put_varint(mut body, TYPE_BOOLEAN)
+        body.push_byte(if m.folk.converting > 0 { 1 } else { 0 })
+    } else {
+        body.push_byte(DATA_POSE)
+        put_varint(mut body, TYPE_POSE)
+        put_varint(mut body, if m.folk.asleep { POSE_SLEEPING } else { POSE_STANDING })
+        put_sleeping_place(mut body, if m.folk.asleep { m.folk.bed } else { .None })
+    }
+}

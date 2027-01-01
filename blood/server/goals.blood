@@ -14,7 +14,7 @@ const HEAD_MOST: f32 = 75.0
 const STUCK_EVERY: i32 = 100
 
 @derive(Copy, Eq)
-pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Leap, Swell, Stroll, LookAtPlayer, LookAround, Breed, FollowParent, EatGrass, Freeze, Lob, Avoid, Raid, Sit, Follow }
+pub enum Goal { Float, Panic, Attack, Tempt, FleeSun, Bow, Leap, Swell, Stroll, LookAtPlayer, LookAround, Breed, FollowParent, EatGrass, Freeze, Lob, Avoid, Raid, Sit, Follow, Routine }
 
 @derive(Copy)
 struct Rule {
@@ -178,9 +178,16 @@ pub fn Brain.new(kind: Kind) -> Brain {
             Rule { priority: 7, flags: MOVE_FLAG | LOOK_FLAG, goal: .Breed }, Rule { priority: 8, flags: MOVE_FLAG, goal: .Stroll },
             Rule { priority: 10, flags: LOOK_FLAG, goal: .LookAtPlayer }, Rule { priority: 10, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
         ]
-    } else if kind == .Zombie {
+    } else if kind == .Villager {
         [
-            Rule { priority: 3, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 7, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 8, flags: LOOK_FLAG, goal: .LookAtPlayer },
+            Rule { priority: 0, flags: JUMP_FLAG, goal: .Float }, Rule { priority: 1, flags: MOVE_FLAG, goal: .Panic },
+            Rule { priority: 2, flags: MOVE_FLAG, goal: .Routine }, Rule { priority: 6, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 7, flags: LOOK_FLAG, goal: .LookAtPlayer },
+            Rule { priority: 8, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
+        ]
+    } else if kind == .Zombie || kind == .ZombieVillager {
+        [
+            Rule { priority: 3, flags: MOVE_FLAG | LOOK_FLAG, goal: .Attack }, Rule { priority: 6, flags: MOVE_FLAG, goal: .Routine },
+            Rule { priority: 7, flags: MOVE_FLAG, goal: .Stroll }, Rule { priority: 8, flags: LOOK_FLAG, goal: .LookAtPlayer },
             Rule { priority: 8, flags: MOVE_FLAG | LOOK_FLAG, goal: .LookAround },
         ]
     } else if kind == .Skeleton {
@@ -250,7 +257,7 @@ fn Brain.look_at(mut b: Brain, x: f64, y: f64, z: f64) {
     b.look_ticks = LOOK_TICKS
 }
 
-fn follow_range(kind: Kind) -> f32 { if kind == .Zombie { 35.0 } else if kind == .Enderman { 64.0 } else { 16.0 } }
+fn follow_range(kind: Kind) -> f32 { if kind == .Villager { 48.0 } else if kind == .Zombie || kind == .ZombieVillager { 35.0 } else if kind == .Enderman { 64.0 } else { 16.0 } }
 
 fn range_of(kind: Kind) -> f64 { if kind == .Rabbit { 10.0 } else if kind == .Wolf { 8.0 } else if kind.monster() { 8.0 } else { 6.0 } }
 
@@ -343,7 +350,7 @@ const SEEN_MEMORY: i32 = 30
 const HURT_MEMORY: i32 = 150
 
 /// How fast each animal flees and follows food, and how near it comes.
-fn panic_pace(kind: Kind) -> f64 { if kind == .Rabbit { 2.2 } else if kind == .Wolf { 1.5 } else if kind == .Cow { 2.0 } else if kind == .Chicken { 1.4 } else { 1.25 } }
+fn panic_pace(kind: Kind) -> f64 { if kind == .Rabbit { 2.2 } else if kind == .Wolf { 1.5 } else if kind == .Cow { 2.0 } else if kind == .Chicken { 1.4 } else if kind == .Villager { 0.75 } else { 1.25 } }
 
 fn tempt_pace(kind: Kind) -> f64 { if kind == .Pig { 1.2 } else if kind == .Cow { 1.25 } else if kind == .Sheep { 1.1 } else { 1.0 } }
 
@@ -374,7 +381,7 @@ fn World.bitten(mut w: World, mob: i64, victim: i64) {
 }
 
 fn tempt_bit(kind: Kind) -> u8 {
-    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0, .Squid => 0, .Cod => 0, .Salmon => 0, .Rabbit => 16, .Wolf => 0, .CaveSpider => 0 }
+    match kind { .Pig => 1, .Cow => 2, .Sheep => 4, .Chicken => 8, .Zombie => 0, .Skeleton => 0, .Spider => 0, .Creeper => 0, .Enderman => 0, .Slime => 0, .Witch => 0, .Squid => 0, .Cod => 0, .Salmon => 0, .Rabbit => 16, .Wolf => 0, .CaveSpider => 0, .Villager => 0, .ZombieVillager => 0 }
 }
 
 /// The nearest player in range holding what draws this mob.
@@ -416,6 +423,15 @@ fn quarry(m: Mob, players: Vec<Prey>) -> Option<Prey> {
 fn World.sees_player(w: World, m: Mob, p: Prey) -> bool { w.sees((m.x, m.y + m.eyes, m.z), (p.x, p.eye, p.z)) }
 
 /// Vanilla's target goals: whoever struck it, else the nearest player it sees.
+/// Within this of where it wants to be, a villager or zombie has arrived.
+const ARRIVED: f64 = 1.8
+
+fn far_from_dest(m: Mob) -> bool { if m.folk.dest is .Some(at) { apart_from(m, at) > ARRIVED } else { false } }
+
+fn World.go_there(w: World, mut m: Mob) {
+    if m.folk.dest is .Some(at) { let _ = w.walk_to(mut m, at, m.folk.pace) }
+}
+
 fn World.choose_target(mut w: World, mut m: Mob, players: Vec<Prey>) {
     if m.brain.target >= 0 {
         if quarry(m, players) is .Some(p) && distance_to(m, p.x, p.y, p.z) <= follow_range(m.kind).to_f64() {
@@ -572,7 +588,7 @@ fn give_up(mut m: Mob, goal: Goal) {
         m.brain.throw_wait = -1
         m.brain.stop()
     }
-    if goal == .Stroll || goal == .Attack || goal == .Panic || goal == .Tempt || goal == .FleeSun || goal == .Bow || goal == .Breed || goal == .Avoid || goal == .Raid || goal == .Follow { m.brain.stop() }
+    if goal == .Stroll || goal == .Attack || goal == .Panic || goal == .Tempt || goal == .FleeSun || goal == .Bow || goal == .Breed || goal == .Avoid || goal == .Raid || goal == .Follow || goal == .Routine { m.brain.stop() }
     // vanilla lets a spider circle where its prey was
     if goal == .Attack { m.brain.climb_to = .None }
     if goal == .Breed { m.brain.court = 0 }
@@ -664,6 +680,7 @@ fn World.can_start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) -> 
         .Raid => w.want_carrots(mut m),
         .Sit => m.sitting && m.ground && !w.swimming(m),
         .Follow => trails(m, players, FOLLOW_FROM),
+        .Routine => far_from_dest(m),
     }
 }
 
@@ -681,6 +698,7 @@ fn World.start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
         .Raid => {}
         .Sit => m.brain.stop(),
         .Follow => m.brain.path_wait = 0,
+        .Routine => w.go_there(mut m),
         .Attack => {
             m.brain.path_wait = 0
             m.brain.hit_wait = 0
@@ -715,7 +733,7 @@ fn World.start(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
         .Stroll => {
             let to = m.brain.goal
             m.brain.path.clear()
-            let _ = w.walk_to(mut m, to, if m.kind.spider() { 0.8 } else if m.kind == .Rabbit { 0.6 } else { 1.0 })
+            let _ = w.walk_to(mut m, to, if m.kind.spider() { 0.8 } else if m.kind == .Rabbit { 0.6 } else if m.kind == .Villager { 0.5 } else { 1.0 })
         }
         .LookAtPlayer => m.brain.look_time = (40 + w.herd.below(40).to_i64().to_i32() + 1) / 2,
         .LookAround => {
@@ -753,6 +771,7 @@ fn keeps_on(m: Mob, goal: Goal, players: Vec<Prey>, swimming: bool) -> bool {
         .Raid => false,
         .Sit => m.sitting,
         .Follow => trails(m, players, FOLLOW_TO) && (m.brain.walking() || trails(m, players, TELEPORT_FROM)),
+        .Routine => far_from_dest(m),
     }
 }
 
@@ -766,6 +785,7 @@ fn World.pursue(mut w: World, mut m: Mob, goal: Goal, players: Vec<Prey>) {
         .Raid => w.raid(mut m),
         .Sit => {}
         .Follow => w.heel(mut m, players),
+        .Routine => if !m.brain.walking() || m.brain.ticks % 20 == 0 { w.go_there(mut m) },
         .Attack => w.attack_tick(mut m, players),
         .Panic => {}
         .Tempt => {

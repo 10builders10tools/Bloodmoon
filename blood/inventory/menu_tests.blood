@@ -194,3 +194,35 @@ test "closing returns cursor and grid and drops the overflow" {
     assert m.stacks[20].count == 64 && m.drops.len() == 2 && m.cursor.is_empty()
     assert m.drops[0].item == 3 && m.drops[1].count == 2
 }
+
+fn deals() -> Vec<Deal> { [Deal { a: Stack.of(1, 10), b: Stack.empty(), out: Stack.of(2, 3), left: 2 }] }
+
+test "a merchant's shift click stops with its stock, and its payments go back on close" {
+    let rules = test_rules()?
+    let m = Menu.merchant(deals())
+    // 25 of the payment in the hotbar, laid out by picking the deal
+    m.stacks[0] = Stack.of(1, 25)
+    m.choose(0, rules)
+    assert count(m, 0) == 25 && count(m, 2) == 3 && m.stacks[0].is_empty()
+    m.click(.QuickMove, 0, 2, rules)
+    assert m.sold.len() == 2 && count(m, 0) == 5 && m.get(2).is_empty()
+    let got = 0u64
+    let paid = 0u64
+    m.close(rules)
+    for s in m.stacks {
+        if s.item == 2 { got += s.count }
+        if s.item == 1 { paid += s.count }
+    }
+    assert got == 6 && paid == 5 && m.drops.is_empty()
+}
+
+test "a merchant's result is paid from either slot and only once per take" {
+    let rules = test_rules()?
+    let m = Menu.merchant(deals())
+    put(mut m, rules, 1, 1, 10)
+    m.refresh(rules)
+    m.click(.Pickup, 0, 2, rules)
+    assert m.cursor.count == 3 && m.get(1).is_empty() && m.get(2).is_empty() && m.sold.len() == 1
+    m.click(.Pickup, 0, 2, rules)
+    assert m.cursor.count == 3 && m.sold.len() == 1
+}

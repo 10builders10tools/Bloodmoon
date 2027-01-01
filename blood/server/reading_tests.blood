@@ -1,0 +1,35 @@
+namespace server
+
+test "a lectern's book goes on, turns, reads on a comparator, survives a save and comes back once" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let .Some(lectern) = w.state_named("lectern") else { fail Bad { why: "no lectern" } }
+        let at: (i32, i32, i32) = (1, 0, 1)
+        put(mut w, at, lectern)
+        let client = joined(w, 3, "Ann", 1)
+        client.conn.vitals.mode = .Survival
+        let book = item(w, "writable_book", 1)
+        // three pages: empty strings, none filtered
+        book.patch.push(inventory.Component { name: "minecraft:writable_book_content", removed: false, data: [3, 0, 0, 0, 0, 0, 0] })
+        client.conn.bag.menus[0].stacks[0] = book
+        assert w.use_lectern(mut client.conn, at, 0)
+        assert client.conn.bag.held(0).is_empty() && !w.book_at(at).is_empty() && property(w.data, w.block(1, 0, 1) ?? 0, "has_book") == "true"
+        assert w.use_lectern(mut client.conn, at, 0) && client.conn.bag.window != 0
+        w.turn_page(mut client.conn, 2)
+        assert w.boxes.off.lookup(box_key(at)) == .Some(1)
+        assert lectern_signal(w.book_at(at), 0) == 1 && lectern_signal(w.book_at(at), 1) == 8 && lectern_signal(w.book_at(at), 2) == 15
+        w.turn_page(mut client.conn, LECTERN_JUMP + 90)
+        assert w.boxes.off.lookup(box_key(at)) == .Some(2)
+        let .Some(tag) = w.box_tag(at, w.boxes.items.get_cloned(box_key(at)) ?? []) else { fail Bad { why: "no tag" } }
+        let _ = w.boxes.items.remove(box_key(at))
+        let _ = w.boxes.off.remove(box_key(at))
+        w.fill_boxes((0, 0), [tag])
+        assert !w.book_at(at).is_empty() && w.boxes.off.lookup(box_key(at)) == .Some(2)
+        w.turn_page(mut client.conn, LECTERN_TAKE)
+        w.turn_page(mut client.conn, LECTERN_TAKE)
+        assert w.book_at(at).is_empty() && client.conn.bag.window == 0 && property(w.data, w.block(1, 0, 1) ?? 0, "has_book") == "false"
+        let books = 0u64
+        for s in client.conn.bag.menus[0].stacks { if !s.is_empty() { books += s.count } }
+        assert books == 1 && w.ground.items.is_empty()
+    }
+}

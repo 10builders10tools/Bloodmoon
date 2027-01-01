@@ -1,0 +1,455 @@
+/// A villager's day, its beds and doors, its children, the zombies after it and the cure.
+namespace server
+
+/// How far around a villager looks for a job block, a bed and a bell.
+// shortcut: vanilla's points of interest reach 48 blocks, index them when that matters.
+const PLACE_REACH: i32 = 16
+const PLACE_HEIGHT: i32 = 4
+const PLACE_CHECK: i64 = 100
+/// The wait before looking again when the last look found nothing.
+const PLACE_WAIT: i32 = 600
+/// Vanilla's villager schedule.
+const WORK_FROM: u64 = 2000
+const MEET_FROM: u64 = 9000
+const MEET_TO: u64 = 11000
+const BED_FROM: u64 = 12000
+const FLEE_RANGE: f64 = 8.0
+const FLEE_PACE: f64 = 1.5
+const HIDE_TICKS: i32 = 300
+const BELL_HEARD: f64 = 48.0
+/// How often a zombie looks for a villager, and how far.
+const PREY_CHECK: i64 = 10
+const PREY_RANGE: f64 = 16.0
+const PREY_REACH: f64 = 1.6
+const PREY_WAIT: i32 = 20
+const FOOD_TO_BREED: i32 = 12
+const BREED_CHECK: i64 = 100
+const BREED_RANGE: f64 = 16.0
+const BREED_REACH: f64 = 2.5
+const BREED_COOLDOWN: i32 = 6000
+const ANGRY_EVENT: i8 = 13
+const CONVERT_LEAST: i32 = 3600
+const CONVERT_SPREAD: u64 = 2401
+const CURE_EVENT: i8 = 16
+const CURED_BY: u64 = 3
+const CURED_BY_LITTLE: u64 = 2
+const CURED_GOSSIP: i32 = 20
+const CURED_LITTLE_GOSSIP: i32 = 25
+
+/// The profession whose job block this is, of vanilla's `PoiTypes`.
+fn job_of(block: str) -> u8 {
+    let blocks: [str; 13] = [
+        "blast_furnace", "smoker", "cartography_table", "brewing_stand", "composter", "barrel", "fletching_table", "cauldron", "lectern",
+        "stonecutter", "loom", "smithing_table", "grindstone",
+    ]
+    let jobs: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14]
+    let name = if block.ends_with("_cauldron") { "cauldron" } else { block }
+    for i in 0..13u64 { if blocks[i] == name { return jobs[i] } }
+    JOB_NONE
+}
+
+/// Whether the land still has what a claim points at. Land that is not loaded says nothing.
+fn World.still(w: World, at: (i32, i32, i32), what: str, job: u8) -> bool {
+    if w.block(at.0, at.1, at.2) is .None { return true }
+    let name = w.name_at(at.0, at.1, at.2)
+    if what == "bed" { name.ends_with("_bed") } else if what == "bell" { name == "bell" } else { job_of(name) == job }
+}
+
+/// Drops claims on blocks that are gone and takes the nearest free ones: a job block, a bed and
+/// a bell, all in one look around.
+fn World.mind_places(mut w: World, mut m: Mob) {
+    if m.folk.wait > 0 { m.folk.wait -= 1 }
+    if m.folk.customer >= 0 || (w.pulse.time.to_i64() + m.entity) % PLACE_CHECK != 0 { return }
+    if m.folk.site is .Some(at) && !w.still(at, "job", m.folk.job) {
+        m.folk.site = .None
+        m.kept = false
+    }
+    if m.folk.bed is .Some(at) && !w.still(at, "bed", 0) {
+        m.folk.bed = .None
+        m.kept = false
+    }
+    if m.folk.bell is .Some(at) && !w.still(at, "bell", 0) { m.folk.bell = .None }
+    let works = m.age >= 0 && m.folk.job != JOB_NITWIT
+    // Someone who has traded keeps the profession and looks for another block of it.
+    let sworn = m.folk.job != JOB_NONE && (m.folk.xp > 0 || m.folk.level > 1)
+    if m.folk.site is .None && m.folk.job != JOB_NONE && m.folk.job != JOB_NITWIT && !sworn { w.employ(mut m, JOB_NONE) }
+    let seek_job = works && m.folk.site is .None
+    if m.folk.wait > 0 || (!seek_job && m.folk.bed is .Some(_) && m.folk.bell is .Some(_)) { return }
+    let sites: Vec<(i32, i32, i32)> = []
+    let beds: Vec<(i32, i32, i32)> = []
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(o) {
+            if o.folk.site is .Some(at) { sites.push(at) }
+            if o.folk.bed is .Some(at) { beds.push(at) }
+            // the bell is shared, so one who knows it tells the rest
+            if m.folk.bell is .None && o.folk.bell is .Some(at) && distance_to(o, m.x, m.y, m.z) <= BELL_HEARD { m.folk.bell = .Some(at) }
+        }
+    }
+    let (x, y, z) = (m.x.floor().to_i32(), m.y.floor().to_i32(), m.z.floor().to_i32())
+    let found = false
+    // the nearest ring first
+    for r in 0..PLACE_REACH + 1 {
+        for dx in -r..r + 1 {
+            for dz in -r..r + 1 {
+                if dx != r && dx != -r && dz != r && dz != -r { continue }
+                for dy in -PLACE_HEIGHT..PLACE_HEIGHT + 1 {
+                    let at = (x + dx, y + dy, z + dz)
+                    let .Some(state) = w.block(at.0, at.1, at.2) else { continue }
+                    if state == 0 { continue }
+                    let name = w.data.blocks[w.data.states[state.to_u64()].block.to_u64()].name.clone()
+                    if name.ends_with("_bed") {
+                        if m.folk.bed is .None && property(w.data, state, "part") == "head" && !beds.contains(at) {
+                            m.folk.bed = .Some(at)
+                            found = true
+                        }
+                    } else if name == "bell" {
+                        if m.folk.bell is .None {
+                            m.folk.bell = .Some(at)
+                            found = true
+                        }
+                    } else if works && m.folk.site is .None {
+                        let job = job_of(name)
+                        if job == JOB_NONE || (sworn && job != m.folk.job) || sites.contains(at) { continue }
+                        m.folk.site = .Some(at)
+                        found = true
+                        if job != m.folk.job { w.employ(mut m, job) }
+                    }
+                }
+            }
+        }
+    }
+    if found { m.kept = false } else { m.folk.wait = PLACE_WAIT }
+}
+
+/// A new profession, or none: what it offered goes with the old one.
+fn World.employ(mut w: World, mut m: Mob, job: u8) {
+    m.folk.job = job
+    m.folk.offers = []
+    m.news.push(m.state())
+    w.touch((chunk_of(m.x), chunk_of(m.z)))
+}
+
+fn apart_from(m: Mob, at: (i32, i32, i32)) -> f64 { distance_to(m, at.0.to_f64() + 0.5, at.1.to_f64(), at.2.to_f64() + 0.5) }
+
+/// The nearest mob of one of the two kinds within `range`, its id and place.
+fn World.nearest_mob(w: World, m: Mob, first: Kind, second: Kind, range: f64) -> Option<(i64, f64, f64, f64)> {
+    let best: Option<(i64, f64, f64, f64)> = .None
+    let near = range
+    for id in w.herd.mobs.keys_view() {
+        let .Some(o) = w.herd.mobs.get_view(id) else { continue }
+        if (o.kind != first && o.kind != second) || !o.alive() { continue }
+        let d = distance_to(m, o.x, o.y, o.z)
+        if d <= near {
+            near = d
+            best = .Some((o.entity, o.x, o.y, o.z))
+        }
+    }
+    best
+}
+
+fn feet_cell(x: f64, y: f64, z: f64) -> (i32, i32, i32) { (x.floor().to_i32(), y.floor().to_i32(), z.floor().to_i32()) }
+
+fn World.head_for(w: World, mut m: Mob, to: Option<(i32, i32, i32)>, pace: f64) {
+    m.folk.dest = to
+    m.folk.pace = pace
+}
+
+// shortcut: zombies and villagers sense each other through walls, add sight when it shows.
+/// Where a villager wants to be: away from zombies first, then in hiding after the bell, then
+/// where the time of day puts it.
+fn World.plan(mut w: World, mut m: Mob) {
+    if (w.pulse.time.to_i64() + m.entity) % PREY_CHECK != 0 { return }
+    if w.nearest_mob(m, .Zombie, .ZombieVillager, FLEE_RANGE) is .Some(z) {
+        let (dx, dz) = (m.x - z.1, m.z - z.3)
+        let d = std.num.max(std.f64.sqrt(dx * dx + dz * dz), 0.1)
+        return w.head_for(mut m, .Some(feet_cell(m.x + dx / d * FLEE_RANGE, m.y, m.z + dz / d * FLEE_RANGE)), FLEE_PACE)
+    }
+    if m.folk.alarm > 0 { return w.head_for(mut m, m.folk.bed, FLEE_PACE) }
+    let t = w.day_time() % DAY_TICKS
+    let to: Option<(i32, i32, i32)> = .None
+    if t >= BED_FROM { to = m.folk.bed }
+    else if t >= WORK_FROM && t < MEET_FROM { to = m.folk.site }
+    else if t >= MEET_FROM && t < MEET_TO { to = m.folk.bell }
+    if w.partner(m) is .Some(mate) { to = .Some(feet_cell(mate.1, mate.2, mate.3)) }
+    w.head_for(mut m, to, 1.0)
+}
+
+/// Whoever this one could have a child with.
+fn World.partner(w: World, m: Mob) -> Option<(i64, f64, f64, f64)> {
+    if m.age != 0 || m.folk.food < FOOD_TO_BREED { return .None }
+    for id in w.herd.mobs.keys_view() {
+        let .Some(o) = w.herd.mobs.get_view(id) else { continue }
+        if o.kind == .Villager && o.entity != m.entity && o.alive() && o.age == 0 && o.folk.food >= FOOD_TO_BREED && !o.folk.asleep
+            && distance_to(m, o.x, o.y, o.z) <= BREED_RANGE { return .Some((o.entity, o.x, o.y, o.z)) }
+    }
+    .None
+}
+
+// ---- sleep
+
+fn World.bed_side(mut w: World, mut m: Mob, on: bool) {
+    let .Some(at) = m.folk.bed else { return }
+    if w.bed_at(at) is .Some(bed) { w.set_occupied(bed, on) }
+}
+
+fn World.wake_folk(mut w: World, mut m: Mob) {
+    m.folk.asleep = false
+    w.bed_side(mut m, false)
+    m.y += 0.3
+    m.kept = false
+}
+
+/// Whether a villager is asleep in the bed with this head.
+fn World.slept_in(w: World, head: (i32, i32, i32)) -> bool {
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(m) && m.folk.asleep && m.folk.bed == .Some(head) { return true }
+    }
+    false
+}
+
+/// Lies down or gets up. `true` while asleep, and then nothing else moves it.
+fn World.rest(mut w: World, mut m: Mob) -> bool {
+    let night = w.day_time() % DAY_TICKS >= BED_FROM
+    if m.folk.asleep {
+        let there = if m.folk.bed is .Some(at) { w.still(at, "bed", 0) && apart_from(m, at) < 1.5 } else { false }
+        if night && there && m.health >= m.folk.health { return true }
+        w.wake_folk(mut m)
+        return false
+    }
+    let .Some(at) = m.folk.bed else { return false }
+    if !night || apart_from(m, at) > 2.2 || w.sleepers.contains(box_key(at)) || w.nearest_mob(m, .Zombie, .ZombieVillager, FLEE_RANGE) is .Some(_) { return false }
+    if w.bed_at(at) is .None { return false }
+    m.folk.asleep = true
+    m.folk.health = m.health
+    m.brain.stop()
+    m.x = at.0.to_f64() + 0.5
+    m.y = at.1.to_f64() + 0.6875
+    m.z = at.2.to_f64() + 0.5
+    m.vx = 0.0
+    m.vy = 0.0
+    m.vz = 0.0
+    m.kept = false
+    w.bed_side(mut m, true)
+    true
+}
+
+// ---- doors
+
+fn World.use_door(mut w: World, at: (i32, i32, i32), open: bool) {
+    let name = w.name_at(at.0, at.1, at.2)
+    if !name.ends_with("_door") || name == "iron_door" { return }
+    let state = w.block(at.0, at.1, at.2) ?? 0
+    if (property(w.data, state, "open") == "true") == open { return }
+    let _ = w.pulse.use_block(Seen { light: w.light, boxes: w.boxes, items: w.items, opens: w.opens, data: w.data }, placing.Pos { x: at.0, y: at.1, z: at.2 }, 0.0)
+    w.settle()
+}
+
+/// Opens the wooden door on the way and shuts it again behind.
+fn World.mind_door(mut w: World, mut m: Mob) {
+    if m.folk.door is .Some(at) {
+        if apart_from(m, at) > 1.8 {
+            w.use_door(at, false)
+            m.folk.door = .None
+        }
+        return
+    }
+    if !m.brain.walking() { return }
+    let next = m.brain.path[m.brain.next]
+    let name = w.name_at(next.0, next.1, next.2)
+    if name.ends_with("_door") && name != "iron_door" && apart_from(m, next) < 1.8 && property(w.data, w.block(next.0, next.1, next.2) ?? 0, "open") != "true" {
+        w.use_door(next, true)
+        m.folk.door = .Some(next)
+    }
+}
+
+// ---- food and children
+
+fn food_points(name: str) -> i32 { if name == "bread" { 4 } else if name == "carrot" || name == "potato" || name == "beetroot" { 1 } else { 0 } }
+
+/// Picks up food from the ground, as much as it takes to be willing.
+// shortcut: eaten at once, villagers carry no inventory and share none.
+fn World.forage(mut w: World, mut m: Mob) {
+    if m.folk.food >= FOOD_TO_BREED || m.age < 0 || (w.pulse.time.to_i64() + m.entity) % PREY_CHECK != 0 { return }
+    for i in 0..w.ground.items.len() {
+        let one = w.ground.items[i]
+        if one.delay > 0 || distance_to(m, one.x, one.y, one.z) > 1.5 || one.stack.is_empty() { continue }
+        let points = food_points(w.item_name(one.stack.item))
+        if points == 0 { continue }
+        let rest = one.stack.dup()
+        let wanted = ((FOOD_TO_BREED - m.folk.food + points - 1) / points).to_i64().to_u64()
+        let part = rest.split(wanted)
+        m.folk.food += points * part.count.to_i64().to_i32()
+        let gone = rest.is_empty()
+        w.ground.items[i].stack = rest.dup()
+        w.ground.items[i].kept = false
+        if gone {
+            let body = std.bytes.Bytes.new()
+            let took = vascular.TakeItem { collected: w.ground.items[i].entity.to_i32(), collector: m.entity.to_i32(), count: part.count.to_i32() }
+            took.encode_out_play_take_item_entity(mut body)
+            w.ground.taken.push((w.ground.items[i].entity, move body))
+        } else {
+            let content = w.ground.items[i].content(w.items)
+            w.ground.items[i].news.push(move content)
+        }
+        w.touch((chunk_of(m.x), chunk_of(m.z)))
+        if gone { w.sweep() }
+        return
+    }
+}
+
+/// A free bed near the villager, for a child.
+fn World.spare_bed(w: World, m: Mob) -> Option<(i32, i32, i32)> {
+    let taken: Vec<(i32, i32, i32)> = []
+    for id in w.herd.mobs.keys_view() {
+        if w.herd.mobs.get_view(id) is .Some(o) && o.folk.bed is .Some(at) { taken.push(at) }
+    }
+    if m.folk.bed is .Some(at) { taken.push(at) }
+    let (x, y, z) = feet_cell(m.x, m.y, m.z)
+    for dx in -PLACE_REACH..PLACE_REACH + 1 {
+        for dz in -PLACE_REACH..PLACE_REACH + 1 {
+            for dy in -PLACE_HEIGHT..PLACE_HEIGHT + 1 {
+                let at = (x + dx, y + dy, z + dz)
+                let .Some(state) = w.block(at.0, at.1, at.2) else { continue }
+                if state != 0 && w.name_at(at.0, at.1, at.2).ends_with("_bed") && property(w.data, state, "part") == "head" && !taken.contains(at) { return .Some(at) }
+            }
+        }
+    }
+    .None
+}
+
+/// Two willing villagers side by side have a child, if there is a bed for it.
+fn World.breed_folk(mut w: World, mut m: Mob) {
+    if (w.pulse.time.to_i64() + m.entity) % BREED_CHECK != 0 { return }
+    let .Some(mate) = w.partner(m) else { return }
+    if distance_to(m, mate.1, mate.2, mate.3) > BREED_REACH { return }
+    let .Some(bed) = w.spare_bed(m) else {
+        m.news.push(entity_event(m.entity, ANGRY_EVENT))
+        return
+    }
+    let .Some(other) = w.herd.mobs.remove(mate.0) else { return }
+    let roll = w.herd.below(4)
+    let home = if roll == 2 { m.folk.home } else { other.folk.home }
+    m.folk.food -= FOOD_TO_BREED
+    other.folk.food -= FOOD_TO_BREED
+    m.age = BREED_COOLDOWN
+    other.age = BREED_COOLDOWN
+    m.news.push(entity_event(m.entity, HEARTS_EVENT))
+    other.news.push(entity_event(other.entity, HEARTS_EVENT))
+    w.touch((chunk_of(other.x), chunk_of(other.z)))
+    w.herd.mobs.insert(mate.0, move other)
+    if w.spawn_mob(.Villager, m.x, m.y, m.z) is .Some(id) && w.herd.mobs.remove(id) is .Some(child) {
+        // half the children are of where they are born, the rest take after a parent
+        if roll >= 2 {
+            child.folk.home = home
+        } else if w.biome_at(feet_cell(m.x, m.y, m.z).0, feet_cell(m.x, m.y, m.z).1, feet_cell(m.x, m.y, m.z).2) is .Some(biome) && w.spawns.get_view(biome) is .Some(spawns) {
+            child.folk.home = spawns.folk
+        }
+        child.age = BABY_AGE
+        child.folk.bed = .Some(bed)
+        w.fit(mut child)
+        w.herd.mobs.insert(id, move child)
+    }
+    w.touch((chunk_of(m.x), chunk_of(m.z)))
+}
+
+// ---- zombies and the cure
+
+/// A villager becomes a zombie villager or back, keeping what it is and knows. It takes a new
+/// entity id, so clients see the old one go and the new one come.
+fn World.turn_folk(mut w: World, mut m: Mob, into: Kind) {
+    let .Some(type_id) = w.entity_type(into.name()) else { return }
+    m.entity = w.ground.next
+    w.ground.next += 1
+    m.kind = into
+    m.type_id = type_id
+    m.health = into.health()
+    m.fire = 0
+    m.effects = []
+    m.brain = Brain.new(into)
+    m.folk.persistent = true
+    m.folk.asleep = false
+    m.folk.converting = 0
+    m.folk.customer = -1
+    m.folk.site = .None
+    m.folk.bed = .None
+    m.folk.dest = .None
+    m.shown = 0
+    m.kept = false
+    w.fit(mut m)
+    w.touch((chunk_of(m.x), chunk_of(m.z)))
+}
+
+/// Zombies go for a villager when no player has their eye, and one they kill may rise again.
+fn World.hunt_folk(mut w: World, mut m: Mob) {
+    if m.folk.wait > 0 { m.folk.wait -= 1 }
+    if (w.pulse.time.to_i64() + m.entity) % PREY_CHECK != 0 { return }
+    let found: Option<(i64, f64, f64, f64)> = if m.brain.target >= 0 { .None } else { w.nearest_mob(m, .Villager, .Villager, PREY_RANGE) }
+    let .Some(prey) = found else { return w.head_for(mut m, .None, 1.0) }
+    w.head_for(mut m, .Some(feet_cell(prey.1, prey.2, prey.3)), 1.0)
+    if m.folk.wait > 0 || distance_to(m, prey.1, prey.2, prey.3) > PREY_REACH { return }
+    let .Some(victim) = w.herd.mobs.remove(prey.0) else { return }
+    m.folk.wait = PREY_WAIT
+    if victim.hurt_by(mut w, .Mob, m.attack(), .Some(Killer { entity: m.entity, name: "entity.minecraft.zombie", looting: 0, smelts: false })) && !victim.alive() {
+        if victim.folk.asleep { w.wake_folk(mut victim) }
+        // vanilla's normal difficulty turns every other one
+        if w.herd.below(2) == 0 { w.turn_folk(mut victim, .ZombieVillager) }
+    }
+    w.touch((chunk_of(victim.x), chunk_of(victim.z)))
+    w.herd.mobs.insert(victim.entity, move victim)
+}
+
+/// A golden apple for a weakened zombie villager starts the cure.
+fn World.cure(mut w: World, mut c: Conn, mut m: Mob, hand: i32) -> bool {
+    if m.folk.converting > 0 || level_in(m.effects, WEAKNESS) == 0 || w.item_name(c.bag.held(hand).item) != "golden_apple" { return false }
+    use_up(mut c, mut w, hand)
+    m.folk.converting = CONVERT_LEAST + w.herd.below(CONVERT_SPREAD).to_i64().to_i32()
+    m.folk.curer = c.uuid
+    m.effects = []
+    m.news.push(entity_event(m.entity, CURE_EVENT))
+    m.news.push(m.state())
+    w.sound("entity.zombie_villager.cure", m.x, m.y, m.z)
+    w.touch((chunk_of(m.x), chunk_of(m.z)))
+    true
+}
+
+// shortcut: iron bars and beds around do not speed the cure up.
+fn World.tick_cure(mut w: World, mut m: Mob) {
+    if m.folk.converting <= 0 { return }
+    m.folk.converting -= 1
+    if m.folk.converting % 100 == 0 { m.kept = false }
+    if m.folk.converting > 0 { return }
+    let curer = m.folk.curer
+    w.turn_folk(mut m, .Villager)
+    m.remember(curer, CURED_BY, CURED_GOSSIP)
+    m.remember(curer, CURED_BY_LITTLE, CURED_LITTLE_GOSSIP)
+    m.give(effect(NAUSEA, 0, 200))
+}
+
+/// Villagers who hear a bell run for their beds.
+fn World.alarm(mut w: World, at: (i32, i32, i32)) {
+    let ids: Vec<i64> = []
+    for id in w.herd.mobs.keys_view() { ids.push(id) }
+    for id in ids {
+        let .Some(m) = w.herd.mobs.remove(id) else { continue }
+        if m.kind == .Villager && apart_from(m, at) <= BELL_HEARD { m.folk.alarm = HIDE_TICKS }
+        w.herd.mobs.insert(id, move m)
+    }
+}
+
+/// A villager's tick before it moves. `false` while it sleeps.
+fn World.tick_villager(mut w: World, mut m: Mob) -> bool {
+    if m.folk.alarm > 0 { m.folk.alarm -= 1 }
+    w.mind_places(mut m)
+    w.restock(mut m)
+    if w.rest(mut m) { return false }
+    if m.folk.customer >= 0 {
+        m.brain.stop()
+        m.folk.dest = .None
+        return true
+    }
+    w.forage(mut m)
+    w.breed_folk(mut m)
+    w.plan(mut m)
+    w.mind_door(mut m)
+    true
+}

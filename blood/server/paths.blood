@@ -34,6 +34,8 @@ const FUDGE: f32 = 1.5
 /// What a kind of mob thinks of a path type: below zero it will not go there.
 pub fn malus(kind: Kind, path: u8) -> f32 {
     let animal = !kind.monster()
+    // villagers open wooden doors
+    if path == DOOR_CLOSED && kind == .Villager { return 0.0 }
     match path {
         0 | 4 | 6 | 7 | 14 | 16 | 17 => -1.0,
         8 => if kind == .Chicken { 0.0 } else if kind == .Enderman { -1.0 } else { 8.0 },
@@ -83,6 +85,7 @@ pub fn path_types(data: bloodmoon_data.Data) -> Vec<u8> {
             }
             out[i] =
                 if name.ends_with("campfire") && property(data, state, "lit") == "true" { FIRE_PATH }
+                else if name == "iron_door" && property(data, state, "open") != "true" { BLOCKED }
                 else if name.ends_with("_door") { if property(data, state, "open") == "true" { DOOR_OPEN } else { DOOR_CLOSED } }
                 else if name.ends_with("fence_gate") && property(data, state, "open") != "true" { FENCE }
                 else if solid { BLOCKED }

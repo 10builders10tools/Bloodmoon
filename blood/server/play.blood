@@ -42,6 +42,8 @@ pub enum Action {
     Command { text: str },
     Survival { ask: Request },
     Interact { entity: i32, hand: i32 },
+    /// A trade picked in a villager's list.
+    Trade { deal: i32 },
     Button { window: i32, button: i32 },
     Rename { name: str },
 }
@@ -65,6 +67,8 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             Action.Button { window: p.window, button: p.button }
         } else if id == vascular.ID_IN_PLAY_RENAME_ITEM {
             Action.Rename { name: vascular.get_str(mut r, 32767)? }
+        } else if id == vascular.ID_IN_PLAY_SELECT_TRADE {
+            Action.Trade { deal: vascular.get_var(mut r)? }
         } else if id == vascular.ID_IN_PLAY_INTERACT {
             let p = vascular.Interact.get(mut r)?
             Action.Interact { entity: p.entity_id, hand: p.hand }
@@ -215,7 +219,7 @@ fn place(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), face: i
     let item = c.bag.held(hand).item
     // Sneaking with something in a hand places it instead of using the block.
     let busy = c.pose.sneaking && !(c.bag.held(0).is_empty() && c.bag.held(1).is_empty())
-    if !busy && (use_bed(mut c, mut w, clicked) || use_anchor(mut c, mut w, hand, clicked) || open_block(mut c, mut w, clicked) || use_block(c, mut w, clicked)) {
+    if !busy && (use_bed(mut c, mut w, clicked) || use_anchor(mut c, mut w, hand, clicked) || w.use_lectern(mut c, clicked, hand) || w.use_bell(clicked, face, cursor[1]) || open_block(mut c, mut w, clicked) || use_block(c, mut w, clicked)) {
         c.swung = .Some(hand)
         return
     }
@@ -325,6 +329,7 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 start_using(mut c, w, hand)
             },
             .Interact { entity, hand } => interact(mut c, mut w, entity, hand),
+            .Trade { deal } => choose_trade(mut c, mut w, deal),
             .Button { window, button } => if window == c.bag.window { press_button(mut c, mut w, button) },
             .Rename { name } => rename(mut c, mut w, name),
             .Hold { slot } => c.bag.select(slot),
@@ -347,6 +352,7 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 let before = if furnace is .Some(at) { w.cooked(at) } else { 0 }
                 station_level(mut c)
                 c.bag.click(mut w.boxes, click, w.items)
+                w.settle_trade(mut c)
                 settle_station(mut c, mut w)
                 if furnace is .Some(at) && w.cooked(at) < before { w.pay_out(at, (c.pose.x, c.pose.y, c.pose.z)) }
                 w.contents_changed(c.bag.parts)

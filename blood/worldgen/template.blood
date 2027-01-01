@@ -109,10 +109,17 @@ fn marker_holds(name: str) -> u8 {
 }
 
 // shortcut: a village's animals, and an outpost's allays, are left out.
-fn resident(id: str) -> u8 {
-    let name = short(id)
-    if name == "villager" { HOLDS_VILLAGER } else if name == "zombie_villager" { HOLDS_ZOMBIE_VILLAGER }
-    else if name == "iron_golem" { HOLDS_GOLEM } else if name == "cat" { HOLDS_CAT } else { 0 }
+fn resident(nbt: Vec<marrow.Field>) -> u8 {
+    let name = short(string_of(nbt, "id"))
+    let job = ""
+    if marrow.find_field(nbt, "VillagerData") is .Some(i) && nbt[i].tag is .Compound(data) { job = short(string_of(data, "profession")) }
+    let nitwit = job == "nitwit"
+    let cleric = job == "cleric"
+    if name == "villager" {
+        if int_field(nbt, "Age") < 0 { HOLDS_VILLAGER_BABY } else if nitwit { HOLDS_NITWIT } else if cleric { HOLDS_CLERIC } else { HOLDS_VILLAGER }
+    } else if name == "zombie_villager" {
+        if nitwit { HOLDS_ZOMBIE_NITWIT } else if cleric { HOLDS_ZOMBIE_CLERIC } else { HOLDS_ZOMBIE_VILLAGER }
+    } else if name == "iron_golem" { HOLDS_GOLEM } else if name == "cat" { HOLDS_CAT } else { 0 }
 }
 
 /// Reads `structure/<name>.nbt` of the data pack.
@@ -183,7 +190,7 @@ fn Palette.template(p: Palette, dir: str, name: str, most: i32) -> Template need
     if marrow.find_field(doc.root, "entities") is .Some(_) {
         for entry in list_of(doc.root, "entities")? {
             let fields = fields_of(entry.clone())?
-            let code = resident(string_of(fields_of(tag_of(fields, "nbt")?)?, "id"))
+            let code = resident(fields_of(tag_of(fields, "nbt")?)?)
             if code == 0 { continue }
             // An entity may stand a step outside its template's box.
             let place = list_of(fields, "blockPos")?
