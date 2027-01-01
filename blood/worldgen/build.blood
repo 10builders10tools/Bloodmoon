@@ -9,7 +9,9 @@ const NETHERRACK_BY_DISTANCE: [f64; 14] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.
 const SIDE_OF_TURN: [u8; 4] = [2, 5, 3, 4]
 
 fn Features.build_piece(f: Features, mut d: Deco, templates: Vec<Template>, piece: Piece) {
-    if piece.kind == P_SHIPWRECK || piece.kind == P_IGLOO || piece.kind == P_PORTAL {
+    if piece.kind >= P_SH_STRAIGHT {
+        f.stronghold_piece(mut d, piece)
+    } else if piece.kind == P_SHIPWRECK || piece.kind == P_IGLOO || piece.kind == P_PORTAL {
         f.template_piece(mut d, templates, piece)
     } else if piece.kind == P_DESERT {
         f.desert_pyramid(mut d, piece)
