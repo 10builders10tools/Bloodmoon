@@ -6,7 +6,7 @@ const LID_EVENT: u8 = 1
 const WINDOW_REACH: f64 = 9.0
 
 @derive(Copy, Eq)
-pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper, Crafter, Furnace, BlastFurnace, Smoker, Shulker }
+pub enum Opens { Nothing, Table, Chest, Barrel, Hopper, Dispenser, Dropper, Crafter, Furnace, BlastFurnace, Smoker, Shulker, Enchanting, Anvil, Grindstone }
 
 /// The items of every container block by position, and how many players look into it.
 pub struct Boxes {
@@ -27,7 +27,7 @@ pub fn Opens.size(o: Opens) -> u64 {
         .Dispenser | .Dropper | .Crafter => 9,
         .Furnace | .BlastFurnace | .Smoker => FURNACE_SLOTS,
         .Shulker => SHULKER_SLOTS,
-        .Table | .Nothing => 0,
+        .Table | .Enchanting | .Anvil | .Grindstone | .Nothing => 0,
     }
 }
 
@@ -49,6 +49,9 @@ pub fn opening_blocks(data: bloodmoon_data.Data) -> Vec<Opens> {
             else if name == "blast_furnace" { .BlastFurnace }
             else if name == "smoker" { .Smoker }
             else if name.ends_with("shulker_box") { .Shulker }
+            else if name == "enchanting_table" { .Enchanting }
+            else if name == "anvil" || name == "chipped_anvil" || name == "damaged_anvil" { .Anvil }
+            else if name == "grindstone" { .Grindstone }
             else { .Nothing })
     }
     out
@@ -120,7 +123,7 @@ fn World.watch(mut w: World, parts: Vec<(i32, i32, i32)>, opened: bool) {
 fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
     let kind = w.opens(at)
     if kind == .Nothing { return false }
-    let parts: Vec<(i32, i32, i32)> = if kind == .Chest { chest_parts(w.light, w.data, at) } else if kind == .Table { [] } else { [at] }
+    let parts: Vec<(i32, i32, i32)> = if kind == .Chest { chest_parts(w.light, w.data, at) } else if kind.size() == 0 { [] } else { [at] }
     if kind == .Chest {
         // A full block on top keeps the lid shut.
         for p in parts {
@@ -146,6 +149,9 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
         .Smoker => ("smoker", "container.smoker"),
         .Shulker => ("shulker_box", "container.shulkerBox"),
         .Table | .Nothing => ("crafting", "container.crafting"),
+        .Enchanting => ("enchantment", "container.enchant"),
+        .Anvil => ("anvil", "container.repair"),
+        .Grindstone => ("grindstone", "container.grindstone_title"),
     }
     for p in parts {
         if !w.boxes.items.contains(box_key(p)) { w.boxes.items.insert(box_key(p), Vec.filled(size, inventory.Stack.empty())) }
@@ -154,6 +160,9 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
     if kind == .Crafter && !w.boxes.off.contains(box_key(at)) { w.boxes.off.insert(box_key(at), 0) }
     close_window(mut c, mut w, false)
     let menu = if kind == .Table { inventory.Menu.crafting_table() }
+        else if kind == .Enchanting { inventory.Menu.enchanting() }
+        else if kind == .Anvil { inventory.Menu.station(.Anvil) }
+        else if kind == .Grindstone { inventory.Menu.station(.Grindstone) }
         else if size == FURNACE_SLOTS && w.is_furnace(at) { inventory.Menu.furnace(cooker_of(kind)) }
         else if kind == .Shulker { inventory.Menu.shulker(size) }
         else { inventory.Menu.chest(size * parts.len()) }
@@ -161,6 +170,7 @@ fn open_block(mut c: Conn, mut w: World, at: (i32, i32, i32)) -> bool {
     c.window_at = at
     send(mut c, body)
     w.watch(parts, true)
+    station(mut c, mut w)
     true
 }
 
@@ -187,6 +197,11 @@ fn check_window(mut c: Conn, mut w: World) {
     let dy = gap(c.pose.y + EYES, at.1.to_f64())
     let dz = gap(c.pose.z, at.2.to_f64())
     let gone = w.opens(at) == .Nothing
+    // A station keeps no block of its own, so its block has to still be that station.
+    let shown = c.bag.menus[c.bag.top()].kind
+    if shown == inventory.Kind.Enchant { gone = w.opens(at) != .Enchanting }
+    if shown == inventory.Kind.Anvil { gone = w.opens(at) != .Anvil }
+    if shown == inventory.Kind.Grindstone { gone = w.opens(at) != .Grindstone }
     for p in c.bag.parts { gone = gone || !w.boxes.items.contains(box_key(p)) }
     if gone || dx * dx + dy * dy + dz * dz > WINDOW_REACH * WINDOW_REACH { close_window(mut c, mut w, true) }
 }

@@ -42,6 +42,8 @@ pub enum Action {
     Command { text: str },
     Survival { ask: Request },
     Interact { entity: i32, hand: i32 },
+    Button { window: i32, button: i32 },
+    Rename { name: str },
 }
 
 /// Turns a play packet into an action. `false` when it is none.
@@ -56,6 +58,11 @@ pub fn queue_action(mut c: Conn, id: i32, mut r: std.bytes.Reader) -> bool fails
             let p = vascular.UseItemOn.get(mut r)?
             acknowledge(mut c, p.sequence)?
             Action.Place { hand: p.hand, position: p.position, face: p.face, cursor: [p.cursor_x, p.cursor_y, p.cursor_z], pose: c.pose.clone() }
+        } else if id == vascular.ID_IN_PLAY_CONTAINER_BUTTON_CLICK {
+            let p = vascular.ContainerButton.get(mut r)?
+            Action.Button { window: p.window, button: p.button }
+        } else if id == vascular.ID_IN_PLAY_RENAME_ITEM {
+            Action.Rename { name: vascular.get_str(mut r, 32767)? }
         } else if id == vascular.ID_IN_PLAY_INTERACT {
             let p = vascular.Interact.get(mut r)?
             Action.Interact { entity: p.entity_id, hand: p.hand }
@@ -306,6 +313,8 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 start_using(mut c, w, hand)
             },
             .Interact { entity, hand } => interact(mut c, mut w, entity, hand),
+            .Button { window, button } => if window == c.bag.window { press_button(mut c, mut w, button) },
+            .Rename { name } => rename(mut c, mut w, name),
             .Hold { slot } => c.bag.select(slot),
             .Creative { slot, item } => {
                 if c.vitals.mode != .Creative { continue }
@@ -324,7 +333,9 @@ pub fn act(mut c: Conn, mut w: World, players: Vec<Pose>) {
                 // Taking from a furnace's output pays for what it cooked.
                 let furnace: Option<(i32, i32, i32)> = if c.bag.parts.len() == 1 && w.is_furnace(c.bag.parts[0]) { .Some(c.bag.parts[0]) } else { .None }
                 let before = if furnace is .Some(at) { w.cooked(at) } else { 0 }
+                station_level(mut c)
                 c.bag.click(mut w.boxes, click, w.items)
+                settle_station(mut c, mut w)
                 if furnace is .Some(at) && w.cooked(at) < before { w.pay_out(at, (c.pose.x, c.pose.y, c.pose.z)) }
                 w.contents_changed(c.bag.parts)
             },

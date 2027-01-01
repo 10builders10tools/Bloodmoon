@@ -1,0 +1,134 @@
+namespace server
+
+fn enchant_id(w: World, name: str) -> u64 { index_of(w.survival.enchantments, name) ?? 999 }
+
+fn station_open(mut w: World, mut c: Client, move menu: inventory.Menu) {
+    let _ = c.conn.bag.open(move menu, 0, "t", [], w.items)
+}
+
+fn put_in(mut c: Client, slot: u64, s: inventory.Stack) {
+    let top = c.conn.bag.top()
+    c.conn.bag.menus[top].stacks[41 + slot] = s.dup()
+}
+
+fn click_slot(mut w: World, mut c: Client, slot: i64, mode: inventory.Mode) {
+    station_level(mut c.conn)
+    let top = c.conn.bag.top()
+    c.conn.bag.menus[top].click(mode, 0, slot, w.items.menus)
+    settle_station(mut c.conn, mut w)
+}
+
+fn has_of(c: Client, w: World, name: str) -> u64 {
+    let top = c.conn.bag.top()
+    let n = 0u64
+    let id = w.items.menus.items.find(name) ?? 0
+    for s in c.conn.bag.menus[top].stacks { if s.item == id { n += s.count } }
+    if c.conn.bag.menus[top].cursor.item == id { n += c.conn.bag.menus[top].cursor.count }
+    n
+}
+
+test "the draws are Java's" {
+    let r = JavaRandom.of(42)
+    assert r.below(10) == 0 && r.below(10) == 3 && r.below(10) == 8 && r.below(10) == 4
+    let s = JavaRandom.of(42)
+    assert s.next(32) == 3124862261
+}
+
+test "the table takes lapis and levels once and gives what it offered" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let c = joined(w, 1, "a", 1)
+        c.conn.vitals.mode = .Survival
+        c.conn.vitals.xp_level = 30
+        c.conn.vitals.xp_seed = 1234
+        station_open(mut w, mut c, inventory.Menu.enchanting())
+        put_in(mut c, 0, item(w, "diamond_sword", 1))
+        put_in(mut c, 1, item(w, "lapis_lazuli", 5))
+        c.conn.window_at = (0, 0, 0)
+        show_station(mut c.conn, mut w)
+        // no shelves: the third slot still offers something, for at most 8 levels
+        assert c.conn.bag.bars.len() == 10
+        let cost = c.conn.bag.bars[2].to_i64() - BAR_ZERO
+        assert cost >= 1 && cost <= 8
+        press_button(mut c.conn, mut w, 2)
+        let top = c.conn.bag.top()
+        let made = c.conn.bag.menus[top].stacks[41].dup()
+        let got = enchants_in(made, ENCHANTMENTS_PART)
+        assert !got.is_empty()
+        assert has_of(c, w, "lapis_lazuli") == 2 && c.conn.vitals.xp_level == 27 && c.conn.vitals.xp_seed != 1234
+        // the same item is not enchanted twice
+        show_station(mut c.conn, mut w)
+        press_button(mut c.conn, mut w, 0)
+        assert has_of(c, w, "lapis_lazuli") == 2 && c.conn.vitals.xp_level == 27
+        c.conn.bag.close(w.items)
+        assert has_of(c, w, "diamond_sword") == 1 && has_of(c, w, "lapis_lazuli") == 2
+    }
+}
+
+test "an anvil joins, renames and charges, and only when it can be paid" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let c = joined(w, 1, "a", 1)
+        c.conn.vitals.mode = .Survival
+        station_open(mut w, mut c, inventory.Menu.station(.Anvil))
+        let sharp = enchant_id(w, "sharpness")
+        let book = with_enchants(item(w, "enchanted_book", 1), STORED_PART, [(sharp, 2)])
+        let sword = with_enchants(item(w, "diamond_sword", 1), ENCHANTMENTS_PART, [(sharp, 2)])
+        put_in(mut c, 0, sword)
+        put_in(mut c, 1, book)
+        rename(mut c.conn, mut w, "Edge§\n")
+        let top = c.conn.bag.top()
+        // sharpness III from a book at half of 1 a level, and the name
+        assert c.conn.bag.menus[top].cost == 4
+        click_slot(mut w, mut c, 2, .QuickMove)
+        assert has_of(c, w, "diamond_sword") == 1 && has_of(c, w, "enchanted_book") == 1
+        c.conn.vitals.xp_level = 10
+        show_station(mut c.conn, mut w)
+        click_slot(mut w, mut c, 2, .QuickMove)
+        click_slot(mut w, mut c, 2, .QuickMove)
+        assert has_of(c, w, "diamond_sword") == 1 && has_of(c, w, "enchanted_book") == 0 && c.conn.vitals.xp_level == 6
+        let made = c.conn.bag.menus[top].stacks[8].dup()
+        assert enchants_in(made, ENCHANTMENTS_PART).len() == 1 && enchants_in(made, ENCHANTMENTS_PART)[0].1 == 3
+        assert number_in(made, REPAIR_COST_PART) == 1
+        assert name_in(made) is .Some(n) && n == "Edge"
+        c.conn.bag.close(w.items)
+        assert has_of(c, w, "diamond_sword") == 1
+    }
+}
+
+test "a grindstone keeps the curses and pays experience once" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        let c = joined(w, 1, "a", 1)
+        c.conn.vitals.mode = .Survival
+        station_open(mut w, mut c, inventory.Menu.station(.Grindstone))
+        let sword = with_enchants(item(w, "diamond_sword", 1), ENCHANTMENTS_PART, [(enchant_id(w, "sharpness"), 3), (enchant_id(w, "vanishing_curse"), 1)])
+        put_in(mut c, 0, sword)
+        show_station(mut c.conn, mut w)
+        click_slot(mut w, mut c, 2, .Pickup)
+        click_slot(mut w, mut c, 2, .Pickup)
+        assert has_of(c, w, "diamond_sword") == 1
+        let top = c.conn.bag.top()
+        let left = enchants_in(c.conn.bag.menus[top].cursor, ENCHANTMENTS_PART)
+        assert left.len() == 1 && left[0].0 == enchant_id(w, "vanishing_curse")
+        let orbs = 0u64
+        for one in w.ground.orbs { orbs += one.value.to_i64().to_u64() * one.count.to_i64().to_u64() }
+        // sharpness III costs 23 at least: half of it and up to as much again
+        assert orbs >= 12 && orbs <= 23
+    }
+}
+
+test "bookshelves two out count, up to fifteen, and raise the third offer" {
+    provide { std.sys.Host } {
+        let w = survival_world()?
+        for y in 0i32..2 {
+            for x in -2i32..3 {
+                for z in -2i32..3 { if x == -2 || x == 2 || z == -2 || z == 2 { set_with(mut w, (x, y, z), "bookshelf", []) } }
+            }
+        }
+        assert w.shelves((0, 0, 0)) == 15
+        assert w.offers(item(w, "iron_sword", 1), 99, 15)[2] == 30
+        set_with(mut w, (1, 0, 0), "stone", [])
+        assert w.shelves((0, 0, 0)) == 15 && w.offers(item(w, "iron_sword", 1), 99, 0)[2] <= 8
+    }
+}
