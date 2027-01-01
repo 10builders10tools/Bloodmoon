@@ -219,6 +219,11 @@ pub fn use_egg(mut c: Conn, mut w: World, hand: i32, clicked: (i32, i32, i32), n
     let name = w.items.menus.items.list[held.item].name.clone()
     if !name.ends_with("_spawn_egg") { return false }
     let .Some(kind) = kind_named(name[0..name.len() - "_spawn_egg".len()].clone()) else { return false }
+    if w.retune(clicked, kind.name()) {
+        c.swung = .Some(hand)
+        use_up(mut c, mut w, hand)
+        return true
+    }
     // Into the clicked block when it has no shape, else beside it.
     let state = w.block(clicked.0, clicked.1, clicked.2) ?? 0
     let at = if w.data.shape_lists[w.data.states[state.to_u64()].collision.to_u64()].is_empty() { clicked } else { next }

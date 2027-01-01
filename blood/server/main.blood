@@ -407,6 +407,7 @@ fn serve(
             fight(mut clients, mut world)
             world.spawn_naturally(prey(clients, world))
             // After the hits, so a mob that dies and what it drops are saved together.
+            world.tick_spawners(prey(clients, world))
             world.tick_mobs(centers(clients), prey(clients, world))
             maul(mut clients, mut world)
             tick_tnt(mut clients, mut world, centers(clients))

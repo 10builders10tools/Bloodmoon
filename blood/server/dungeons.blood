@@ -1,0 +1,157 @@
+/// The block entities the generator leaves behind: chests with loot yet to be rolled, and spawners.
+namespace server
+
+const SPAWN_RANGE: f64 = 4.0
+const SPAWN_COUNT: i32 = 4
+const NEARBY_MOST: u64 = 6
+const PLAYER_RANGE: f64 = 16.0
+const FIRST_DELAY: i32 = 20
+const MIN_DELAY: i32 = 200
+const MAX_DELAY: i32 = 800
+const SPAWNED_EVENT: i32 = 2004
+
+pub struct Spawner {
+    at: (i32, i32, i32),
+    /// `.None` for a mob this server does not have. It is kept as it was saved.
+    kind: Option<Kind>,
+    delay: i32,
+    fields: Vec<marrow.Field>,
+}
+
+/// The block entity a generated block starts with, `.None` for a plain one.
+fn held_entity(one: worldgen.Write) -> Option<marrow.Tag> {
+    let at: Vec<marrow.Field> = [field("x", .Int(one.x)), field("y", .Int(one.y)), field("z", .Int(one.z))]
+    if one.holds == worldgen.HOLDS_CHEST {
+        at.push(field("id", .Str("minecraft:chest")))
+        at.push(field("LootTable", .Str("minecraft:chests/simple_dungeon")))
+        at.push(field("LootTableSeed", .Long(one.seed)))
+        return .Some(.Compound(at))
+    }
+    let mob = if one.holds == worldgen.HOLDS_ZOMBIE { "minecraft:zombie" } else if one.holds == worldgen.HOLDS_SKELETON { "minecraft:skeleton" }
+        else if one.holds == worldgen.HOLDS_SPIDER { "minecraft:spider" } else { return .None }
+    at.push(field("id", .Str("minecraft:mob_spawner")))
+    at.push(field("Delay", .Short(FIRST_DELAY.to_i16())))
+    at.push(spawn_data(mob))
+    .Some(.Compound(at))
+}
+
+fn spawn_data(mob: str) -> marrow.Field {
+    let entity: Vec<marrow.Field> = [field("id", .Str(mob.clone()))]
+    let data: Vec<marrow.Field> = [field("entity", .Compound(entity))]
+    field("SpawnData", .Compound(data))
+}
+
+/// The kind named in `SpawnData.entity.id`.
+fn spawned_kind(fields: Vec<marrow.Field>) -> Option<Kind> {
+    let .Some(i) = marrow.find_field(fields, "SpawnData") else { return .None }
+    let .Compound(data) = fields[i].tag else { return .None }
+    let .Some(j) = marrow.find_field(data, "entity") else { return .None }
+    let .Compound(entity) = data[j].tag else { return .None }
+    kind_named(without_namespace(text_field(entity, "id")))
+}
+
+fn World.add_spawner(mut w: World, at: (i32, i32, i32), fields: Vec<marrow.Field>) {
+    let delay = std.num.clamp(marrow.int_field(fields, "Delay") ?? FIRST_DELAY, -1, 32767)
+    w.spawners.insert(box_key(at), Spawner { at, kind: spawned_kind(fields), delay, fields: fields.clone() })
+}
+
+/// Vanilla's `BaseSpawner.serverTick`, for spawners near a player.
+pub fn World.tick_spawners(mut w: World, players: Vec<Prey>) {
+    if w.spawners.is_empty() || players.is_empty() { return }
+    let due: Vec<u64> = []
+    for key in w.spawners.keys_view() {
+        let .Some(s) = w.spawners.get_view(key) else { continue }
+        let (x, y, z) = (s.at.0.to_f64() + 0.5, s.at.1.to_f64() + 0.5, s.at.2.to_f64() + 0.5)
+        let near = false
+        for p in players {
+            let (dx, dy, dz) = (p.x - x, p.y - y, p.z - z)
+            near = near || dx * dx + dy * dy + dz * dz < PLAYER_RANGE * PLAYER_RANGE
+        }
+        if near && s.kind is .Some(_) { due.push(key) }
+    }
+    for key in due {
+        let .Some(s) = w.spawners.remove(key) else { continue }
+        if s.delay > 0 {
+            s.delay -= 1
+        } else if s.delay < 0 || w.spawn_from(s, players) {
+            s.delay = MIN_DELAY + w.herd.below((MAX_DELAY - MIN_DELAY).to_i64().to_u64()).to_i64().to_i32()
+            // saved, so that coming back does not hurry it
+            let _ = w.boxes.changed.insert(key)
+        }
+        w.spawners.insert(key, move s)
+    }
+}
+
+/// `true` when it is time to wait again.
+fn World.spawn_from(mut w: World, s: Spawner, players: Vec<Prey>) -> bool {
+    let .Some(kind) = s.kind else { return false }
+    let (x, y, z) = s.at
+    let any = false
+    for _ in 0..SPAWN_COUNT {
+        let px = x.to_f64() + (w.herd.chance() - w.herd.chance()) * SPAWN_RANGE + 0.5
+        let py = y + w.herd.below(3).to_i64().to_i32() - 1
+        let pz = z.to_f64() + (w.herd.chance() - w.herd.chance()) * SPAWN_RANGE + 0.5
+        let (bx, bz) = (px.floor().to_i32(), pz.floor().to_i32())
+        let fits = if kind.monster() { w.dark_enough(bx, py, bz) } else {
+            std.num.max(w.light.light(solar.SKY, bx, py, bz) ?? 15, w.light.light(solar.BLOCK, bx, py, bz) ?? 0) > 8
+        }
+        if !fits { continue }
+        let near = 0u64
+        for id in w.herd.mobs.keys_view() {
+            let .Some(m) = w.herd.mobs.get_view(id) else { continue }
+            let reach = SPAWN_RANGE + m.width / 2.0
+            if m.kind == kind && m.x > x.to_f64() - reach && m.x < x.to_f64() + 1.0 + reach && m.z > z.to_f64() - reach && m.z < z.to_f64() + 1.0 + reach
+                && m.y + m.height > y.to_f64() - SPAWN_RANGE && m.y < y.to_f64() + 1.0 + SPAWN_RANGE { near += 1 }
+        }
+        if near >= NEARBY_MOST { return true }
+        if !w.appear_at(kind, px, py.to_f64(), pz, players) { continue }
+        w.level_event(x, y, z, SPAWNED_EVENT, 0, -1)
+        any = true
+    }
+    any
+}
+
+/// A spawn egg used on a spawner changes what it makes.
+fn World.retune(mut w: World, at: (i32, i32, i32), name: str) -> bool {
+    if w.name_at(at.0, at.1, at.2) != "spawner" { return false }
+    let fields: Vec<marrow.Field> = [field("id", .Str("minecraft:mob_spawner")), field("x", .Int(at.0)), field("y", .Int(at.1)), field("z", .Int(at.2)), spawn_data("minecraft:$name")]
+    w.add_spawner(at, fields)
+    let _ = w.boxes.changed.insert(box_key(at))
+    true
+}
+
+/// Rolls a chest's loot table into its slots. Vanilla waits for the first opening; the seed alone
+/// decides, so rolling when the chunk comes in gives the same items, and a chunk is saved with them
+/// as soon as anything in it changes.
+fn World.fill_loot(mut w: World, table: str, seed: i64, mut stacks: Vec<inventory.Stack>) {
+    // never zero, which the dice could not leave
+    let bits = if seed < 0 { 0xFFFFFFFFFFFFFFFF - (-(seed + 1)).to_u64() } else { seed.to_u64() }
+    let random = (bits ^ 0x9E3779B97F4A7C15) | 1
+    let found = w.survival.loot_of(w.data, without_namespace(table), mut random)
+    let free: Vec<u64> = []
+    for i in 0..stacks.len() { free.push(i) }
+    let r = Rolls { scene: Scene.block(0, 0, 0, "", 0, 0, 0), random }
+    for (name, count) in found {
+        let .Some(item) = w.items.menus.items.find(without_namespace(name)) else { continue }
+        // shortcut: at most two shares of a pile, vanilla splits on while there is room.
+        let first = if count > 1 { 1 + r.below(count) } else { count }
+        for share in [std.num.min(first, count), count - std.num.min(first, count)] {
+            if share == 0 || free.is_empty() { continue }
+            let k = r.below(free.len())
+            let slot = free[k]
+            free[k] = free[free.len() - 1]
+            let _ = free.pop() catch { NotFound { .. } => return }
+            let stack = inventory.Stack.of(item, share)
+            stacks[slot] = if without_namespace(name) == "book" { w.random_book(stack, mut r) } else { stack }
+        }
+    }
+}
+
+/// Vanilla's `enchant_randomly` on a book.
+fn World.random_book(mut w: World, book: inventory.Stack, mut r: Rolls) -> inventory.Stack {
+    let count = w.survival.random_loot.len()
+    if count == 0 { return book.dup() }
+    let id = w.survival.random_loot[r.below(count)]
+    let level = 1 + r.below(w.survival.defs[id].max_level)
+    with_enchants(w.named(book, "enchanted_book"), STORED_PART.clone(), [(id, level)])
+}

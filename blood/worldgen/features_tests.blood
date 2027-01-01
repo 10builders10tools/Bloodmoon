@@ -282,3 +282,38 @@ test "the flower noises are vanilla's" {
         assert noise.get(x * 0.005, 64.0 * 0.005, z * 0.005).to_bits() == bits
     }
 }
+
+test "a dungeon gets a spawner and chests, and a lava lake fills" {
+    provide { std.sys.Host } {
+        let f = load_features(overworld_tree()?, 0)?
+        let p = f.palette
+        let stone = p.state("stone")?
+        let around: Vec<Vec<u16>> = []
+        let biomes: Vec<Vec<u8>> = []
+        for _ in 0..9 {
+            around.push(Vec.filled<u16>(98304, stone))
+            biomes.push(Vec.filled<u8>(1536, 0))
+        }
+        // a doorway at y 0 in the wall of the room about (8, 0, 8)
+        for x in 0u64..8 {
+            for z in 0u64..16 {
+                if z == 8 { for y in 64u64..66 { around[4][(x + z * 16) * 384 + y] = p.air } }
+            }
+        }
+        let d = Deco { area: Area.new(p, 0, 0, around)?, rand: Rand.new(1), biomes, chunk_x: 0, chunk_z: 0 }
+        f.monster_room(mut d, 8, 0, 8)
+        let (chests, spawners) = (0u64, 0u64)
+        for w in d.area.writes {
+            if w.holds == HOLDS_CHEST { chests += 1 }
+            if w.holds >= HOLDS_ZOMBIE { spawners += 1 }
+        }
+        assert spawners == 1 && chests >= 1 && chests <= 2
+        assert p.is(d.area.get(p, 8, 0, 8), "spawner")
+        let lake: u64 = 0
+        while lake < f.features.len() && f.features[lake].kind != F_LAKE { lake += 1 }
+        f.lake(mut d, f.features[lake].at, 8, 30, 8)
+        let lava: u64 = 0
+        for w in d.area.writes { if p.is(w.state, "lava") { lava += 1 } }
+        assert lava > 10
+    }
+}

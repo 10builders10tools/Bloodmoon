@@ -361,6 +361,10 @@ fn Features.run_feature(f: Features, mut d: Deco, at: u64, top: u64, depth: u64,
         f.simple_block(mut d, config, x, y, z)
     } else if kind == F_COLUMN {
         f.column(mut d, config, x, y, z)
+    } else if kind == F_LAKE {
+        f.lake(mut d, config, x, y, z)
+    } else if kind == F_ROOM {
+        f.monster_room(mut d, x, y, z)
     } else if kind == F_TREE {
         f.tree(mut d, config, x, y, z)
     } else if kind == F_SEQUENCE && depth < MAX_FEATURE_DEPTH {
