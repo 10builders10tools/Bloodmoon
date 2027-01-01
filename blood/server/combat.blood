@@ -12,6 +12,7 @@ const BASE_ATTACK_SPEED: f32 = 4.0
 const WALK_SPEED: f64 = 0.1
 const SPRINT_BOOST: f64 = 1.3
 const DEFAULT_KNOCKBACK: f64 = 0.4
+const CAVE_POISON_TICKS: i32 = 140
 const SWEEP_KNOCKBACK: f64 = 0.4
 const CRIT_ANIMATION: u8 = 4
 const MAGIC_CRIT_ANIMATION: u8 = 5
@@ -373,6 +374,8 @@ pub fn maul(mut clients: Map<i32, Client>, mut w: World) {
         let hurt = !shield(mut victim.conn, mut w, bite.x, bite.z, bite.damage) && hurt_by(mut victim.conn, mut w, cause, bite.damage, .Some(move by))
         if hurt {
             w.bitten(bite.mob, bite.target)
+            // shortcut: normal difficulty only, none on easy and 15 seconds on hard once there is one.
+            if bite.name == "entity.minecraft.cave_spider" { let _ = give_effect(mut victim.conn, effect(POISON, 0, CAVE_POISON_TICKS)) }
             let back = thorns(mut victim.conn, mut w)
             if back > 0.0 { prick(mut clients, mut w, victim.conn, bite.mob, back) }
         }

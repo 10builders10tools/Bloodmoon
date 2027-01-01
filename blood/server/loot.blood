@@ -216,7 +216,7 @@ pub fn load_survival(assets: str, data: bloodmoon_data.Data, items: ItemRules) -
         let path = "$datapack/loot_table/blocks/${block.name}.json"
         if std.sys.Fs.exists(path)? { out.loot.insert(block.name.clone(), read_file(path)?) }
     }
-    for mob in ["pig", "cow", "sheep", "chicken", "zombie", "skeleton", "spider", "creeper", "enderman", "slime", "witch", "squid", "cod", "salmon", "rabbit"] {
+    for mob in ["pig", "cow", "sheep", "chicken", "zombie", "skeleton", "spider", "creeper", "enderman", "slime", "witch", "squid", "cod", "salmon", "rabbit", "cave_spider"] {
         out.loot.insert("entities/$mob", read_file("$datapack/loot_table/entities/$mob.json")?)
     }
     for color in WOOL { out.loot.insert("entities/sheep/$color", read_file("$datapack/loot_table/entities/sheep/$color.json")?) }
