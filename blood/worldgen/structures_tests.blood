@@ -400,6 +400,53 @@ test "villages of every biome grow streets, houses, loot and places for their pe
     }
 }
 
+test "pillager outposts stand away from villages, with their tower and its chest" {
+    provide { std.sys.Host } {
+        let tree = overworld_tree()?
+        let seed = Seed { value: 1, secret: .Some([9; 32]) }
+        let f = load_features(tree, 1)?
+        let s = Structures.load(data_dir(), tree.names, mut f, seed)?
+        let router = Router.load(data_dir(), "overworld", seed)?
+        let p = f.palette
+        let villages = 0u64
+        while s.sets[villages].choices.len() != 5 { villages += 1 }
+        let at = villages + 1
+        assert s.sets[at].away_from == villages && s.sets[at].away == 10
+        let built = false
+        for (x, z) in starts_of(s, at, 400) {
+            for ox in x - 10..=x + 10 {
+                for oz in z - 10..=z + 10 { assert !s.starts_at(villages, ox, oz) }
+            }
+            let layout = s.start(router, tree, at, x, z)
+            if layout.pieces.is_empty() { continue }
+            let around: Vec<Vec<u16>> = []
+            let biomes: Vec<Vec<u8>> = []
+            for _ in 0..9 {
+                around.push(Vec.filled<u16>(98304, p.air))
+                biomes.push(Vec.filled<u8>(1536, 0))
+            }
+            let (chests, planks) = (0u64, 0u64)
+            let (cx, cz) = (layout.pieces[0].area.x0 >> 4, layout.pieces[0].area.z0 >> 4)
+            for nx in cx - 3..=cx + 3 {
+                for nz in cz - 3..=cz + 3 {
+                    let d = Deco { area: Area.new(p, nx, nz, around.clone())?, rand: Rand.new(7), biomes: biomes.clone(), chunk_x: nx, chunk_z: nz }
+                    let here: Vec<Piece> = []
+                    reaching(layout.pieces, nx * 16, nz * 16, mut here)
+                    for piece in here { f.build_piece(mut d, s.templates, piece) }
+                    for write in d.area.writes {
+                        if write.holds != 0 && write.holds < HOLDS_VILLAGER { chests += 1 }
+                        if p.names[p.block[write.state.to_u64()].to_u64()] == "dark_oak_planks" { planks += 1 }
+                    }
+                }
+            }
+            assert chests == 1 && planks > 100
+            built = true
+            break
+        }
+        assert built
+    }
+}
+
 test "the land under a village is filled in and cleared above" {
     provide { std.sys.Host } {
         let router = Router.load(data_dir(), "overworld", Seed.vanilla(1))?
